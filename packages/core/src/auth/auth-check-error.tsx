@@ -5,16 +5,20 @@ import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
 import { AuthHeading, AuthShell, authAction } from "./auth-shell";
 
-/** The session check failed (offline, or the server is down): signed in or not is unknown. */
-export function AuthCheckError({ onRetry }: { onRetry: () => Promise<void> }) {
+export function AuthCheckError({
+  onRetry,
+  title = "Could not check session",
+  description = "OpenWorkspace didn't respond. Check your connection, then try again.",
+}: {
+  onRetry: () => Promise<void>;
+  title?: string;
+  description?: string;
+}) {
   const [pending, setPending] = useState(false);
 
   return (
     <AuthShell>
-      <AuthHeading
-        title="Could not check session"
-        description="OpenWorkspace didn't respond. Check your connection, then try again."
-      />
+      <AuthHeading title={title} description={description} />
       <Button
         className={cn(authAction, "mt-7")}
         size="lg"

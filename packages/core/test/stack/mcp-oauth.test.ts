@@ -455,12 +455,45 @@ describe("MCP OAuth clients", () => {
     expect(approve.status).toBe(400);
   });
 
+  it("sends a self-registered app's errors to it only for someone signed in", async () => {
+    const { client_id } = await registerMcpClient("Anyone's app");
+
+    // Anyone can register an app: with no session, its errors (a bad
+    // request, or prompt=none) stay here instead of redirecting anywhere.
+    for (const extra of [{}, { prompt: "none" }]) {
+      const url = new URL(`${MCP_TEST_ORIGIN}/oauth/authorize`);
+
+      for (const [key, value] of Object.entries({
+        client_id,
+        redirect_uri: MCP_TEST_REDIRECT,
+        response_type: "code",
+        code_challenge: "a".repeat(43),
+        code_challenge_method: "S256",
+        ...extra,
+      })) {
+        url.searchParams.set(key, value);
+      }
+
+      if (!("prompt" in extra)) url.searchParams.delete("response_type");
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- two requests, one at a time
+      const response = await worker.fetch(
+        new Request(url, { redirect: "manual" })
+      );
+
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      await response.body?.cancel();
+    }
+  });
+
   it("forgets registrations nobody approved", async () => {
     const { client_id: abandoned } = await registerMcpClient("Abandoned");
     await env.DB.prepare("UPDATE oidc_clients SET created_at = ? WHERE id = ?")
       .bind(Date.now() - 2 * 24 * 60 * 60 * 1000, abandoned)
       .run();
-    await hooks.call("oidc.cleanupExpiredArtifacts");
+    await hooks.scheduled();
 
     const row = await env.DB.prepare("SELECT id FROM oidc_clients WHERE id = ?")
       .bind(abandoned)

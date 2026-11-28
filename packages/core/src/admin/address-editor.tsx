@@ -1,13 +1,18 @@
+import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
+import type { FieldNamesMarkedBoolean } from "react-hook-form";
 import { toast } from "sonner";
 
+import { isAliasTarget } from "../../shared/workspace";
 import {
   DomainAddressInput,
   useDomainAddress,
 } from "../components/domain-address-input";
 import { Button } from "../components/ui/button";
+import { FieldError } from "../components/ui/field";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { useConfirm } from "../hooks/use-confirm";
@@ -18,13 +23,13 @@ import {
   useAddressSections,
 } from "./address-sections";
 import {
+  addressForm,
+  addressFormSchema,
   DeliveryFields,
-  deliveryChanged,
-  deliveryComplete,
-  deliveryForm,
   deliveryInput,
   forwardDestinations,
 } from "./team-delivery";
+import type { AddressForm } from "./team-delivery";
 import type { AdminMailbox, AdminTeam, AdminUser } from "./types";
 
 /** Whose address an editor edits: a team's, or a person's. */
@@ -34,6 +39,13 @@ export type AddressOwner =
 
 /** The address an editor saves: the one it opened, or a new one. */
 type SaveTarget = { mailboxId: string } | { address: string };
+
+type Save = {
+  target: SaveTarget;
+  submitted: AddressForm;
+  /** The fields this admin changed, of an address they opened. */
+  changed: Partial<FieldNamesMarkedBoolean<AddressForm>>;
+};
 
 /**
  * One address of a team or a person: its display name, how it delivers, and
@@ -60,28 +72,32 @@ export function AddressEditor({
   const address = useDomainAddress(domains);
   const ownerName = owner.kind === "team" ? owner.team.name : owner.user.name;
 
-  const [displayName, setDisplayName] = useState(
-    mailbox?.displayName ?? ownerName
-  );
+  const { control, formState, handleSubmit, register, reset } = useForm({
+    resolver: zodResolver(addressFormSchema),
+    mode: "onChange",
+    defaultValues: addressForm(ownerName, mailbox),
+    // The compiler keeps register's refs, so a reset keeps them too.
+    resetOptions: { keepFieldsRef: true },
+  });
 
-  const [form, setForm] = useState(() => deliveryForm(mailbox));
-
+  const { dirtyFields, errors, isDirty, isValid } = formState;
+  const delivery = useWatch({ control, name: "delivery" });
+  const forwardTo = useWatch({ control, name: "forwardTo" });
   const sections = useAddressSections();
-  const [sectionError, setSectionError] = useState<string | null>(null);
 
-  // Saved as is: a new address always needs saving, a saved one only if changed.
-  const addressDirty =
-    !mailbox ||
-    displayName !== mailbox.displayName ||
-    deliveryChanged(form, mailbox);
+  // A section's error goes with it when the delivery hides it.
+  const [sectionError, setSectionError] = useState<{
+    message: string;
+    delivery: AddressForm["delivery"];
+  } | null>(null);
 
+  // A new address always needs saving, a saved one only if changed.
+  const addressDirty = !mailbox || isDirty;
   const idPrefix = `${owner.kind}-address-${mailbox?.id ?? "new"}`;
   const { confirm, dialog: confirmDialog } = useConfirm();
 
   const aliasTargets = siblings.filter(
-    (other) =>
-      other.id !== mailbox?.id &&
-      (other.delivery === "inbox" || other.delivery === "list")
+    (other) => other.id !== mailbox?.id && isAliasTarget(other.delivery)
   );
 
   async function refresh() {
@@ -91,14 +107,34 @@ export function AddressEditor({
     ]);
   }
 
-  async function saveAddress(target: SaveTarget) {
-    const delivery = deliveryInput(form);
-
+  async function saveAddress({ target, submitted, changed }: Save) {
     if ("mailboxId" in target) {
+      // Only what this admin changed, so another's change meanwhile stays;
+      // the delivery's fields go together.
+      // JSON leaves the undefined (unchanged) fields out.
+      const changedDelivery =
+        changed.delivery ||
+        changed.aliasOf ||
+        changed.forwardTo ||
+        changed.catchAll
+          ? deliveryInput(submitted)
+          : undefined;
+
       await responseJson(
         await api.api.admin.mailboxes[":id"].$patch({
           param: { id: target.mailboxId },
-          json: { displayName, ...delivery },
+          json: {
+            displayName: changed.displayName
+              ? submitted.displayName
+              : undefined,
+            listPosting: changed.listPosting
+              ? submitted.listPosting
+              : undefined,
+            delivery: changedDelivery?.delivery,
+            aliasOf: changedDelivery?.aliasOf,
+            forwardTo: changedDelivery?.forwardTo,
+            catchAll: changedDelivery?.catchAll,
+          },
         })
       );
 
@@ -109,10 +145,11 @@ export function AddressEditor({
       await api.api.admin.mailboxes.$post({
         json: {
           address: target.address,
-          displayName,
+          displayName: submitted.displayName,
           ownerUserId: owner.kind === "person" ? owner.user.id : null,
           teamId: owner.kind === "team" ? owner.team.id : null,
-          ...delivery,
+          listPosting: submitted.listPosting,
+          ...deliveryInput(submitted),
         },
       })
     );
@@ -121,10 +158,13 @@ export function AddressEditor({
   // The address first, then each module section with changes; the editor
   // closes only if all of them were saved.
   const save = useMutation({
-    mutationFn: async (target: SaveTarget) => {
+    mutationFn: async (input: Save) => {
       setSectionError(null);
 
-      if (addressDirty) await saveAddress(target);
+      if (addressDirty) {
+        await saveAddress(input);
+        reset(input.submitted);
+      }
 
       try {
         await sections.save();
@@ -139,8 +179,11 @@ export function AddressEditor({
       await refresh();
       onDone();
     },
-    onError: (error) => {
-      setSectionError(error.message);
+    onError: (error, { submitted }) => {
+      setSectionError({
+        message: error.message,
+        delivery: submitted.delivery,
+      });
       toast.error(error.message);
     },
   });
@@ -160,13 +203,7 @@ export function AddressEditor({
     onError: (error) => toast.error(error.message),
   });
 
-  async function submit(event: {
-    preventDefault(): void;
-    stopPropagation(): void;
-  }) {
-    event.preventDefault();
-    event.stopPropagation();
-
+  const submit = handleSubmit(async (submitted) => {
     const target: SaveTarget | null = mailbox
       ? { mailboxId: mailbox.id }
       : address.address
@@ -177,11 +214,11 @@ export function AddressEditor({
 
     if (
       mailbox?.delivery === "inbox" &&
-      form.delivery !== "inbox" &&
+      submitted.delivery !== "inbox" &&
       !(await confirm({
         title: `Stop keeping mail at ${mailbox.address}?`,
         description:
-          form.delivery === "list"
+          submitted.delivery === "list"
             ? "New mail goes to each member's own mailbox, and the mail already here is no longer shown."
             : "New mail goes elsewhere, and the mail already here is no longer shown.",
         action: "Change delivery",
@@ -190,8 +227,8 @@ export function AddressEditor({
       return;
     }
 
-    save.mutate(target);
-  }
+    save.mutate({ target, submitted, changed: { ...dirtyFields } });
+  });
 
   const aliases = mailbox
     ? siblings.filter((other) => other.aliasOf === mailbox.id)
@@ -203,11 +240,8 @@ export function AddressEditor({
         address: mailbox.address,
         displayName: mailbox.displayName,
         // The form's choices, so a section can follow them at once.
-        delivery: form.delivery,
-        forwardTo:
-          form.delivery === "forward"
-            ? forwardDestinations(form.forwardTo)
-            : [],
+        delivery,
+        forwardTo: delivery === "forward" ? forwardDestinations(forwardTo) : [],
       }
     : null;
 
@@ -216,6 +250,7 @@ export function AddressEditor({
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Enter in a field submits this group, as in a form
     <div
       role="group"
+      inert={save.isPending}
       aria-label={mailbox ? `Edit ${mailbox.address}` : "New address"}
       className="bg-surface space-y-4 px-3.5 py-4"
       onKeyDown={(event) => {
@@ -224,6 +259,7 @@ export function AddressEditor({
           event.target instanceof HTMLInputElement &&
           !event.target.closest("[data-module-section]")
         ) {
+          event.stopPropagation();
           void submit(event);
         }
       }}
@@ -249,22 +285,14 @@ export function AddressEditor({
         </div>
         <div className="space-y-2">
           <Label htmlFor={`${idPrefix}-name`}>Display name</Label>
-          <Input
-            id={`${idPrefix}-name`}
-            value={displayName}
-            onChange={(event) => setDisplayName(event.target.value)}
-          />
+          <Input id={`${idPrefix}-name`} {...register("displayName")} />
+          <FieldError errors={[errors.displayName]} />
         </div>
       </div>
       <DeliveryFields
         idPrefix={idPrefix}
         owner={owner.kind}
-        value={form}
-        onChange={(next) => {
-          // A section's error goes with it when the delivery hides it.
-          if (next.delivery !== form.delivery) setSectionError(null);
-          setForm(next);
-        }}
+        control={control}
         aliasTargets={aliasTargets}
         domain={mailbox?.domain ?? address.domain}
         fixed={Boolean(mailbox?.isPrimary)}
@@ -295,10 +323,8 @@ export function AddressEditor({
           )}
         </AddressSectionsProvider>
       ) : null}
-      {sectionError ? (
-        <p role="alert" className="text-destructive text-xs">
-          {sectionError}
-        </p>
+      {sectionError?.delivery === delivery ? (
+        <FieldError>{sectionError.message}</FieldError>
       ) : null}
       <div className="flex items-center gap-2">
         {mailbox && !mailbox.isPrimary ? (
@@ -350,12 +376,11 @@ export function AddressEditor({
           size="sm"
           disabled={
             save.isPending ||
-            displayName.trim().length < 2 ||
+            !isValid ||
             (!mailbox && !address.address) ||
-            !deliveryComplete(form) ||
             (!addressDirty && !sections.dirty)
           }
-          onClick={submit}
+          onClick={(event) => void submit(event)}
         >
           {save.isPending ? <LoaderCircle className="animate-spin" /> : null}
           {mailbox ? "Save address" : "Add address"}

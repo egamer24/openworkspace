@@ -123,7 +123,7 @@ async function callRoute<I, T>(path: string, input: I, schema: z.ZodType<T>) {
  * routes answer with Worker values whose types the test names, as it does
  * for an RPC stub's results or D1's `first<T>()`.
  */
-function stated<T>(value: Decoded): T {
+function stated<T>(value: Decoded) {
   // SAFETY: the codec gives back exactly the value the Worker code answered
   // with; T is the caller's statement of that code's result type (the
   // contract of an RPC stub, or of D1's own `all<T>()`), which the test's
@@ -136,7 +136,7 @@ function stated<T>(value: Decoded): T {
  * route parses `input` and answers with the type the caller states.
  */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- the input is any value the codec carries (an RPC call's arguments, say), checked by the Worker route that receives it
-export async function hook<T>(path: string, input?: unknown): Promise<T> {
+export async function hook<T>(path: string, input?: unknown) {
   return stated<T>(decode(await send(path, input)));
 }
 
@@ -180,8 +180,16 @@ export const hooks = {
   scheduled(input: ScheduledCall = {}) {
     return callRoute("scheduled", input, scheduledResult);
   },
-  /** Like `worker.fetch`, but answers once the request's `waitUntil` work is done too. */
-  async fetchAndWait(input: string | URL | Request, init?: RequestInit) {
+  /**
+   * Like `worker.fetch`, but answers once the request's `waitUntil` work is
+   * done too. The request's URL reaches the Worker as given (an https one
+   * too), and `settings` replace the stack's string bindings for it alone.
+   */
+  async fetchAndWait(
+    input: string | URL | Request,
+    init?: RequestInit,
+    settings?: Record<string, string>
+  ) {
     const request = new Request(input, init);
 
     if (!request.headers.has("cf-connecting-ip")) {
@@ -199,6 +207,7 @@ export const hooks = {
         method: request.method,
         headers: [...request.headers],
         body,
+        settings,
       },
       fetchResult
     );
@@ -211,7 +220,7 @@ export const hooks = {
     return Object.assign(response, { background: result.background });
   },
   /** Values of the Worker's bindings: keys, settings. */
-  env<K extends string>(...names: K[]): Promise<Record<K, string | undefined>> {
+  env<K extends string>(...names: K[]) {
     return callRoute("env", names, envValues);
   },
   /** A named hook the package's test Worker registers (test/stack/hooks.ts). */

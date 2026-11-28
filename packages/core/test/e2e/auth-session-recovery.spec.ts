@@ -63,3 +63,44 @@ for (const failure of ["server", "network"] as const) {
     ).toBeVisible();
   });
 }
+
+test("retries the session check after a confirmed sign-in or sign-out", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const login = page.getByRole("button", { name: "Open seeded local demo" });
+  const home = page.getByRole("heading", { name: "Hello, Sam Brooks" });
+  const error = page.getByRole("heading", { name: "Could not check session" });
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(login).toBeVisible();
+
+  let failing = true;
+  await page.route(/\/api\/bootstrap(?:\?|$)/u, (route) =>
+    failing ? route.fulfill({ status: 503 }) : route.continue()
+  );
+  let mutations = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      /\/api\/auth\/(mock\/login|logout)$/u.test(request.url())
+    ) {
+      mutations++;
+    }
+  });
+
+  await login.click();
+  await expect(error).toBeVisible();
+  await expect(login).toHaveCount(0);
+  failing = false;
+  await retry.click();
+  await expect(home).toBeVisible();
+
+  failing = true;
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(error).toBeVisible();
+  await expect(home).toHaveCount(0);
+  failing = false;
+  await retry.click();
+  await expect(login).toBeVisible();
+  expect(mutations).toBe(2);
+});

@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { z } from "zod";
 
 export const themeSchema = z.enum(["light", "dark", "system"]);
@@ -8,10 +8,12 @@ export type Theme = z.infer<typeof themeSchema>;
 const STORAGE_KEY = "openworkspace-theme";
 const listeners = new Set<() => void>();
 
-function readTheme(): Theme {
+function readTheme() {
   const stored = themeSchema.safeParse(localStorage.getItem(STORAGE_KEY));
 
-  return stored.success ? stored.data : "system";
+  const theme: Theme = stored.success ? stored.data : "system";
+
+  return theme;
 }
 
 function applyTheme(theme: Theme) {
@@ -48,18 +50,20 @@ function snapshot() {
   return readTheme();
 }
 
-function serverSnapshot(): Theme {
-  return "system";
+function serverSnapshot() {
+  const theme: Theme = "system";
+
+  return theme;
 }
 
 export function useTheme() {
   const theme = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
 
-  const setTheme = useCallback((next: Theme) => {
+  function setTheme(next: Theme) {
     localStorage.setItem(STORAGE_KEY, next);
     applyTheme(next);
     listeners.forEach((listener) => listener());
-  }, []);
+  }
 
   return { theme, setTheme };
 }

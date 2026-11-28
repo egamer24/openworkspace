@@ -37,7 +37,7 @@ export async function aiModel(
   env: Env,
   feature: AiFeature,
   config: WorkspaceConfig = workspaceConfig()
-): Promise<AiModel | null> {
+) {
   const setting = aiFeatureSetting(feature, config);
 
   if (!setting) return null;

@@ -17,3 +17,29 @@ export function violatesConstraintOn(
 
   return false;
 }
+
+/**
+ * The one way a write's conflict becomes a 409: runs `write`, and when it
+ * breaks a unique constraint `taken` names (a column, or a unique index's
+ * columns as SQLite lists them, e.g. "mailboxes.domain,
+ * mailboxes.local_part"), answers that constraint's message; null once
+ * written. Any other error is thrown, so a failure is never reported as a
+ * conflict. Work after the write (announcements) belongs outside `write`.
+ */
+export async function uniqueConflict<Written>(
+  write: () => Promise<Written>,
+  taken: Readonly<Record<string, string>>
+) {
+  try {
+    await write();
+  } catch (error) {
+    // In order: one entry's columns may begin with another's.
+    for (const [column, message] of Object.entries(taken)) {
+      if (violatesConstraintOn(error, column, "UNIQUE")) return message;
+    }
+
+    throw error;
+  }
+
+  return null;
+}

@@ -80,14 +80,11 @@ function ProviderPanel({
 export function OidcProviderDetails({
   provider,
   clientId,
-  clientSecret,
   clientType,
   children,
 }: {
   provider: AdminOidcProvider;
   clientId?: string;
-  /** Only right after creating or rotating; it is never shown again. */
-  clientSecret?: string;
   clientType?: "public" | "confidential";
   children?: ReactNode;
 }) {
@@ -107,12 +104,8 @@ export function OidcProviderDetails({
       {clientType === "confidential" ? (
         <CopyableValueRow
           label="Client secret"
-          value={clientSecret ?? null}
-          hint={
-            clientSecret
-              ? "Shown once: copy it now. It is stored only as a hash."
-              : "Shown only once, when it was created. Make a new one if it was lost."
-          }
+          value={null}
+          hint="Shown only once, when it was made; it is stored only as a hash. Make a new one if it was lost."
         />
       ) : null}
       {clientType === "public" ? (

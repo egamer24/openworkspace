@@ -164,6 +164,8 @@ function authnRequest(input: {
     comparison?: "exact" | "minimum" | "maximum" | "better";
     classRefs: string[];
   };
+  /** A Subject naming whom to sign in, as an SP may ask. */
+  subject?: string;
 }) {
   const destination =
     input.destination === null
@@ -184,7 +186,12 @@ function authnRequest(input: {
     ? `<samlp:RequestedAuthnContext Comparison="${input.requestedAuthnContext.comparison ?? "exact"}">${input.requestedAuthnContext.classRefs.map((reference) => `<saml:AuthnContextClassRef>${reference}</saml:AuthnContextClassRef>`).join("")}</samlp:RequestedAuthnContext>`
     : "";
 
-  const xml = `<samlp:AuthnRequest xmlns:samlp="${SAML_NAMESPACES.protocol}" xmlns:saml="${SAML_NAMESPACES.assertion}" ID="${input.id}" Version="2.0" IssueInstant="${new Date().toISOString()}"${destination}${forceAuthn}${isPassive} AssertionConsumerServiceURL="${input.acsUrl}" ProtocolBinding="${SAML_BINDINGS.post}"><saml:Issuer>${input.issuer}</saml:Issuer>${nameIdPolicy}${requestedAuthnContext}</samlp:AuthnRequest>`;
+  const subject =
+    input.subject === undefined
+      ? ""
+      : `<saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${input.subject}</saml:NameID></saml:Subject>`;
+
+  const xml = `<samlp:AuthnRequest xmlns:samlp="${SAML_NAMESPACES.protocol}" xmlns:saml="${SAML_NAMESPACES.assertion}" ID="${input.id}" Version="2.0" IssueInstant="${new Date().toISOString()}"${destination}${forceAuthn}${isPassive} AssertionConsumerServiceURL="${input.acsUrl}" ProtocolBinding="${SAML_BINDINGS.post}"><saml:Issuer>${input.issuer}</saml:Issuer>${subject}${nameIdPolicy}${requestedAuthnContext}</samlp:AuthnRequest>`;
 
   return deflateRawSync(Buffer.from(xml, "utf-8")).toString("base64");
 }
@@ -1000,6 +1007,29 @@ describe("SAML identity provider", () => {
 
     expect(spResponse.status).toBe(400);
     expect(await spResponse.text()).toContain("RelayState is invalid");
+  });
+
+  it("rejects an AuthnRequest that names its Subject", async () => {
+    const { cookie, entityId, acsUrl } = fixture;
+    const spInitiated = new URL(`${origin}/saml/sso`);
+    spInitiated.searchParams.set(
+      "SAMLRequest",
+      authnRequest({
+        id: "_with_subject",
+        issuer: entityId,
+        acsUrl,
+        subject: "someone-else@example.test",
+      })
+    );
+
+    const spResponse = await worker.fetch(
+      new Request(spInitiated, { headers: { cookie } })
+    );
+
+    expect(spResponse.status).toBe(400);
+    const page = await spResponse.text();
+    expect(page).toContain("AuthnRequest Subject is not supported");
+    expect(page).not.toContain("SAMLResponse");
   });
 
   it("ignores RelayState on an IdP-initiated launch link", async () => {

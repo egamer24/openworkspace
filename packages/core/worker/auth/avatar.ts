@@ -3,7 +3,6 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 
 import { avatarImage, avatarPath, avatarSizes } from "../../shared/avatar";
-import type { AvatarSize } from "../../shared/avatar";
 import type { Database } from "../db/client";
 import { createDb } from "../db/client";
 import { users } from "../db/schema";
@@ -139,7 +138,7 @@ export function avatarUrl(
     : null;
 }
 
-function avatarSize(value: string | undefined): AvatarSize | null {
+function avatarSize(value: string | undefined) {
   const size = Number(value);
 
   return avatarSizes.find((candidate) => candidate === size) ?? null;

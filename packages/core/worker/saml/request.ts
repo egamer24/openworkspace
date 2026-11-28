@@ -7,11 +7,11 @@ import {
   SAML_BINDINGS,
   SAML_NAMESPACES,
 } from "../../shared/saml";
+import { isValidXmlCharacters } from "../../shared/sso-fields";
 import { SAML_CLOCK_SKEW_MS } from "./constants";
 import { SamlError, SamlStatusError } from "./errors";
 import { childElements, parseXmlDocument } from "./xml";
 import type { XmlElement } from "./xml";
-import { isValidXmlCharacters } from "./xml-text";
 
 const MAX_REQUEST_BYTES = 128 * 1024;
 const MAX_RELAY_STATE_BYTES = 80;
@@ -167,7 +167,7 @@ function parseRequestedAuthnContext(root: XmlElement) {
   };
 }
 
-export function parseRedirectAuthnRequest(url: URL): ParsedSamlAuthnRequest {
+export function parseRedirectAuthnRequest(url: URL) {
   const [encoded, ...others] = url.searchParams.getAll("SAMLRequest");
 
   if (encoded === undefined || others.length > 0) {

@@ -1,4 +1,4 @@
-import { and, desc, eq, max, ne } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -6,27 +6,30 @@ import { WORKSPACE_SCOPE } from "../../shared/oidc";
 import { oauthScope } from "../auth/oauth-scopes";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
-import {
-  oidcAccessTokens,
-  oidcClients,
-  oidcGrants,
-  oidcRefreshTokens,
-  users,
-} from "../db/schema";
+import { oidcClients, oidcGrants, users } from "../db/schema";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
 import { zValidator } from "../lib/validator";
 import {
+  disconnectFromClient,
+  setClientEnabled,
+} from "../oidc/backchannel-logout";
+import {
   clientHost,
+  lastAppUse,
   selfRegistrationAllowed,
   setSelfRegistrationAllowed,
 } from "../oidc/mcp-clients";
 import { scopeInfo } from "../oidc/scopes";
-import { clientAccessRevocations, insertOidcAudit } from "../oidc/service";
 
 async function selfRegisteredClient(db: Database, clientId: string) {
   const [client] = await db
-    .select({ id: oidcClients.id, enabled: oidcClients.enabled })
+    .select({
+      id: oidcClients.id,
+      enabled: oidcClients.enabled,
+      allowedScopes: oidcClients.allowedScopes,
+      backchannelLogoutUri: oidcClients.backchannelLogoutUri,
+    })
     .from(oidcClients)
     .where(
       and(eq(oidcClients.id, clientId), ne(oidcClients.registration, "admin"))
@@ -47,8 +50,8 @@ export const mcpClientAdminRoutes = new Hono<AppEnv>()
   .get("/mcp-clients", async (c) => {
     const db = createDb(c.env.DB);
 
-    const [clients, grants, refreshUse, accessUse, allowSelfRegistration] =
-      await Promise.all([
+    const [clients, grants, lastUse, allowSelfRegistration] = await Promise.all(
+      [
         db
           .select({
             id: oidcClients.id,
@@ -75,37 +78,10 @@ export const mcpClientAdminRoutes = new Hono<AppEnv>()
           .innerJoin(oidcClients, eq(oidcClients.id, oidcGrants.clientId))
           .where(ne(oidcClients.registration, "admin"))
           .orderBy(desc(oidcGrants.grantedAt)),
-        db
-          .select({
-            clientId: oidcRefreshTokens.clientId,
-            userId: oidcRefreshTokens.userId,
-            at: max(oidcRefreshTokens.createdAt),
-          })
-          .from(oidcRefreshTokens)
-          .groupBy(oidcRefreshTokens.clientId, oidcRefreshTokens.userId),
-        db
-          .select({
-            clientId: oidcAccessTokens.clientId,
-            userId: oidcAccessTokens.userId,
-            at: max(oidcAccessTokens.createdAt),
-          })
-          .from(oidcAccessTokens)
-          .groupBy(oidcAccessTokens.clientId, oidcAccessTokens.userId),
+        lastAppUse(db),
         selfRegistrationAllowed(db),
-      ]);
-
-    // The newest token issued to each person for each app: when they last used it.
-    const lastUse = new Map<string, Date>();
-
-    for (const row of [...refreshUse, ...accessUse]) {
-      if (!row.at) continue;
-      const key = `${row.clientId}\0${row.userId}`;
-      const at = new Date(row.at);
-
-      const previous = lastUse.get(key);
-
-      if (previous === undefined || previous < at) lastUse.set(key, at);
-    }
+      ]
+    );
 
     return c.json({
       ok: true as const,
@@ -119,7 +95,7 @@ export const mcpClientAdminRoutes = new Hono<AppEnv>()
             userId: grant.userId,
             name: grant.name,
             grantedAt: grant.grantedAt,
-            lastUsedAt: lastUse.get(`${client.id}\0${grant.userId}`) ?? null,
+            lastUsedAt: lastUse(client.id, grant.userId),
             scopes: scopeInfo(grant.scopes),
           })),
       })),
@@ -147,20 +123,13 @@ export const mcpClientAdminRoutes = new Hono<AppEnv>()
       const client = await selfRegisteredClient(db, clientId);
 
       if (!client) return apiError(c, 404, "NOT_FOUND", "App not found");
-      const { enabled } = c.req.valid("json");
-      const now = new Date();
-      await db.batch([
-        db
-          .update(oidcClients)
-          .set({ enabled, updatedAt: now })
-          .where(eq(oidcClients.id, clientId)),
-        ...(enabled ? [] : clientAccessRevocations(db, clientId)),
-        insertOidcAudit(db, {
-          eventType: enabled ? "client.enabled" : "client.disabled",
-          actorUserId: c.get("user").id,
-          clientId,
-        }),
-      ]);
+      await setClientEnabled(
+        c.env,
+        db,
+        client,
+        c.req.valid("json").enabled,
+        c.get("user").id
+      );
 
       return c.json({ ok: true as const });
     }
@@ -175,15 +144,11 @@ export const mcpClientAdminRoutes = new Hono<AppEnv>()
       return apiError(c, 404, "NOT_FOUND", "App not found");
     }
 
-    await db.batch([
-      ...clientAccessRevocations(db, clientId, userId),
-      insertOidcAudit(db, {
-        eventType: "grant.revoked",
-        actorUserId: c.get("user").id,
-        subjectUserId: userId,
-        clientId,
-      }),
-    ]);
+    await disconnectFromClient(c.env, db, {
+      clientId,
+      userId,
+      actorUserId: c.get("user").id,
+    });
 
     return c.json({ ok: true as const });
   });

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { DelayedFallback } from "../components/ui/delayed-fallback";
 import { Skeleton } from "../components/ui/skeleton";
 import { Switch } from "../components/ui/switch";
 import {
@@ -22,8 +23,9 @@ import {
   AdminPanelBody,
   AdminPanelHeader,
 } from "./admin-panel";
+import { adminConnectedAppsQuery } from "./admin-queries";
 
-const QUERY_KEY = ["admin-mcp-clients"] as const;
+const QUERY_KEY = adminConnectedAppsQuery.queryKey;
 
 type ConnectedAppsResponse = SuccessfulResponse<
   Awaited<ReturnType<(typeof api.api.admin)["mcp-clients"]["$get"]>>
@@ -76,11 +78,7 @@ export function ConnectedApps() {
   const client = useQueryClient();
   const { confirm, dialog } = useConfirm();
 
-  const apps = useQuery({
-    queryKey: QUERY_KEY,
-    queryFn: async () =>
-      responseJson(await api.api.admin["mcp-clients"].$get()),
-  });
+  const apps = useQuery(adminConnectedAppsQuery);
 
   const refresh = () => client.invalidateQueries({ queryKey: QUERY_KEY });
 
@@ -160,162 +158,167 @@ export function ConnectedApps() {
           </label>
         </div>
 
-        {apps.isLoading ? (
-          <div className="space-y-3">
-            <Skeleton className="h-28 rounded-xl" />
-            <Skeleton className="h-28 rounded-xl" />
-          </div>
-        ) : apps.isError ? (
-          <div className="border-border bg-surface flex items-center justify-between gap-3 rounded-xl border px-5 py-4">
-            <p className="text-destructive text-sm">
-              Could not load connected apps.
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void apps.refetch()}
-            >
-              Retry
-            </Button>
-          </div>
-        ) : data?.clients.length ? (
-          data.clients.map((app) => (
-            <section
-              key={app.id}
-              className={cn(adminPanelClass, !app.enabled && "opacity-80")}
-              aria-label={app.name}
-            >
-              <AdminPanelHeader
-                Icon={Bot}
-                title={app.name}
-                description={
-                  <>
-                    <span className="font-mono">
-                      {app.host ?? "unknown host"}
-                    </span>
-                    {" · "}
-                    {app.registration === "metadata_document"
-                      ? "metadata document"
-                      : "registered itself"}
-                    {" · added "}
-                    {formatDate(app.createdAt)}
-                    {" · last used "}
-                    {formatDate(app.lastUsedAt)}
-                  </>
-                }
+        <DelayedFallback
+          pending={apps.isLoading}
+          fallback={
+            <div className="space-y-3">
+              <Skeleton className="h-28 rounded-xl" />
+              <Skeleton className="h-28 rounded-xl" />
+            </div>
+          }
+        >
+          {apps.isError ? (
+            <div className="border-border bg-surface flex items-center justify-between gap-3 rounded-xl border px-5 py-4">
+              <p className="text-destructive text-sm">
+                Could not load connected apps.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void apps.refetch()}
               >
-                {app.enabled ? null : (
-                  <Badge className="order-last" variant="destructive">
-                    Turned off
-                  </Badge>
-                )}
-              </AdminPanelHeader>
-              <AdminPanelBody className="space-y-3">
-                {app.connections.length ? (
-                  <ul
-                    className="divide-border/70 ring-border divide-y rounded-lg ring-1"
-                    aria-label={`People who connected ${app.name}`}
-                  >
-                    {app.connections.map((connection) => (
-                      <li
-                        key={connection.userId}
-                        className="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-start"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <p className="truncate text-sm font-medium">
-                            {connection.name}
-                          </p>
-                          <p className="text-muted-foreground text-[11px]">
-                            approved {formatDate(connection.grantedAt)} · last
-                            used {formatDate(connection.lastUsedAt)}
-                          </p>
-                          <ScopeBadges scopes={connection.scopes} />
-                        </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="self-start"
-                          disabled={revoke.isPending}
-                          onClick={async () => {
-                            if (
-                              await confirm({
-                                title: `Disconnect ${connection.name}?`,
-                                description: `${app.name} loses access to ${connection.name}'s account at once. They can connect it again.`,
-                                action: "Disconnect",
-                                destructive: true,
-                              })
-                            ) {
-                              revoke.mutate({
-                                id: app.id,
-                                userId: connection.userId,
-                              });
-                            }
-                          }}
+                Retry
+              </Button>
+            </div>
+          ) : data?.clients.length ? (
+            data.clients.map((app) => (
+              <section
+                key={app.id}
+                className={cn(adminPanelClass, !app.enabled && "opacity-80")}
+                aria-label={app.name}
+              >
+                <AdminPanelHeader
+                  Icon={Bot}
+                  title={app.name}
+                  description={
+                    <>
+                      <span className="font-mono">
+                        {app.host ?? "unknown host"}
+                      </span>
+                      {" · "}
+                      {app.registration === "metadata_document"
+                        ? "metadata document"
+                        : "registered itself"}
+                      {" · added "}
+                      {formatDate(app.createdAt)}
+                      {" · last used "}
+                      {formatDate(app.lastUsedAt)}
+                    </>
+                  }
+                >
+                  {app.enabled ? null : (
+                    <Badge className="order-last" variant="destructive">
+                      Turned off
+                    </Badge>
+                  )}
+                </AdminPanelHeader>
+                <AdminPanelBody className="space-y-3">
+                  {app.connections.length ? (
+                    <ul
+                      className="divide-border/70 ring-border divide-y rounded-lg ring-1"
+                      aria-label={`People who connected ${app.name}`}
+                    >
+                      {app.connections.map((connection) => (
+                        <li
+                          key={connection.userId}
+                          className="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-start"
                         >
-                          {revoke.isPending &&
-                          revoke.variables?.userId === connection.userId &&
-                          revoke.variables.id === app.id ? (
-                            <LoaderCircle className="animate-spin" />
-                          ) : (
-                            <Unplug />
-                          )}
-                          Disconnect
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-muted-foreground text-xs">
-                    Nobody is connected.
-                  </p>
-                )}
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant={app.enabled ? "destructive" : "outline"}
-                    size="sm"
-                    disabled={toggle.isPending}
-                    onClick={async () => {
-                      if (!app.enabled) {
-                        toggle.mutate({ id: app.id, enabled: true });
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <p className="truncate text-sm font-medium">
+                              {connection.name}
+                            </p>
+                            <p className="text-muted-foreground text-[11px]">
+                              approved {formatDate(connection.grantedAt)} · last
+                              used {formatDate(connection.lastUsedAt)}
+                            </p>
+                            <ScopeBadges scopes={connection.scopes} />
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="self-start"
+                            disabled={revoke.isPending}
+                            onClick={async () => {
+                              if (
+                                await confirm({
+                                  title: `Disconnect ${connection.name}?`,
+                                  description: `${app.name} loses access to ${connection.name}'s account at once. They can connect it again.`,
+                                  action: "Disconnect",
+                                  destructive: true,
+                                })
+                              ) {
+                                revoke.mutate({
+                                  id: app.id,
+                                  userId: connection.userId,
+                                });
+                              }
+                            }}
+                          >
+                            {revoke.isPending &&
+                            revoke.variables?.userId === connection.userId &&
+                            revoke.variables.id === app.id ? (
+                              <LoaderCircle className="animate-spin" />
+                            ) : (
+                              <Unplug />
+                            )}
+                            Disconnect
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground text-xs">
+                      Nobody is connected.
+                    </p>
+                  )}
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant={app.enabled ? "destructive" : "outline"}
+                      size="sm"
+                      disabled={toggle.isPending}
+                      onClick={async () => {
+                        if (!app.enabled) {
+                          toggle.mutate({ id: app.id, enabled: true });
 
-                        return;
-                      }
+                          return;
+                        }
 
-                      if (
-                        await confirm({
-                          title: `Turn off ${app.name}?`,
-                          description:
-                            "Everyone is disconnected at once, and nobody can connect it again until you turn it back on.",
-                          action: "Turn off",
-                          destructive: true,
-                        })
-                      ) {
-                        toggle.mutate({ id: app.id, enabled: false });
-                      }
-                    }}
-                  >
-                    {toggle.isPending && toggle.variables?.id === app.id ? (
-                      <LoaderCircle className="animate-spin" />
-                    ) : (
-                      <Power />
-                    )}
-                    {app.enabled ? "Turn off for everyone" : "Turn on"}
-                  </Button>
-                </div>
-              </AdminPanelBody>
-            </section>
-          ))
-        ) : (
-          <div className={adminPanelClass}>
-            <AdminListEmpty Icon={Bot} title="No apps have connected yet">
-              When anyone in the workspace connects an AI agent or a mail app to
-              their account, it shows up here. Each person manages their own
-              under Settings → Connected apps.
-            </AdminListEmpty>
-          </div>
-        )}
+                        if (
+                          await confirm({
+                            title: `Turn off ${app.name}?`,
+                            description:
+                              "Everyone is disconnected at once, and nobody can connect it again until you turn it back on.",
+                            action: "Turn off",
+                            destructive: true,
+                          })
+                        ) {
+                          toggle.mutate({ id: app.id, enabled: false });
+                        }
+                      }}
+                    >
+                      {toggle.isPending && toggle.variables?.id === app.id ? (
+                        <LoaderCircle className="animate-spin" />
+                      ) : (
+                        <Power />
+                      )}
+                      {app.enabled ? "Turn off for everyone" : "Turn on"}
+                    </Button>
+                  </div>
+                </AdminPanelBody>
+              </section>
+            ))
+          ) : (
+            <div className={adminPanelClass}>
+              <AdminListEmpty Icon={Bot} title="No apps have connected yet">
+                When anyone in the workspace connects an AI agent or a mail app
+                to their account, it shows up here. Each person manages their
+                own under Settings → Connected apps.
+              </AdminListEmpty>
+            </div>
+          )}
+        </DelayedFallback>
       </div>
     </TooltipProvider>
   );

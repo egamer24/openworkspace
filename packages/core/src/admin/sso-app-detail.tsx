@@ -1,3 +1,4 @@
+import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   FileKey2,
@@ -7,8 +8,9 @@ import {
   Shield,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useController, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -24,13 +26,14 @@ import {
 } from "../components/ui/tabs";
 import { useConfirm } from "../hooks/use-confirm";
 import { api, responseJson } from "../lib/api";
+import { setFields } from "../lib/form";
 import {
   adminPanelClass,
   AdminPanelBody,
   AdminPanelFooter,
   AdminPanelHeader,
 } from "./admin-panel";
-import { AppProvisioning } from "./app-provisioning";
+import { AppProvisioning, appProvisioningKey } from "./app-provisioning";
 import { SamlAdvancedFields, SamlConnectionFields } from "./saml-app-fields";
 import {
   Field,
@@ -41,11 +44,14 @@ import {
 } from "./sso-app-fields";
 import {
   oidcAppFromClient,
+  oidcAppSchema,
+  oidcSettingsSchema,
   oidcPayload,
-  oidcSaveProblems,
   samlAppFromApplication,
+  samlAppSchema,
+  samlSettingsSchema,
   samlPayload,
-  samlSaveProblems,
+  saveProblems,
   testSignIn,
 } from "./sso-app-model";
 import type { OidcAppInput, SamlAppInput } from "./sso-app-model";
@@ -61,6 +67,19 @@ import type {
   AdminSamlProvider,
   AdminTeam,
 } from "./types";
+
+/** Compare with the form as opened or last saved; background refetches may contain other edits. */
+function changedFields<T extends object>(before: T, after: T) {
+  const patch: Partial<T> = {};
+
+  for (const key in after) {
+    if (JSON.stringify(after[key]) !== JSON.stringify(before[key])) {
+      patch[key] = after[key];
+    }
+  }
+
+  return patch;
+}
 
 const tabSchema = z.enum(["overview", "access", "provisioning", "advanced"]);
 
@@ -83,6 +102,7 @@ function DetailHeader({
   managed,
   enabled,
   togglePending,
+  hasAccessTeams,
   onToggle,
 }: {
   protocol: "oidc" | "saml";
@@ -90,6 +110,7 @@ function DetailHeader({
   managed: boolean;
   enabled: boolean;
   togglePending: boolean;
+  hasAccessTeams: boolean;
   onToggle: (enabled: boolean) => void;
 }) {
   return (
@@ -114,11 +135,18 @@ function DetailHeader({
           {managed ? <Badge variant="info">Managed by deployment</Badge> : null}
         </div>
       </div>
-      <label className="text-muted-foreground flex shrink-0 items-center gap-2 text-xs font-medium">
+      <label
+        title={
+          !enabled && !hasAccessTeams
+            ? "Choose an access team before turning on sign-in"
+            : undefined
+        }
+        className="text-muted-foreground flex shrink-0 items-center gap-2 text-xs font-medium"
+      >
         {enabled ? "Sign-in on" : "Sign-in off"}
         <Switch
           checked={enabled}
-          disabled={managed || togglePending}
+          disabled={managed || togglePending || (!enabled && !hasAccessTeams)}
           onCheckedChange={onToggle}
           aria-label="Allow sign-in to this app"
         />
@@ -235,53 +263,79 @@ export function OidcAppDetail({
   client,
   provider,
   teams,
-  secret,
   onSecret,
   onDeleted,
 }: {
   client: AdminOidcClient;
   provider: AdminOidcProvider;
   teams: AdminTeam[];
-  secret?: string;
+  /** A new client secret, to be shown once. */
   onSecret: (value: string) => void;
   onDeleted: () => void;
 }) {
   const queryClient = useQueryClient();
+  const schema = client.enabled ? oidcAppSchema : oidcSettingsSchema;
   const saved = oidcAppFromClient(client);
-  const [input, setInput] = useState(saved);
+  const baseline = useRef(saved);
+
+  const {
+    control,
+    formState: { isDirty },
+    handleSubmit,
+    reset,
+    setValue,
+  } = useForm<OidcAppInput>({
+    resolver: zodResolver(schema),
+    defaultValues: saved,
+  });
+
+  const input = useWatch({
+    control,
+    compute: (values: OidcAppInput) => ({ ...values }),
+  });
+
+  const accessTeams = useController({ control, name: "accessTeams" }).field;
+  const scopes = useController({ control, name: "allowedScopes" }).field;
   const [tab, setTab] = useState<Tab>("overview");
   const managed = client.managedBy === "deployment";
 
   const update = (patch: Partial<OidcAppInput>) => {
-    if (!managed) setInput((current) => ({ ...current, ...patch }));
+    if (!managed) setFields(setValue, patch);
   };
 
-  const dirty =
-    JSON.stringify(oidcPayload(input)) !== JSON.stringify(oidcPayload(saved));
-
-  const patch = async (value: OidcAppInput) =>
+  const patch = async (value: Partial<ReturnType<typeof oidcPayload>>) =>
     responseJson(
       await api.api.admin["oidc-clients"][":id"].$patch({
         param: { id: client.id },
-        json: oidcPayload(value),
+        json: value,
       })
     );
 
   const save = useMutation({
-    mutationFn: () => patch(input),
-    onSuccess: async () => {
+    // Sign-in is turned on and off by its own switch, as it is now.
+    mutationFn: (submitted: OidcAppInput) =>
+      patch(
+        changedFields(oidcPayload(baseline.current), oidcPayload(submitted))
+      ),
+    onSuccess: async (_result, submitted) => {
       toast.success("Changes saved");
       await refreshAdmin(queryClient);
+      baseline.current = submitted;
+      reset(submitted, { keepValues: true, keepFieldsRef: true });
     },
     onError: (error) => toast.error(error.message),
   });
 
   const toggle = useMutation({
-    mutationFn: (enabled: boolean) => patch({ ...saved, enabled }),
+    mutationFn: (enabled: boolean) => patch({ enabled }),
     onSuccess: async (_result, enabled) => {
-      setInput((current) => ({ ...current, enabled }));
       toast.success(enabled ? "Sign-in turned on" : "Sign-in turned off");
-      await refreshAdmin(queryClient);
+      await Promise.all([
+        refreshAdmin(queryClient),
+        queryClient.invalidateQueries({
+          queryKey: appProvisioningKey("oidc-clients", client.id),
+        }),
+      ]);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -315,7 +369,7 @@ export function OidcAppDetail({
     onError: (error) => toast.error(error.message),
   });
 
-  const test = testSignIn({ appUrl: client.redirectUris[0] ?? "" });
+  const test = testSignIn({ appUrls: client.redirectUris });
   const { confirm, dialog: confirmDialog } = useConfirm();
 
   return (
@@ -326,6 +380,7 @@ export function OidcAppDetail({
         name={client.name}
         managed={managed}
         enabled={client.enabled}
+        hasAccessTeams={client.accessTeams.length > 0}
         togglePending={toggle.isPending}
         onToggle={(enabled) => toggle.mutate(enabled)}
       />
@@ -335,10 +390,10 @@ export function OidcAppDetail({
         managed={managed}
         footer={
           <SaveBar
-            problems={oidcSaveProblems(input)}
-            dirty={dirty}
+            problems={saveProblems(schema, input)}
+            dirty={isDirty}
             pending={save.isPending}
-            onSave={() => save.mutate()}
+            onSave={handleSubmit((submitted) => save.mutate(submitted))}
           />
         }
       >
@@ -348,7 +403,6 @@ export function OidcAppDetail({
               <OidcProviderDetails
                 provider={provider}
                 clientId={client.id}
-                clientSecret={secret}
                 clientType={client.clientType}
               >
                 {client.clientType === "confidential" && !managed ? (
@@ -424,16 +478,16 @@ export function OidcAppDetail({
               description="Who may sign in to the app, and what it learns about their teams."
             >
               <OidcScopesField
-                value={input.allowedScopes}
+                value={scopes.value}
                 disabled={managed}
-                onChange={(allowedScopes) => update({ allowedScopes })}
+                onChange={scopes.onChange}
               />
               <WhoCanSignIn
                 teams={teams}
-                value={input.accessTeams}
-                sendTeams={input.allowedScopes.includes("groups")}
+                value={accessTeams.value}
+                sendTeams={scopes.value.includes("groups")}
                 readOnly={managed}
-                onChange={(accessTeams) => update({ accessTeams })}
+                onChange={accessTeams.onChange}
               />
             </Section>
           ),
@@ -477,17 +531,33 @@ export function SamlAppDetail({
   onDeleted: () => void;
 }) {
   const queryClient = useQueryClient();
+  const schema = application.enabled ? samlAppSchema : samlSettingsSchema;
   const saved = samlAppFromApplication(application);
-  const [input, setInput] = useState(saved);
+  const baseline = useRef(saved);
+
+  const {
+    control,
+    formState: { isDirty },
+    handleSubmit,
+    reset,
+    setValue,
+  } = useForm<SamlAppInput>({
+    resolver: zodResolver(schema),
+    defaultValues: saved,
+  });
+
+  const input = useWatch({
+    control,
+    compute: (values: SamlAppInput) => ({ ...values }),
+  });
+
+  const accessTeams = useController({ control, name: "accessTeams" }).field;
   const [tab, setTab] = useState<Tab>("overview");
   const managed = application.managedBy === "deployment";
 
   const update = (patch: Partial<SamlAppInput>) => {
-    if (!managed) setInput((current) => ({ ...current, ...patch }));
+    if (!managed) setFields(setValue, patch);
   };
-
-  const dirty =
-    JSON.stringify(samlPayload(input)) !== JSON.stringify(samlPayload(saved));
 
   async function refresh() {
     await Promise.all([
@@ -498,29 +568,39 @@ export function SamlAppDetail({
     ]);
   }
 
-  const patch = async (value: SamlAppInput) =>
+  const patch = async (value: Partial<ReturnType<typeof samlPayload>>) =>
     responseJson(
       await api.api.admin["saml-applications"][":id"].$patch({
         param: { id: application.id },
-        json: samlPayload(value),
+        json: value,
       })
     );
 
   const save = useMutation({
-    mutationFn: () => patch(input),
-    onSuccess: async () => {
+    // Sign-in is turned on and off by its own switch, as it is now.
+    mutationFn: (submitted: SamlAppInput) =>
+      patch(
+        changedFields(samlPayload(baseline.current), samlPayload(submitted))
+      ),
+    onSuccess: async (_result, submitted) => {
       toast.success("Changes saved");
       await refresh();
+      baseline.current = submitted;
+      reset(submitted, { keepValues: true, keepFieldsRef: true });
     },
     onError: (error) => toast.error(error.message),
   });
 
   const toggle = useMutation({
-    mutationFn: (enabled: boolean) => patch({ ...saved, enabled }),
+    mutationFn: (enabled: boolean) => patch({ enabled }),
     onSuccess: async (_result, enabled) => {
-      setInput((current) => ({ ...current, enabled }));
       toast.success(enabled ? "Sign-in turned on" : "Sign-in turned off");
-      await refresh();
+      await Promise.all([
+        refresh(),
+        queryClient.invalidateQueries({
+          queryKey: appProvisioningKey("saml-applications", application.id),
+        }),
+      ]);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -544,7 +624,7 @@ export function SamlAppDetail({
   });
 
   const test = testSignIn({
-    appUrl: application.acsUrl,
+    appUrls: [application.acsUrl],
     launchUrl: application.launchUrl,
     allowIdpInitiated: application.allowIdpInitiated,
   });
@@ -556,6 +636,7 @@ export function SamlAppDetail({
         name={application.name}
         managed={managed}
         enabled={application.enabled}
+        hasAccessTeams={application.accessTeams.length > 0}
         togglePending={toggle.isPending}
         onToggle={(enabled) => toggle.mutate(enabled)}
       />
@@ -565,10 +646,10 @@ export function SamlAppDetail({
         managed={managed}
         footer={
           <SaveBar
-            problems={samlSaveProblems(input)}
-            dirty={dirty}
+            problems={saveProblems(schema, input)}
+            dirty={isDirty}
             pending={save.isPending}
-            onSave={() => save.mutate()}
+            onSave={handleSubmit((submitted) => save.mutate(submitted))}
           />
         }
       >
@@ -619,14 +700,14 @@ export function SamlAppDetail({
             >
               <WhoCanSignIn
                 teams={teams}
-                value={input.accessTeams}
+                value={accessTeams.value}
                 sendTeams={Boolean(input.groupsAttributeName.trim())}
                 readOnly={managed}
                 sendTeamsHelp={`They go in the "${input.groupsAttributeName.trim() || "groups"}" attribute; rename it under Advanced.`}
                 onSendTeamsChange={(on) =>
                   update({ groupsAttributeName: on ? "groups" : "" })
                 }
-                onChange={(accessTeams) => update({ accessTeams })}
+                onChange={accessTeams.onChange}
               />
             </Section>
           ),

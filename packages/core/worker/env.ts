@@ -1,5 +1,6 @@
+import type { TimingVariables } from "hono/timing";
+
 import type { User } from "./db/schema";
-import type { ServerTimingEntry } from "./lib/server-timing";
 
 export type SessionUser = Pick<
   User,
@@ -9,7 +10,8 @@ export type SessionUser = Pick<
 export type AppEnv = {
   /** The Worker's bindings, as `OpenWorkspace` and the modules declare them (bindings.d.ts). */
   Bindings: Env;
-  Variables: {
+  /** `metric` is set for /api requests: `timing()`, and lib/server-timing.ts. */
+  Variables: TimingVariables & {
     user: SessionUser;
     authKind: "session" | "oauth";
     /**
@@ -19,8 +21,6 @@ export type AppEnv = {
     oauthScopes: readonly string[];
     sessionId: string;
     sessionTokenHash: string;
-    /** Set for /api requests; see lib/server-timing.ts. */
-    serverTiming: ServerTimingEntry[] | undefined;
     /**
      * What `requireAuthWith`'s companion statement returned, read in the
      * same D1 round trip as the session. Unset for other authentication.

@@ -30,7 +30,7 @@ export function parseXmlDocument(xml: string, label: string) {
 export type { XmlElement };
 
 /** The elements among a node's children, in document order. */
-export function childElements(node: XmlNode): XmlElement[] {
+export function childElements(node: XmlNode) {
   return Array.from(node.childNodes).flatMap((child) =>
     child instanceof Element ? [child] : []
   );

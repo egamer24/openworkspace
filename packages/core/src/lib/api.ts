@@ -31,7 +31,6 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit) {
 }
 
 export const api = hc<AppType>(window.location.origin, { fetch: apiFetch });
-export const AUTH_UNAUTHORIZED_EVENT = "openworkspace:auth-unauthorized";
 
 /** Every API route answers with `{ ok: true, … }` or `{ ok: false, error }`. */
 type ApiBody = { ok: boolean };
@@ -52,22 +51,34 @@ export type SuccessfulResponse<R extends ResponseLike> = Extract<
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    readonly code?: string
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
 
+/** A failed refresh can keep showing cached data unless the API withdrew access or the record is gone. */
+export function queryErrorBlocksContent(query: {
+  data: unknown;
+  error: Error | null;
+}) {
+  return (
+    query.error !== null &&
+    (query.data === undefined ||
+      (query.error instanceof ApiError &&
+        [401, 403, 404].includes(query.error.status)))
+  );
+}
+
 const successBody = z.object({ ok: z.literal(true) });
 
 const failureBody = z.object({
-  error: z.object({ message: z.string() }),
+  error: z.object({ message: z.string(), code: z.string().optional() }),
 });
 
-export async function responseJson<R extends ResponseLike>(
-  response: R
-): Promise<SuccessfulResponse<R>> {
+export async function responseJson<R extends ResponseLike>(response: R) {
   const body = await response.json();
 
   if (response.ok && successBody.safeParse(body).success) {
@@ -77,15 +88,12 @@ export async function responseJson<R extends ResponseLike>(
     return body as SuccessfulResponse<R>;
   }
 
-  if (response.status === 401) {
-    window.dispatchEvent(new Event(AUTH_UNAUTHORIZED_EVENT));
-  }
-
   const failure = failureBody.safeParse(body);
   throw new ApiError(
     failure.success
       ? failure.data.error.message
       : `Request failed (${response.status})`,
-    response.status
+    response.status,
+    failure.data?.error.code
   );
 }

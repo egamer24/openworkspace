@@ -1,6 +1,6 @@
 import { KeyRound, LoaderCircle } from "lucide-react";
 import { useState } from "react";
-import type { FormEvent } from "react";
+import { useForm } from "react-hook-form";
 
 import {
   DomainAddressInput,
@@ -115,7 +115,11 @@ function SetupForm({
   run: Run;
 }) {
   const auth = useAuth();
-  const [name, setName] = useState("");
+
+  const { getValues, handleSubmit, register } = useForm({
+    defaultValues: { name: "" },
+  });
+
   const email = useDomainAddress(auth.setupMailDomains);
 
   function create(demo?: true) {
@@ -123,15 +127,12 @@ function SetupForm({
 
     if (!address) return;
     void run(
-      () => auth.bootstrap({ name, email: address }, demo),
+      () => auth.bootstrap({ name: getValues("name"), email: address }, demo),
       demo ? "Could not create the demo" : "Could not create the account"
     );
   }
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    create();
-  }
+  const submit = handleSubmit(() => create());
 
   return (
     <>
@@ -145,13 +146,12 @@ function SetupForm({
           <Input
             id="setup-name"
             className="h-10"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
             required
             minLength={2}
             maxLength={80}
             autoComplete="name"
             autoFocus
+            {...register("name")}
           />
         </div>
         <div className="space-y-2">

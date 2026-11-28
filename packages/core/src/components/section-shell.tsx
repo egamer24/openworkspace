@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 import { cn } from "../lib/utils";
 import { homeLabel } from "../modules";
 import { Button } from "./ui/button";
+import { DelayedFallback } from "./ui/delayed-fallback";
 import { ScrollArea } from "./ui/scroll-area";
 import {
   Sheet,
@@ -102,13 +103,17 @@ export function SectionShell({
           <div className={cn("mx-auto w-full p-4 sm:p-6 lg:p-8", className)}>
             <Suspense
               fallback={
-                <div
-                  className="grid min-h-48 place-items-center"
-                  role="status"
-                  aria-label="Loading"
-                >
-                  <LoaderCircle className="text-muted-foreground animate-spin" />
-                </div>
+                <DelayedFallback
+                  fallback={
+                    <div
+                      className="grid min-h-48 place-items-center"
+                      role="status"
+                      aria-label="Loading"
+                    >
+                      <LoaderCircle className="text-muted-foreground animate-spin" />
+                    </div>
+                  }
+                />
               }
             >
               {children}

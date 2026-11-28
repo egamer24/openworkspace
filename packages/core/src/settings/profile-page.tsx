@@ -22,6 +22,11 @@ export function ProfileSettings() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
+  function showPreview(url: string | null) {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(url);
+  }
+
   const upload = useMutation({
     mutationFn: async (file: File) => {
       const body = await responseJson(
@@ -33,18 +38,22 @@ export function ProfileSettings() {
       return body;
     },
     onSuccess: async () => {
-      toast.success("Photo updated");
-      setPreviewUrl(null);
       await client.invalidateQueries({ queryKey: ["auth-state"] });
+      showPreview(null);
+      toast.success("Photo updated");
     },
-    onError: (error) => toast.error(error.message),
+    // The photo they picked was not kept: the one they had shows again.
+    onError: (error) => {
+      showPreview(null);
+      toast.error(error.message);
+    },
   });
 
   const remove = useMutation({
     mutationFn: async () => responseJson(await api.api.auth.avatar.$delete()),
     onSuccess: async () => {
       toast.success("Photo removed");
-      setPreviewUrl(null);
+      showPreview(null);
       await client.invalidateQueries({ queryKey: ["auth-state"] });
     },
     onError: (error) => toast.error(error.message),
@@ -57,8 +66,13 @@ export function ProfileSettings() {
   function onFileChange(file: File | undefined) {
     if (!file) return;
 
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(URL.createObjectURL(file));
+    if (file.size > avatarImage.maxBytes) {
+      toast.error("Choose an image up to 2 MB.");
+
+      return;
+    }
+
+    showPreview(URL.createObjectURL(file));
     upload.mutate(file);
   }
 

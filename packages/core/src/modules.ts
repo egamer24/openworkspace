@@ -26,16 +26,15 @@ export type ClientModule = {
   /** More routes for signed-in people, e.g. "/mail/:mailboxId/:folder?/:conversationId?". */
   routes?: { path: string; Component: ComponentType }[];
   /** Settings sections, at /settings/<id>. */
-  settings?: {
+  settings?: ({
     /** The section's URL segment: unique among core's and every module's sections. */
     id: string;
     label: string;
     description: string;
     Icon: LucideIcon;
-    Component: ComponentType;
-  }[];
+  } & SectionScreen)[];
   /** Administration sections, at /admin/<id>. */
-  admin?: {
+  admin?: ({
     /** The section's URL segment: unique among core's and every module's sections. */
     id: string;
     label: string;
@@ -47,8 +46,7 @@ export type ClientModule = {
     permission?: WorkspacePermission;
     title: string;
     description: string;
-    Component: ComponentType;
-  }[];
+  } & SectionScreen)[];
   /**
    * Sections in the editor of a team's saved address, under Administration →
    * Teams, e.g. a shared inbox's signature. Only people who can manage teams
@@ -89,15 +87,11 @@ export type ClientModule = {
   preload?: () => Promise<void>;
   /**
    * Starts the API requests for what the signed-in app is about to show at
-   * `pathname`/`search`, e.g. with `queryClient.prefetchQuery`, so they run
+   * `pathname`, e.g. with `queryClient.prefetchQuery`, so they run
    * while screens load. Called once the account is known (again if it
    * changes); errors are the module's to ignore.
    */
-  prefetch?: (context: {
-    queryClient: QueryClient;
-    pathname: string;
-    search: URLSearchParams;
-  }) => void;
+  prefetch?: (context: { queryClient: QueryClient; pathname: string }) => void;
   /**
    * Puts the module's part of the app's startup data (what its
    * `WorkspaceModule.bootstrap` loaded on the server for the URL) into the
@@ -113,6 +107,21 @@ export type ClientModule = {
    * device's push subscription. Sign-out goes ahead even if it fails.
    */
   beforeSignOut?: () => Promise<void>;
+};
+
+/**
+ * A settings or administration section's screen. Its link starts `preload`
+ * and `prefetch` when the person points at, focuses or touches it, and a
+ * page load at its URL starts them with the session check, so it usually
+ * opens without a fallback or placeholder. `preloadable` gives `Component`
+ * and `preload`.
+ */
+export type SectionScreen = {
+  Component: ComponentType;
+  /** Loads the screen's code. */
+  preload?: () => Promise<ComponentType>;
+  /** Starts the API requests the screen opens with, e.g. `queryClient.prefetchQuery`. */
+  prefetch?: (queryClient: QueryClient) => void;
 };
 
 /** What an address section gets in either editor: the address as the form has it. */
@@ -140,7 +149,7 @@ export type UserAddress = EditedAddress & {
 };
 
 /** The modules built into this app, in the order they were listed. */
-export function clientModules(): readonly ClientModule[] {
+export function clientModules() {
   // Read lazily: module entries import core's UI, so this binding may not
   // be initialized while modules load.
   return modules;
@@ -171,17 +180,13 @@ export function modulesPreloaded() {
   return preloaded;
 }
 
-/** Lets every module start loading what `location` shows; failures are logged. */
-export function prefetchModules(
-  queryClient: QueryClient,
-  location: { pathname: string; search: string }
-) {
+/** Lets every module start loading what `pathname` shows; failures are logged. */
+export function prefetchModules(queryClient: QueryClient, pathname: string) {
   for (const module of clientModules()) {
     try {
       module.prefetch?.({
         queryClient,
-        pathname: location.pathname,
-        search: new URLSearchParams(location.search),
+        pathname,
       });
     } catch (error) {
       console.error(`Module ${module.name} could not prefetch`, error);

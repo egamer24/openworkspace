@@ -618,8 +618,11 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
       compatibility: workerCompatibility,
       crons: ["17 * * * *"],
       assets: {
+        // No single-page-application fallback: with runWorkerFirst as a list,
+        // Cloudflare would answer every missing file with index.html, even a
+        // script an older build named, and _headers makes /assets/* immutable.
+        // The Worker serves index.html to page loads instead (workspace.ts).
         directory: clientDir,
-        notFoundHandling: "single-page-application",
         runWorkerFirst: [
           ...coreWorkerFirst,
           ...modules.flatMap((module) =>

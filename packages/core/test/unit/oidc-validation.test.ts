@@ -1,12 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 
-import type { AppEnv } from "../../worker/env.ts";
-import { oidcIssuer, publicJwks } from "../../worker/oidc/keys.ts";
 import {
+  isAllowedOidcClientRedirectUri,
   isAllowedOidcRedirectUri,
   normalizeAllowedOidcOrigin,
-} from "../../worker/oidc/validation.ts";
+} from "../../shared/sso-fields.ts";
+import type { AppEnv } from "../../worker/env.ts";
+import { oidcIssuer, publicJwks } from "../../worker/oidc/keys.ts";
 
 // A deployment's bindings: its origin and signing key.
 // SAFETY: the OIDC key and issuer helpers read only the origin, mock-auth flag, and signing key set here.
@@ -52,6 +53,33 @@ describe("OIDC URL validation", () => {
     expect(
       isAllowedOidcRedirectUri("https://app.example.test/callback#code")
     ).toBe(false);
+  });
+
+  it("lets an OIDC app come back at its own scheme, but no scheme a browser runs", () => {
+    expect(isAllowedOidcClientRedirectUri("app.immich:///oauth-callback")).toBe(
+      true
+    );
+    expect(isAllowedOidcClientRedirectUri("audiobookshelf://oauth")).toBe(true);
+    expect(
+      isAllowedOidcClientRedirectUri("https://app.example.test/callback")
+    ).toBe(true);
+    // The web's rule still holds for web addresses and SAML ACS URLs.
+    expect(isAllowedOidcRedirectUri("app.immich:///oauth-callback")).toBe(
+      false
+    );
+
+    for (const uri of [
+      // oxlint-disable-next-line no-script-url -- checks that javascript: URLs are rejected
+      "javascript:alert(1)",
+      "data:text/html,hi",
+      "file:///etc/passwd",
+      "intent://scan/#Intent;scheme=zxing;end",
+      "http://app.example.test/callback",
+      "myapp://callback#code",
+      "myapp://user:secret@callback",
+    ]) {
+      expect(isAllowedOidcClientRedirectUri(uri)).toBe(false);
+    }
   });
 
   it("normalizes safe browser origins without accepting null origins", () => {

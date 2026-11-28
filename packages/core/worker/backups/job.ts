@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, like, lt, or } from "drizzle-orm";
+import { and, desc, eq, isNull, like, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { workspaceConfig } from "../config";
@@ -38,12 +38,8 @@ const LEASE_MS = 15 * 60 * 1000;
 const MAX_RECORDED_ERRORS = 20;
 const SWEEP_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
 
-/**
- * A run still running this long after it started has failed: it stops,
- * its incomplete snapshot is deleted like an expired one, and the next
- * day's snapshot can start. A day's snapshot normally takes hours.
- */
-const MAX_RUN_MS = 36 * 60 * 60 * 1000;
+/** Stop retrying a run after this long without a successful step. */
+const MAX_IDLE_MS = 36 * 60 * 60 * 1000;
 
 /** Snapshot files the sweep reads a step, about one subrequest each. */
 const SWEEP_FILES_PER_STEP = 200;
@@ -52,6 +48,14 @@ const SWEEP_FILES_PER_STEP = 200;
 const SWEEP_SHARDS = "0123456789abcdef";
 
 type BackupRun = typeof backupRuns.$inferSelect;
+
+/** How the run's errors name its last failed batch, kept until one succeeds. */
+const BATCH_FAILED = "A backup batch failed: ";
+
+/** The run's errors without its last batch failure: what the snapshot omits. */
+function committedErrors(errors: readonly string[]) {
+  return errors.filter((error) => !error.startsWith(BATCH_FAILED));
+}
 
 /** A snapshot's id from when it started, e.g. 2026-03-10T041700.000Z. */
 export function backupId(now: Date) {
@@ -63,13 +67,13 @@ export function backupId(now: Date) {
 const DAY_MS = 86_400_000;
 
 /**
- * The snapshots to keep: the newest of each day in the `keepDays` days up
- * to the newest snapshot, and of each ISO week in the `keepWeeks` weeks up
- * to it.
+ * Keep one snapshot per retained day and ISO week, preferring the newest
+ * error-free copy in each. Anchor both windows at the latest snapshot.
  */
 export function retainedBackupIds(
   ids: string[],
-  retention: { keepDays: number; keepWeeks: number }
+  retention: { keepDays: number; keepWeeks: number },
+  partial: ReadonlySet<string> = new Set()
 ) {
   const keep = new Set<string>();
   const seen = new Set<string>();
@@ -83,7 +87,15 @@ export function retainedBackupIds(
 
   if (!newest) return keep;
 
-  for (const id of newestFirst) {
+  // A fresh partial copy is useful for recovery, but cannot replace a good one.
+  const full = newestFirst.filter((id) => !partial.has(id));
+  keep.add(newest);
+
+  if (full[0]) keep.add(full[0]);
+
+  const partialNewestFirst = newestFirst.filter((id) => partial.has(id));
+
+  for (const id of [...full, ...partialNewestFirst]) {
     const days = (day(newest) - day(id)) / DAY_MS;
     const weeks = (monday(day(newest)) - monday(day(id))) / (7 * DAY_MS);
 
@@ -151,19 +163,38 @@ export async function startBackupRun(
 
   if (running) return null;
 
+  const coreKey = `${BACKUP_PREFIX}/${id}/core.json`;
   await bucket.put(
-    `${BACKUP_PREFIX}/${id}/core.json`,
+    coreKey,
     JSON.stringify(await coreBackup(env, db), null, 2),
     { httpMetadata: { contentType: "application/json" } }
   );
 
+  // Only while none is running (backup_runs_one_running): "Run now" and the
+  // cron tick (or two admins) that both passed the check above start one run.
   const [started] = await db
     .insert(backupRuns)
-    .values({ id, status: "running", module: nextModule(null), startedAt: now })
+    .values({
+      id,
+      status: "running",
+      module: nextModule(null),
+      startedAt: now,
+    })
     .onConflictDoNothing()
     .returning({ id: backupRuns.id });
 
-  return started?.id ?? null;
+  if (started) return started.id;
+
+  // The other start's snapshot is the one kept; an id it shares stays.
+  const [sameId] = await db
+    .select({ id: backupRuns.id })
+    .from(backupRuns)
+    .where(eq(backupRuns.id, id))
+    .limit(1);
+
+  if (!sameId) await bucket.delete(coreKey);
+
+  return null;
 }
 
 /** One batch of the current module's part. */
@@ -238,6 +269,7 @@ async function moduleStep(
       module: cursor === null ? nextModule(name) : name,
       cursor,
       part: run.part + 1,
+      lastProgressAt: new Date(),
       itemCount: run.itemCount + items,
       newObjectCount: run.newObjectCount + newObjects,
       newObjectBytes: run.newObjectBytes + newBytes,
@@ -345,7 +377,7 @@ async function sweepStep(
   run: BackupRun,
   kept: string[],
   cursor: SweepCursor
-): Promise<SweepCursor> {
+) {
   if (cursor.stage === "read") {
     const { keys, more } = await nextSnapshotFiles(
       bucket,
@@ -411,10 +443,37 @@ async function sweepStep(
   return { stage: "done" };
 }
 
+async function publishSnapshot(bucket: R2Bucket, db: Database, run: BackupRun) {
+  const finishedAt = new Date();
+
+  // Publish all module data before retention can remove an earlier snapshot.
+  await bucket.put(
+    `${BACKUP_PREFIX}/${run.id}/complete.json`,
+    JSON.stringify(
+      {
+        id: run.id,
+        startedAt: run.startedAt.toISOString(),
+        finishedAt: finishedAt.toISOString(),
+        items: run.itemCount,
+        errors: committedErrors(run.errors),
+      },
+      null,
+      2
+    ),
+    { httpMetadata: { contentType: "application/json" } }
+  );
+
+  const [published] = await db
+    .update(backupRuns)
+    .set({ finishedAt, lastProgressAt: finishedAt })
+    .where(eq(backupRuns.id, run.id))
+    .returning();
+
+  return published ?? run;
+}
+
 /**
- * After every module, a step at a time: deletes one snapshot outside
- * retention (and any failed one), then once a week sweeps objects, then
- * marks the snapshot complete in the bucket and completes the run.
+ * Publish first. Keep the run lease while expiring snapshots and sweeping objects.
  */
 async function finishStep(
   bucket: R2Bucket,
@@ -422,11 +481,14 @@ async function finishStep(
   run: BackupRun,
   retention: { keepDays: number; keepWeeks: number }
 ) {
+  if (!run.finishedAt) return publishSnapshot(bucket, db, run);
+
   const runs = await db
     .select({
       id: backupRuns.id,
       status: backupRuns.status,
       swept: backupRuns.swept,
+      hasErrors: sql<number>`json_array_length(${backupRuns.errors}) > 0`,
       startedAt: backupRuns.startedAt,
     })
     .from(backupRuns);
@@ -436,7 +498,8 @@ async function finishStep(
     runs.flatMap((row) =>
       row.status === "completed" || row.id === run.id ? [row.id] : []
     ),
-    retention
+    retention,
+    new Set(runs.filter((row) => row.hasErrors).map((row) => row.id))
   );
 
   const [expired] = runs
@@ -450,7 +513,13 @@ async function finishStep(
       await listKeys(bucket, `${BACKUP_PREFIX}/${expired}/`)
     );
     await deleteKeys(bucket, await listKeys(bucket, sweepPrefix(expired)));
-    await db.delete(backupRuns).where(eq(backupRuns.id, expired));
+    await db.batch([
+      db.delete(backupRuns).where(eq(backupRuns.id, expired)),
+      db
+        .update(backupRuns)
+        .set({ lastProgressAt: new Date() })
+        .where(eq(backupRuns.id, run.id)),
+    ]);
 
     return run;
   }
@@ -471,39 +540,18 @@ async function finishStep(
 
     const [updated] = await db
       .update(backupRuns)
-      .set({ cursor: JSON.stringify(next) })
+      .set({ cursor: JSON.stringify(next), lastProgressAt: new Date() })
       .where(eq(backupRuns.id, run.id))
       .returning();
 
     return updated ?? run;
   }
 
-  const finishedAt = new Date();
-
-  // Last: only a snapshot with this file is whole, for `import backup` and
-  // for a copy made with rclone while a run was going.
-  await bucket.put(
-    `${BACKUP_PREFIX}/${run.id}/complete.json`,
-    JSON.stringify(
-      {
-        id: run.id,
-        startedAt: run.startedAt.toISOString(),
-        finishedAt: finishedAt.toISOString(),
-        items: run.itemCount,
-        errors: run.errors.length,
-      },
-      null,
-      2
-    ),
-    { httpMetadata: { contentType: "application/json" } }
-  );
-
   const [completed] = await db
     .update(backupRuns)
     .set({
       status: "completed",
       cursor: null,
-      finishedAt,
       swept: sweepDue,
     })
     .where(eq(backupRuns.id, run.id))
@@ -512,19 +560,19 @@ async function finishStep(
   return completed ?? run;
 }
 
-/**
- * Fails runs still running `MAX_RUN_MS` after they started: a step that
- * fails every time (a bug, a limit) would otherwise hold every later
- * snapshot back. Their incomplete snapshots go with the next expiry.
- */
+/** An unpublished, stalled snapshot can be discarded at the next expiry. */
 async function failStaleRuns(db: Database, now: Date) {
   await db
     .update(backupRuns)
-    .set({ status: "failed", leaseUntil: null, finishedAt: now })
+    .set({
+      status: sql`CASE WHEN ${backupRuns.finishedAt} IS NULL THEN 'failed' ELSE 'completed' END`,
+      leaseUntil: null,
+      finishedAt: sql`coalesce(${backupRuns.finishedAt}, ${now.getTime()})`,
+    })
     .where(
       and(
         eq(backupRuns.status, "running"),
-        lt(backupRuns.startedAt, new Date(now.getTime() - MAX_RUN_MS))
+        sql`coalesce(${backupRuns.lastProgressAt}, ${backupRuns.startedAt}) < ${now.getTime() - MAX_IDLE_MS}`
       )
     );
 }
@@ -548,23 +596,32 @@ export async function runBackupTick(
   await failStaleRuns(db, now);
   await startBackupRun(env, now, { daily: true });
 
+  const free = and(
+    eq(backupRuns.status, "running"),
+    or(
+      isNull(backupRuns.leaseUntil),
+      lt(backupRuns.leaseUntil, new Date(started))
+    )
+  );
+
+  // One run at a time: the oldest free one, leased only if still free.
+  const [candidate] = await db
+    .select({ id: backupRuns.id })
+    .from(backupRuns)
+    .where(free)
+    .orderBy(backupRuns.id)
+    .limit(1);
+
+  if (!candidate) return;
+
   const [leased] = await db
     .update(backupRuns)
     .set({ leaseUntil: new Date(started + LEASE_MS) })
-    .where(
-      and(
-        eq(backupRuns.status, "running"),
-        or(
-          isNull(backupRuns.leaseUntil),
-          lt(backupRuns.leaseUntil, new Date(started))
-        )
-      )
-    )
+    .where(and(eq(backupRuns.id, candidate.id), free))
     .returning();
 
   if (!leased) return;
   let run = leased;
-  let failure: string | null = null;
 
   try {
     for (
@@ -580,20 +637,47 @@ export async function runBackupTick(
 
       // oxlint-disable-next-line eslint/no-await-in-loop -- each batch continues from the cursor the last one saved
       run = await step;
+      const errors = committedErrors(run.errors);
+
+      // A batch went through: the failure of an earlier try is over.
+      if (errors.length !== run.errors.length) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+        const [cleared] = await db
+          .update(backupRuns)
+          .set({ errors })
+          .where(eq(backupRuns.id, run.id))
+          .returning();
+
+        run = cleared ?? run;
+      }
     }
   } catch (error) {
+    // This batch will be retried from its last checkpoint. Only committed
+    // omissions belong in complete.json and require a partial restore; the
+    // failure is shown in Administration → Backups until a batch succeeds.
     console.error("Backup batch failed", error);
-    failure = error instanceof Error ? error.message : String(error);
+    let cause = error;
+
+    // Drizzle's error is the failed query and its values; D1's reason is its cause.
+    while (cause instanceof Error && cause.cause instanceof Error) {
+      cause = cause.cause;
+    }
+
+    const message = `${BATCH_FAILED}${cause instanceof Error ? cause.message : String(cause)}`;
+
+    await db
+      .update(backupRuns)
+      .set({
+        errors: [...committedErrors(run.errors), message].slice(
+          -MAX_RECORDED_ERRORS
+        ),
+      })
+      .where(eq(backupRuns.id, run.id));
   }
 
   await db
     .update(backupRuns)
-    .set({
-      leaseUntil: null,
-      errors: failure
-        ? [...run.errors, failure].slice(-MAX_RECORDED_ERRORS)
-        : run.errors,
-    })
+    .set({ leaseUntil: null })
     .where(eq(backupRuns.id, run.id));
 }
 
@@ -614,7 +698,10 @@ export async function backupStatus(env: Env) {
     latest: latest
       ? {
           id: latest.id,
-          status: latest.status,
+          status:
+            latest.status === "completed" && latest.errors.length
+              ? ("partial" as const)
+              : latest.status,
           startedAt: latest.startedAt.getTime(),
           finishedAt: latest.finishedAt?.getTime() ?? null,
           module: latest.module,

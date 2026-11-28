@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   LoaderCircle,
@@ -6,8 +6,7 @@ import {
   Trash2,
   UsersRound,
 } from "lucide-react";
-import { useState } from "react";
-import type { FormEvent } from "react";
+import { useController, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 
 import { Badge } from "../components/ui/badge";
@@ -28,6 +27,10 @@ import type { AdminOidcClient } from "./types";
 type Provisioning = NonNullable<AdminOidcClient["provisioning"]>;
 
 type AppKind = "oidc-clients" | "saml-applications";
+
+export function appProvisioningKey(kind: AppKind, id: string) {
+  return ["app-provisioning", kind, id] as const;
+}
 
 function routes(kind: AppKind) {
   return kind === "oidc-clients"
@@ -59,7 +62,7 @@ function origin(url: string) {
 export function AppProvisioning({
   kind,
   applicationId,
-  provisioning,
+  provisioning: initialProvisioning,
   managed = false,
 }: {
   kind: AppKind;
@@ -68,31 +71,57 @@ export function AppProvisioning({
   managed?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const [enabled, setEnabled] = useState(provisioning?.enabled ?? true);
-  const [baseUrl, setBaseUrl] = useState(provisioning?.baseUrl ?? "");
-  const [token, setToken] = useState("");
   const param = { id: applicationId };
+  const queryKey = appProvisioningKey(kind, applicationId);
+
+  const status = useQuery({
+    queryKey,
+    queryFn: async () => responseJson(await routes(kind).$get({ param })),
+    initialData: { ok: true as const, provisioning: initialProvisioning },
+    initialDataUpdatedAt: () =>
+      queryClient.getQueryState(["admin-state"])?.dataUpdatedAt,
+    refetchInterval: (query) =>
+      query.state.data?.provisioning?.syncing ? 2000 : false,
+  });
+
+  const { provisioning } = status.data;
+
+  // The token is never shown again once saved: typed, or nothing.
+  const saved = {
+    enabled: provisioning?.enabled ?? true,
+    baseUrl: provisioning?.baseUrl ?? "",
+    token: "",
+  };
+
+  const { control, handleSubmit, register, reset } = useForm({
+    defaultValues: saved,
+    // The compiler keeps register's refs, so a reset keeps them too.
+    resetOptions: { keepFieldsRef: true },
+  });
+
+  const [baseUrl, token] = useWatch({ control, name: ["baseUrl", "token"] });
+  const enabled = useController({ control, name: "enabled" }).field;
 
   async function refresh() {
-    await queryClient.invalidateQueries({ queryKey: ["admin-state"] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-state"] }),
+      queryClient.invalidateQueries({ queryKey }),
+    ]);
   }
 
   const save = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (submitted: typeof saved) =>
       responseJson(
         await routes(kind).$put({
           param,
           // JSON leaves an undefined token out: none typed, none sent.
-          json: { enabled, baseUrl, token: token || undefined },
+          json: { ...submitted, token: submitted.token || undefined },
         })
       ),
-    onSuccess: async () => {
-      setToken("");
-      toast.success(
-        enabled
-          ? "Provisioning saved; a sync has started"
-          : "Provisioning saved"
-      );
+    onSuccess: async (_result, submitted) => {
+      // The token is the server's now, sent again only if typed again.
+      reset({ ...submitted, token: "" });
+      toast.success("Provisioning saved");
       await refresh();
     },
     onError: (error) => toast.error(error.message),
@@ -118,8 +147,8 @@ export function AppProvisioning({
     mutationFn: async () =>
       responseJson(await routes(kind).sync.$post({ param })),
     onSuccess: async () => {
-      toast.success("Sync started");
-      await refresh();
+      toast.success("Sync requested");
+      await queryClient.invalidateQueries({ queryKey });
     },
     onError: (error) => toast.error(error.message),
   });
@@ -127,18 +156,14 @@ export function AppProvisioning({
   const remove = useMutation({
     mutationFn: async () => responseJson(await routes(kind).$delete({ param })),
     onSuccess: async () => {
-      setBaseUrl("");
-      setToken("");
+      reset({ enabled: true, baseUrl: "", token: "" });
       toast.success("Provisioning removed");
       await refresh();
     },
     onError: (error) => toast.error(error.message),
   });
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    save.mutate();
-  }
+  const submit = handleSubmit((submitted) => save.mutate(submitted));
 
   // The saved token is only ever sent to the server it was entered for.
   const movedServer = Boolean(
@@ -162,7 +187,9 @@ export function AppProvisioning({
         {provisioning ? (
           <Badge
             className="order-last"
-            variant={provisioning.enabled ? "info" : "outline"}
+            variant={
+              provisioning.enabled && !provisioning.paused ? "info" : "outline"
+            }
           >
             {provisioning.enabled ? "On" : "Off"}
           </Badge>
@@ -205,18 +232,29 @@ export function AppProvisioning({
             <Stat label="Deactivated" value={provisioning.deactivatedUsers} />
             <Stat label="Groups" value={provisioning.groups} />
             <p className="text-muted-foreground sm:col-span-3">
-              {provisioning.syncing ? "Syncing now. " : null}
               Last sync {formatTime(provisioning.lastSyncAt)}
               {provisioning.lastSuccessAt
                 ? `, last complete ${formatTime(provisioning.lastSuccessAt)}`
                 : null}
               .
             </p>
-            {provisioning.lastError ? (
+            {provisioning.paused ? (
+              <p role="status" className="text-muted-foreground sm:col-span-3">
+                Sync paused while sign-in is off
+              </p>
+            ) : provisioning.syncing ? (
+              <p
+                role="status"
+                className="text-muted-foreground flex items-center gap-1.5 sm:col-span-3"
+              >
+                <LoaderCircle className="size-3.5 animate-spin" /> Sync in
+                progress
+              </p>
+            ) : provisioning.lastError ? (
               <p className="bg-destructive/10 text-destructive rounded-lg px-3 py-2 sm:col-span-3">
                 {provisioning.lastError}
               </p>
-            ) : provisioning.lastSuccessAt ? (
+            ) : provisioning.enabled && provisioning.lastSuccessAt ? (
               <p className="text-success flex items-center gap-1.5 sm:col-span-3">
                 <CheckCircle2 className="size-3.5" /> In sync
               </p>
@@ -231,9 +269,8 @@ export function AppProvisioning({
                 id={`${applicationId}-scim-url`}
                 type="url"
                 placeholder="https://app.example.com/scim/v2"
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
                 required
+                {...register("baseUrl")}
               />
             </div>
             <div className="space-y-2">
@@ -255,9 +292,8 @@ export function AppProvisioning({
                         ? "Saved; enter a new one to replace it"
                         : "From the application's SCIM settings"
                 }
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
                 required={!provisioning || movedServer}
+                {...register("token")}
               />
               {movedServer ? (
                 <p className="text-muted-foreground text-xs leading-5">
@@ -268,17 +304,18 @@ export function AppProvisioning({
             </div>
           </div>
           <p className="text-muted-foreground text-xs leading-5">
-            People with access to this application are created there; those who
-            lose access or are disabled are deactivated. Teams exposed in the
-            groups claim become groups. Changes sync within a minute, and
-            everything is re-checked hourly.
+            People with access get an account in the application. Losing access
+            deactivates the account. Teams that grant access are synced as
+            groups, except Everyone. Workspace changes sync within a minute and
+            are checked hourly. Sync now reapplies users and groups to the
+            application.
           </p>
           <label className="flex items-center justify-between gap-4 text-sm">
             <span>Sync changes to this application</span>
             <Switch
-              checked={enabled}
+              checked={enabled.value}
               disabled={managed}
-              onCheckedChange={setEnabled}
+              onCheckedChange={(checked) => enabled.onChange(checked)}
             />
           </label>
         </fieldset>
@@ -309,7 +346,9 @@ export function AppProvisioning({
             <Button
               type="button"
               variant="outline"
-              disabled={sync.isPending}
+              disabled={
+                sync.isPending || provisioning.syncing || provisioning.paused
+              }
               onClick={() => sync.mutate()}
             >
               {sync.isPending ? (

@@ -1,10 +1,10 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, ErrorHandler } from "hono";
 import { z } from "zod";
 
 import { identityScopes } from "../../shared/oidc";
-import { pkceRequired } from "../../shared/sso-defaults";
+import { isAllowedOidcClientRedirectUri } from "../../shared/sso-fields";
 import { requireSessionAuth } from "../auth/middleware";
 import { destroySession, readSessionFromContext } from "../auth/session";
 import { createDb } from "../db/client";
@@ -15,6 +15,7 @@ import { hashToken } from "../lib/crypto";
 import { clientAddress, overRateLimit } from "../lib/rate-limit";
 import type { RateLimitBinding } from "../lib/rate-limit";
 import { zValidator } from "../lib/validator";
+import { clientRules, parseResource } from "./client-rules";
 import { consentView } from "./consent";
 import { MAX_SCOPE_COUNT, OIDC_ISSUER_PATHS } from "./constants";
 import { OidcError, oidcError } from "./errors";
@@ -22,21 +23,16 @@ import { claimsFromIdTokenHint, oidcIssuer, publicJwks } from "./keys";
 import {
   assertSelfRegistrationAllowed,
   isMetadataDocumentClientId,
-  isSelfRegisteredClient,
   jmapProtectedResourceMetadata,
-  parseResource,
   protectedResourceMetadata,
   registerDynamicClient,
   resolveClient,
-  resolveResource,
 } from "./mcp-clients";
 import { workspaceScopeIds } from "./scopes";
 import {
   assertUserCanUseClient,
   authenticatedAuthorizationRequest,
-  consentMaySkip,
   authorizationErrorRedirect,
-  cleanupExpiredOidcArtifacts,
   createAuthorizationRequest,
   exchangeAuthorizationCode,
   exchangeRefreshToken,
@@ -49,7 +45,6 @@ import {
   resumeAuthorizationRequest,
   revokeToken,
   userInfoForAccessToken,
-  validateRequestedScopes,
 } from "./service";
 import type { OidcClient } from "./service";
 import {
@@ -57,7 +52,6 @@ import {
   createLoginTransaction,
   setLoginTransactionCookie,
 } from "./transaction";
-import { isAllowedOidcRedirectUri } from "./validation";
 
 function endpoint(issuer: string, path: string) {
   return new URL(path, issuer).toString();
@@ -86,20 +80,9 @@ async function enforceRateLimit(
   throw new OidcError("temporarily_unavailable", input.message, 429);
 }
 
-function scheduleOidcCleanup(c: Context<AppEnv>, db: Database) {
-  const [roll = 0] = crypto.getRandomValues(new Uint8Array(1));
-
-  // About one request in 64 cleans up.
-  if (roll >= 4) return;
-  c.executionCtx.waitUntil(
-    cleanupExpiredOidcArtifacts(db).catch((cause: unknown) => {
-      console.error("OIDC cleanup failed", cause);
-    })
-  );
-}
-
-function errorJson(c: Context<AppEnv>, cause: unknown) {
-  const normalized = oidcError(cause);
+/** The OAuth endpoints' `onError`: an OAuth error response (RFC 6749 section 5.2). */
+const oauthErrorResponse: ErrorHandler<AppEnv> = (error, c) => {
+  const normalized = oidcError(error);
   noStore(c);
 
   if (normalized.code === "invalid_client") {
@@ -113,7 +96,20 @@ function errorJson(c: Context<AppEnv>, cause: unknown) {
     },
     normalized.status
   );
-}
+};
+
+/** The `onError` of the API the sign-in, consent and logout screens call. */
+const oidcApiError: ErrorHandler<AppEnv> = (error, c) => {
+  const normalized = oidcError(error);
+
+  return c.json(
+    {
+      ok: false as const,
+      error: { code: normalized.code, message: normalized.message },
+    },
+    normalized.status
+  );
+};
 
 function validateRedirect(client: OidcClient, redirectUri: string | null) {
   if (!redirectUri || !client.redirectUris.includes(redirectUri)) {
@@ -166,10 +162,11 @@ function parseAuthorizationParameters(
 
   const state = url.searchParams.get("state");
 
-  if (!isAllowedOidcRedirectUri(redirectUri)) {
+  // A registered address that the rules have since stopped allowing.
+  if (!isAllowedOidcClientRedirectUri(redirectUri)) {
     throw new OidcError(
       "invalid_request",
-      "redirect_uri must use HTTPS or HTTP on a loopback address"
+      "redirect_uri must use HTTPS, HTTP on a loopback address, or the app's own scheme"
     );
   }
 
@@ -188,10 +185,10 @@ function parseAuthorizationParameters(
     throw new OidcError("invalid_scope", "Too many scopes were requested");
   }
 
-  const scopes = validateRequestedScopes(client, requestedScopes);
+  const rules = clientRules(client);
+  const scopes = rules.requestedScopes(requestedScopes);
 
-  const resource = resolveResource(
-    client,
+  const resource = rules.resource(
     scopes,
     url.searchParams.get("resource"),
     origins
@@ -203,7 +200,7 @@ function parseAuthorizationParameters(
   if (
     codeChallenge === null &&
     challengeMethod === null &&
-    !pkceRequired(client)
+    !rules.pkceRequired
   ) {
     // Stored as "" so the token request knows no verifier may follow.
   } else if (
@@ -322,7 +319,16 @@ async function authenticateClient(
   let client: OidcClient;
 
   try {
-    client = await resolveClient(db, clientId);
+    // A metadata document is fetched (and its client stored) only while
+    // apps may register themselves, as /authorize does; one stored already
+    // keeps refreshing and revoking its tokens, as registered apps do.
+    const stored = await findEnabledClient(db, clientId).catch(() => null);
+
+    if (!stored && isMetadataDocumentClientId(clientId)) {
+      await assertSelfRegistrationAllowed(db);
+    }
+
+    client = stored ?? (await resolveClient(db, clientId));
   } catch {
     throw new OidcError("invalid_client", "Client authentication failed", 401);
   }
@@ -422,69 +428,39 @@ function authorizationServerMetadata(issuer: string) {
 }
 
 export const wellKnownRoutes = new Hono<AppEnv>()
-  .get("/openid-configuration", (c) => {
-    try {
-      c.header("cache-control", "public, max-age=300");
+  .on("GET", ["/openid-configuration", "/oauth-authorization-server"], (c) => {
+    c.header("access-control-allow-origin", "*");
+    c.header("cache-control", "public, max-age=300");
 
-      return c.json(authorizationServerMetadata(oidcIssuer(c.env)));
-    } catch (error) {
-      return errorJson(c, error);
-    }
-  })
-  .get("/oauth-authorization-server", (c) => {
-    try {
-      c.header("cache-control", "public, max-age=300");
-
-      return c.json(authorizationServerMetadata(oidcIssuer(c.env)));
-    } catch (error) {
-      return errorJson(c, error);
-    }
+    return c.json(authorizationServerMetadata(oidcIssuer(c.env)));
   })
   .get("/oauth-protected-resource/mcp", (c) => {
-    try {
-      c.header("cache-control", "public, max-age=300");
+    c.header("cache-control", "public, max-age=300");
 
-      return c.json(
-        protectedResourceMetadata(c.env, new URL(c.req.url).origin)
-      );
-    } catch (error) {
-      return errorJson(c, error);
-    }
+    return c.json(protectedResourceMetadata(c.env, new URL(c.req.url).origin));
   })
   .get("/oauth-protected-resource/jmap", (c) => {
-    try {
-      c.header("cache-control", "public, max-age=300");
+    c.header("cache-control", "public, max-age=300");
 
-      return c.json(
-        jmapProtectedResourceMetadata(c.env, new URL(c.req.url).origin)
-      );
-    } catch (error) {
-      return errorJson(c, error);
-    }
+    return c.json(
+      jmapProtectedResourceMetadata(c.env, new URL(c.req.url).origin)
+    );
   })
   .get("/oauth-protected-resource", (c) => {
-    try {
-      c.header("cache-control", "public, max-age=300");
+    c.header("cache-control", "public, max-age=300");
 
-      return c.json(
-        protectedResourceMetadata(c.env, new URL(c.req.url).origin)
-      );
-    } catch (error) {
-      return errorJson(c, error);
-    }
+    return c.json(protectedResourceMetadata(c.env, new URL(c.req.url).origin));
   })
   .get("/jwks.json", async (c) => {
-    try {
-      c.header(
-        "cache-control",
-        "public, max-age=300, stale-while-revalidate=300"
-      );
+    c.header("access-control-allow-origin", "*");
+    c.header(
+      "cache-control",
+      "public, max-age=300, stale-while-revalidate=300"
+    );
 
-      return c.json(await publicJwks(c.env));
-    } catch (error) {
-      return errorJson(c, error);
-    }
-  });
+    return c.json(await publicJwks(c.env));
+  })
+  .onError(oauthErrorResponse);
 
 export const oidcRoutes = new Hono<AppEnv>()
   .get("/authorize/resume/:id", async (c) => {
@@ -524,23 +500,20 @@ export const oidcRoutes = new Hono<AppEnv>()
         withIssuer(c, await resumeAuthorizationRequest(db, request))
       );
     } catch (error) {
+      if (!redirectUri) throw error;
       const normalized = oidcError(error);
 
-      if (redirectUri) {
-        return c.redirect(
-          withIssuer(
-            c,
-            authorizationErrorRedirect(
-              redirectUri,
-              normalized.code,
-              state,
-              normalized.message
-            )
+      return c.redirect(
+        withIssuer(
+          c,
+          authorizationErrorRedirect(
+            redirectUri,
+            normalized.code,
+            state,
+            normalized.message
           )
-        );
-      }
-
-      return errorJson(c, normalized);
+        )
+      );
     }
   })
   .get("/authorize", async (c) => {
@@ -563,7 +536,6 @@ export const oidcRoutes = new Hono<AppEnv>()
       }
 
       const db = createDb(c.env.DB);
-      scheduleOidcCleanup(c, db);
 
       // Before a metadata document is fetched and its client stored.
       if (isMetadataDocumentClientId(clientId)) {
@@ -572,22 +544,29 @@ export const oidcRoutes = new Hono<AppEnv>()
 
       const client = await resolveClient(db, clientId);
 
-      if (isSelfRegisteredClient(client)) {
+      if (clientRules(client).selfRegistered) {
         await assertSelfRegistrationAllowed(db);
       }
 
-      redirectUri = validateRedirect(
+      const validRedirect = validateRedirect(
         client,
         url.searchParams.get("redirect_uri")
       );
+
+      // Anyone can register an app with any redirect: its errors go there
+      // only once someone signed in is asking, or this domain would forward
+      // anyone anywhere (an open redirect).
+      const session = await readSessionFromContext(c);
+
+      if (session || !clientRules(client).selfRegistered) {
+        redirectUri = validRedirect;
+      }
 
       const parameters = parseAuthorizationParameters(
         url,
         client,
         resourceOrigins(c)
       );
-
-      const session = await readSessionFromContext(c);
 
       const needsReauthentication =
         parameters.prompts.has("login") ||
@@ -598,17 +577,11 @@ export const oidcRoutes = new Hono<AppEnv>()
               parameters.maxAge * 1000));
 
       if (!session || needsReauthentication) {
+        // Answered at the app's address only where errors may go there
+        // (redirectUri, gated above): a self-registered app's, with no
+        // session, would make this an open redirect.
         if (parameters.prompts.has("none")) {
-          return c.redirect(
-            withIssuer(
-              c,
-              authorizationErrorRedirect(
-                parameters.redirectUri,
-                "login_required",
-                parameters.state
-              )
-            )
-          );
+          throw new OidcError("login_required", "No one is signed in");
         }
 
         const transaction = await createLoginTransaction(db, {
@@ -644,8 +617,7 @@ export const oidcRoutes = new Hono<AppEnv>()
 
       const forceConsent = parameters.prompts.has("consent");
 
-      const skipsConsent = consentMaySkip(
-        client,
+      const skipsConsent = clientRules(client).consentMaySkip(
         parameters.scopes,
         existingGrant
       );
@@ -696,23 +668,20 @@ export const oidcRoutes = new Hono<AppEnv>()
 
       return c.redirect(`/oidc/consent/${requestId}`);
     } catch (error) {
+      if (!redirectUri) throw error;
       const normalized = oidcError(error);
 
-      if (redirectUri) {
-        return c.redirect(
-          withIssuer(
-            c,
-            authorizationErrorRedirect(
-              redirectUri,
-              normalized.code,
-              state,
-              normalized.message
-            )
+      return c.redirect(
+        withIssuer(
+          c,
+          authorizationErrorRedirect(
+            redirectUri,
+            normalized.code,
+            state,
+            normalized.message
           )
-        );
-      }
-
-      return errorJson(c, normalized);
+        )
+      );
     }
   })
   .on("OPTIONS", ["/token", "/userinfo", "/revoke"], async (c) => {
@@ -745,161 +714,148 @@ export const oidcRoutes = new Hono<AppEnv>()
     return c.body(null, 204);
   })
   .post("/token", async (c) => {
-    try {
-      await enforceRateLimit(c, {
-        action: "oidc-token-ip",
-        identifier: clientAddress(c.req.raw),
-        binding: "RATE_LIMIT_60",
-        message: "Too many token requests",
-      });
-      const body = oauthFormSchema.parse(await c.req.parseBody());
-      const db = createDb(c.env.DB);
-      const client = await authenticateClient(db, c.req.raw, body);
-      allowClientOrigin(c, client);
-      await enforceRateLimit(c, {
-        action: "oidc-token-client",
-        identifier: `${clientAddress(c.req.raw)}:${client.id}`,
-        binding: "RATE_LIMIT_120",
-        message: "Too many token requests",
-      });
-      scheduleOidcCleanup(c, db);
+    await enforceRateLimit(c, {
+      action: "oidc-token-ip",
+      identifier: clientAddress(c.req.raw),
+      binding: "RATE_LIMIT_60",
+      message: "Too many token requests",
+    });
+    const body = oauthFormSchema.parse(await c.req.parseBody());
+    const db = createDb(c.env.DB);
+    const client = await authenticateClient(db, c.req.raw, body);
+    allowClientOrigin(c, client);
+    await enforceRateLimit(c, {
+      action: "oidc-token-client",
+      identifier: `${clientAddress(c.req.raw)}:${client.id}`,
+      binding: "RATE_LIMIT_120",
+      message: "Too many token requests",
+    });
 
-      const resource =
-        body.resource === undefined
-          ? null
-          : parseResource(body.resource, resourceOrigins(c));
+    const resource =
+      body.resource === undefined
+        ? null
+        : parseResource(body.resource, resourceOrigins(c));
 
-      const grantType = body.grant_type ?? "";
+    const grantType = body.grant_type ?? "";
 
-      if (grantType === "authorization_code") {
-        const code = body.code ?? "";
+    if (grantType === "authorization_code") {
+      const code = body.code ?? "";
 
-        const redirectUri = body.redirect_uri ?? "";
+      const redirectUri = body.redirect_uri ?? "";
 
-        const codeVerifier = body.code_verifier ?? "";
+      const codeVerifier = body.code_verifier ?? "";
 
-        if (
-          !code ||
-          !redirectUri ||
-          (codeVerifier && !/^[A-Za-z0-9\-._~]{43,128}$/u.test(codeVerifier))
-        ) {
-          throw new OidcError(
-            "invalid_request",
-            "code, redirect_uri and a valid code_verifier are required"
-          );
-        }
-
-        noStore(c);
-
-        return c.json(
-          await exchangeAuthorizationCode(db, c.env, {
-            code,
-            client,
-            redirectUri,
-            codeVerifier,
-            resource,
-          })
+      if (
+        !code ||
+        !redirectUri ||
+        (codeVerifier && !/^[A-Za-z0-9\-._~]{43,128}$/u.test(codeVerifier))
+      ) {
+        throw new OidcError(
+          "invalid_request",
+          "code, redirect_uri and a valid code_verifier are required"
         );
       }
 
-      if (grantType === "refresh_token") {
-        const refreshToken = body.refresh_token ?? "";
+      noStore(c);
 
-        if (!refreshToken) {
-          throw new OidcError("invalid_request", "refresh_token is required");
-        }
-
-        noStore(c);
-
-        return c.json(
-          await exchangeRefreshToken(db, c.env, {
-            refreshToken,
-            client,
-            resource,
-          })
-        );
-      }
-
-      throw new OidcError(
-        "unsupported_grant_type",
-        "Only authorization_code and refresh_token are supported"
+      return c.json(
+        await exchangeAuthorizationCode(db, c.env, {
+          code,
+          client,
+          redirectUri,
+          codeVerifier,
+          resource,
+        })
       );
-    } catch (error) {
-      return errorJson(c, error);
     }
+
+    if (grantType === "refresh_token") {
+      const refreshToken = body.refresh_token ?? "";
+
+      if (!refreshToken) {
+        throw new OidcError("invalid_request", "refresh_token is required");
+      }
+
+      noStore(c);
+
+      return c.json(
+        await exchangeRefreshToken(db, c.env, {
+          refreshToken,
+          client,
+          resource,
+        })
+      );
+    }
+
+    throw new OidcError(
+      "unsupported_grant_type",
+      "Only authorization_code and refresh_token are supported"
+    );
+  })
+  // RFC 6750: a refused userinfo request names the scheme it expects.
+  .use("/userinfo", async (c, next) => {
+    await next();
+
+    if (c.error) c.header("www-authenticate", 'Bearer realm="OIDC userinfo"');
   })
   .on(["GET", "POST"], "/userinfo", async (c) => {
-    try {
-      const authorization = c.req.header("authorization");
+    const authorization = c.req.header("authorization");
 
-      if (!authorization?.startsWith("Bearer ")) {
-        throw new OidcError(
-          "invalid_token",
-          "Bearer access token is required",
-          401
-        );
-      }
-
-      noStore(c);
-
-      const userinfo = await userInfoForAccessToken(
-        createDb(c.env.DB),
-        authorization.slice(7),
-        oidcIssuer(c.env)
+    if (!authorization?.startsWith("Bearer ")) {
+      throw new OidcError(
+        "invalid_token",
+        "Bearer access token is required",
+        401
       );
-
-      allowClientOrigin(c, userinfo.client);
-
-      return c.json(userinfo.claims);
-    } catch (error) {
-      c.header("www-authenticate", 'Bearer realm="OIDC userinfo"');
-
-      return errorJson(c, error);
     }
+
+    noStore(c);
+
+    const userinfo = await userInfoForAccessToken(
+      createDb(c.env.DB),
+      authorization.slice(7),
+      oidcIssuer(c.env)
+    );
+
+    allowClientOrigin(c, userinfo.client);
+
+    return c.json(userinfo.claims);
   })
   .post("/register", async (c) => {
-    try {
-      await enforceRateLimit(c, {
-        action: "oauth-register",
-        identifier: clientAddress(c.req.raw),
-        binding: "RATE_LIMIT_20",
-        message: "Too many client registrations",
-      });
-      const body = await c.req.text();
-      noStore(c);
+    await enforceRateLimit(c, {
+      action: "oauth-register",
+      identifier: clientAddress(c.req.raw),
+      binding: "RATE_LIMIT_20",
+      message: "Too many client registrations",
+    });
+    const body = await c.req.text();
+    noStore(c);
 
-      return c.json(await registerDynamicClient(createDb(c.env.DB), body), 201);
-    } catch (error) {
-      return errorJson(c, error);
-    }
+    return c.json(await registerDynamicClient(createDb(c.env.DB), body), 201);
   })
   .post("/revoke", async (c) => {
-    try {
-      await enforceRateLimit(c, {
-        action: "oidc-revoke-ip",
-        identifier: clientAddress(c.req.raw),
-        binding: "RATE_LIMIT_60",
-        message: "Too many revocation requests",
-      });
-      const body = oauthFormSchema.parse(await c.req.parseBody());
-      const db = createDb(c.env.DB);
-      const client = await authenticateClient(db, c.req.raw, body);
-      allowClientOrigin(c, client);
-      await enforceRateLimit(c, {
-        action: "oidc-revoke-client",
-        identifier: `${clientAddress(c.req.raw)}:${client.id}`,
-        binding: "RATE_LIMIT_120",
-        message: "Too many revocation requests",
-      });
-      const token = body.token ?? "";
+    await enforceRateLimit(c, {
+      action: "oidc-revoke-ip",
+      identifier: clientAddress(c.req.raw),
+      binding: "RATE_LIMIT_60",
+      message: "Too many revocation requests",
+    });
+    const body = oauthFormSchema.parse(await c.req.parseBody());
+    const db = createDb(c.env.DB);
+    const client = await authenticateClient(db, c.req.raw, body);
+    allowClientOrigin(c, client);
+    await enforceRateLimit(c, {
+      action: "oidc-revoke-client",
+      identifier: `${clientAddress(c.req.raw)}:${client.id}`,
+      binding: "RATE_LIMIT_120",
+      message: "Too many revocation requests",
+    });
+    const token = body.token ?? "";
 
-      if (token) await revokeToken(db, token, client.id);
-      noStore(c);
+    if (token) await revokeToken(db, token, client.id);
+    noStore(c);
 
-      return c.body(null, 200);
-    } catch (error) {
-      return errorJson(c, error);
-    }
+    return c.body(null, 200);
   })
   .get("/logout", async (c) => {
     noStore(c);
@@ -921,7 +877,7 @@ export const oidcRoutes = new Hono<AppEnv>()
       query
     );
 
-    if (resolved.kind === "error") return errorJson(c, resolved.error);
+    if (resolved.kind === "error") throw resolved.error;
 
     if (resolved.kind === "confirm") {
       const confirm = new URL("/oidc/logout", oidcIssuer(c.env));
@@ -946,7 +902,8 @@ export const oidcRoutes = new Hono<AppEnv>()
     }
 
     return c.redirect(resolved.redirectTo);
-  });
+  })
+  .onError(oauthErrorResponse);
 
 export const oidcLogoutRoutes = new Hono<AppEnv>()
   .use("*", requireSessionAuth)
@@ -962,56 +919,51 @@ export const oidcLogoutRoutes = new Hono<AppEnv>()
       })
     ),
     async (c) => {
-      try {
-        const body = c.req.valid("json");
-        const db = createDb(c.env.DB);
-        const userId = c.get("user").id;
+      const body = c.req.valid("json");
+      const db = createDb(c.env.DB);
+      const userId = c.get("user").id;
 
-        const resolved = await resolveLogoutRequest(
-          c.env,
-          db,
-          userId,
-          {
-            clientId: body.client_id,
-            idTokenHint: body.id_token_hint,
-            postLogoutRedirectUri: body.post_logout_redirect_uri,
-            state: body.state,
-          },
-          { confirmed: true }
-        );
+      const resolved = await resolveLogoutRequest(
+        c.env,
+        db,
+        userId,
+        {
+          clientId: body.client_id,
+          idTokenHint: body.id_token_hint,
+          postLogoutRedirectUri: body.post_logout_redirect_uri,
+          state: body.state,
+        },
+        { confirmed: true }
+      );
 
-        if (resolved.kind === "error") throw resolved.error;
+      if (resolved.kind === "error") throw resolved.error;
 
-        if (resolved.kind !== "complete") {
-          throw new OidcError(
-            "server_error",
-            "Logout confirmation could not be completed",
-            500
-          );
-        }
-
-        await destroySession(db, c, {
-          sessionId: c.get("sessionId"),
-          userId,
-        });
-
-        return c.json({
-          ok: true as const,
-          redirectTo: resolved.redirectTo,
-        });
-      } catch (error) {
-        const normalized = oidcError(error);
-
-        return c.json(
-          {
-            ok: false as const,
-            error: { code: normalized.code, message: normalized.message },
-          },
-          normalized.status
+      if (resolved.kind !== "complete") {
+        throw new OidcError(
+          "server_error",
+          "Logout confirmation could not be completed",
+          500
         );
       }
+
+      await destroySession(db, c, {
+        sessionId: c.get("sessionId"),
+        userId,
+      });
+
+      return c.json({
+        ok: true as const,
+        redirectTo: resolved.redirectTo,
+      });
     }
-  );
+  )
+  .onError(oidcApiError);
+
+/** Where a logout request goes next: done, the confirm screen, or refused. */
+type LogoutResolution =
+  | { kind: "complete"; redirectTo: string; destroySession: boolean }
+  | { kind: "confirm" }
+  | { kind: "error"; error: OidcError };
 
 async function resolveLogoutRequest(
   env: AppEnv["Bindings"],
@@ -1024,11 +976,7 @@ async function resolveLogoutRequest(
     state?: string;
   },
   options: { confirmed?: boolean } = {}
-): Promise<
-  | { kind: "complete"; redirectTo: string; destroySession: boolean }
-  | { kind: "confirm" }
-  | { kind: "error"; error: OidcError }
-> {
+) {
   let { clientId } = query;
 
   if (query.idTokenHint) {
@@ -1048,7 +996,7 @@ async function resolveLogoutRequest(
             "invalid_request",
             "client_id does not match id_token_hint"
           ),
-        };
+        } satisfies LogoutResolution;
       }
 
       if (userId && userId !== hint.subject) {
@@ -1058,7 +1006,7 @@ async function resolveLogoutRequest(
             "invalid_request",
             "id_token_hint does not belong to the current session"
           ),
-        };
+        } satisfies LogoutResolution;
       }
 
       clientId = hint.clientId;
@@ -1084,75 +1032,60 @@ async function resolveLogoutRequest(
   }
 
   if (!userId) {
-    return { kind: "complete", redirectTo, destroySession: false };
+    return {
+      kind: "complete",
+      redirectTo,
+      destroySession: false,
+    } satisfies LogoutResolution;
   }
 
   if (options.confirmed) {
-    return { kind: "complete", redirectTo, destroySession: true };
+    return {
+      kind: "complete",
+      redirectTo,
+      destroySession: true,
+    } satisfies LogoutResolution;
   }
 
-  return { kind: "confirm" };
+  return { kind: "confirm" } satisfies LogoutResolution;
 }
 
 export const oidcConsentRoutes = new Hono<AppEnv>()
   .use("*", requireSessionAuth)
   .get("/:id", async (c) => {
-    try {
-      const request = await getAuthorizationRequest(
-        createDb(c.env.DB),
-        c.req.param("id"),
-        c.get("user").id
-      );
+    const request = await getAuthorizationRequest(
+      createDb(c.env.DB),
+      c.req.param("id"),
+      c.get("user").id
+    );
 
-      return c.json({
-        ok: true as const,
-        request: consentView(request, c.get("user")),
-      });
-    } catch (error) {
-      const normalized = oidcError(error);
-
-      return c.json(
-        {
-          ok: false as const,
-          error: { code: normalized.code, message: normalized.message },
-        },
-        normalized.status
-      );
-    }
+    return c.json({
+      ok: true as const,
+      request: consentView(request, c.get("user")),
+    });
   })
   .post(
     "/:id",
     zValidator("json", z.object({ approved: z.boolean() })),
     async (c) => {
-      try {
-        const body = c.req.valid("json");
+      const body = c.req.valid("json");
 
-        const redirectTo = withIssuer(
-          c,
-          await finishAuthorizationRequest(createDb(c.env.DB), {
-            requestId: c.req.param("id"),
-            userId: c.get("user").id,
-            approved: body.approved,
-          })
-        );
+      const redirectTo = withIssuer(
+        c,
+        await finishAuthorizationRequest(createDb(c.env.DB), {
+          requestId: c.req.param("id"),
+          userId: c.get("user").id,
+          approved: body.approved,
+        })
+      );
 
-        return c.json({ ok: true as const, redirectTo });
-      } catch (error) {
-        const normalized = oidcError(error);
-
-        return c.json(
-          {
-            ok: false as const,
-            error: { code: normalized.code, message: normalized.message },
-          },
-          normalized.status
-        );
-      }
+      return c.json({ ok: true as const, redirectTo });
     }
-  );
+  )
+  .onError(oidcApiError);
 
-export const oidcLoginRoutes = new Hono<AppEnv>().get("/:id", async (c) => {
-  try {
+export const oidcLoginRoutes = new Hono<AppEnv>()
+  .get("/:id", async (c) => {
     const transaction = await browserLoginTransaction(
       createDb(c.env.DB),
       c,
@@ -1167,15 +1100,5 @@ export const oidcLoginRoutes = new Hono<AppEnv>().get("/:id", async (c) => {
         expiresAt: transaction.expiresAt,
       },
     });
-  } catch (error) {
-    const normalized = oidcError(error);
-
-    return c.json(
-      {
-        ok: false as const,
-        error: { code: normalized.code, message: normalized.message },
-      },
-      normalized.status
-    );
-  }
-});
+  })
+  .onError(oidcApiError);

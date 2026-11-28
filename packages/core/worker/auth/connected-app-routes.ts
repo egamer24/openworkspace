@@ -1,18 +1,13 @@
-import { and, desc, eq, max, ne } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { Hono } from "hono";
 
 import { createDb } from "../db/client";
-import {
-  oidcAccessTokens,
-  oidcClients,
-  oidcGrants,
-  oidcRefreshTokens,
-} from "../db/schema";
+import { oidcClients, oidcGrants } from "../db/schema";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
-import { clientHost } from "../oidc/mcp-clients";
+import { disconnectFromClient } from "../oidc/backchannel-logout";
+import { clientHost, lastAppUse } from "../oidc/mcp-clients";
 import { scopeInfo } from "../oidc/scopes";
-import { clientAccessRevocations, insertOidcAudit } from "../oidc/service";
 import { requireSessionAuth } from "./middleware";
 
 /**
@@ -25,7 +20,7 @@ export const connectedAppRoutes = new Hono<AppEnv>()
     const userId = c.get("user").id;
     const db = createDb(c.env.DB);
 
-    const [apps, refreshUse, accessUse] = await Promise.all([
+    const [apps, lastUse] = await Promise.all([
       db
         .select({
           clientId: oidcClients.id,
@@ -44,37 +39,8 @@ export const connectedAppRoutes = new Hono<AppEnv>()
           )
         )
         .orderBy(desc(oidcGrants.grantedAt)),
-      db
-        .select({
-          clientId: oidcRefreshTokens.clientId,
-          at: max(oidcRefreshTokens.createdAt),
-        })
-        .from(oidcRefreshTokens)
-        .where(eq(oidcRefreshTokens.userId, userId))
-        .groupBy(oidcRefreshTokens.clientId),
-      db
-        .select({
-          clientId: oidcAccessTokens.clientId,
-          at: max(oidcAccessTokens.createdAt),
-        })
-        .from(oidcAccessTokens)
-        .where(eq(oidcAccessTokens.userId, userId))
-        .groupBy(oidcAccessTokens.clientId),
+      lastAppUse(db, userId),
     ]);
-
-    // The newest token issued to each app: when it last used the account.
-    const lastUse = new Map<string, Date>();
-
-    for (const row of [...refreshUse, ...accessUse]) {
-      if (!row.at) continue;
-      const at = new Date(row.at);
-
-      const previous = lastUse.get(row.clientId);
-
-      if (previous === undefined || previous < at) {
-        lastUse.set(row.clientId, at);
-      }
-    }
 
     return c.json({
       ok: true as const,
@@ -87,7 +53,7 @@ export const connectedAppRoutes = new Hono<AppEnv>()
           registration: app.registration,
           redirectUris,
         }),
-        lastUsedAt: lastUse.get(app.clientId) ?? null,
+        lastUsedAt: lastUse(app.clientId, userId),
       })),
     });
   })
@@ -107,15 +73,11 @@ export const connectedAppRoutes = new Hono<AppEnv>()
     }
 
     // Tokens and consent, and sign-ins in progress, so none can finish later.
-    await db.batch([
-      ...clientAccessRevocations(db, clientId, userId),
-      insertOidcAudit(db, {
-        eventType: "grant.revoked",
-        actorUserId: userId,
-        subjectUserId: userId,
-        clientId,
-      }),
-    ]);
+    await disconnectFromClient(c.env, db, {
+      clientId,
+      userId,
+      actorUserId: userId,
+    });
 
     return c.json({ ok: true as const });
   });

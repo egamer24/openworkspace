@@ -2,9 +2,13 @@ import type {
   AuthenticationResponseJSON,
   RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, exists, gt, isNull, sql } from "drizzle-orm";
 
 import type { AccessLinkKind } from "../../shared/auth";
+import {
+  accessibleMailboxIds,
+  announceAddressChanges,
+} from "../admin/mailbox-routes";
 import { mailDomainAllowed, mailDomainRefusal } from "../config/mail-domains";
 import type { Database } from "../db/client";
 import { violatesConstraintOn } from "../db/errors";
@@ -33,21 +37,6 @@ import {
   finishAuthentication,
   finishRegistration,
 } from "./webauthn";
-
-/** The first administrator's records, or a conflict when another setup got there first. */
-async function provisionFirstAccount(
-  ...args: Parameters<typeof provisionBootstrapAccount>
-) {
-  try {
-    return await provisionBootstrapAccount(...args);
-  } catch (error) {
-    if (error instanceof FirstAccountTakenError) {
-      throw authConflict(error.message);
-    }
-
-    throw error;
-  }
-}
 
 export async function hasUsers(db: Database) {
   const [user] = await db.select({ id: users.id }).from(users).limit(1);
@@ -106,24 +95,55 @@ export async function finishBootstrap(
   const payload = parsed.data;
 
   const credential = await finishRegistration(challenge, response);
-  const mailboxId = createId("mbx");
+
+  return createFirstAdministrator(db, { ...payload, userId }, credential);
+}
+
+/**
+ * The one way the workspace's first administrator is created, with their
+ * passkey when they registered one: refused once anyone exists (or another
+ * setup got there first), or for an address outside the mail domains.
+ */
+export async function createFirstAdministrator(
+  db: Database,
+  input: { userId?: string; name: string; email: string },
+  credential?: Awaited<ReturnType<typeof finishRegistration>>
+) {
+  if (await hasUsers(db)) throw authConflict("Account is already set up");
+
+  const email = normalizeMailboxAddress(input.email);
+
+  if (!mailDomainAllowed(email)) {
+    throw new AuthRequestError(mailDomainRefusal());
+  }
+
+  const userId = input.userId ?? createId("usr");
   const now = new Date();
-  await provisionFirstAccount(db, {
-    userId,
-    mailboxId,
-    name: payload.name,
-    email: payload.email,
-    role: "admin",
-    status: "active",
-    createdByUserId: userId,
-    now,
-    credential: {
-      ...credential,
+
+  try {
+    await provisionBootstrapAccount(db, {
       userId,
-      label: "Primary passkey",
-      createdAt: now,
-    },
-  });
+      mailboxId: createId("mbx"),
+      name: input.name.trim(),
+      email,
+      role: "admin",
+      status: "active",
+      createdByUserId: userId,
+      now,
+      credential: credential && {
+        ...credential,
+        userId,
+        label: "Primary passkey",
+        createdAt: now,
+      },
+    });
+  } catch (error) {
+    if (error instanceof FirstAccountTakenError) {
+      throw authConflict(error.message);
+    }
+
+    throw error;
+  }
 
   return userId;
 }
@@ -162,6 +182,37 @@ export async function finishLogin(
   };
 }
 
+/** Who an access link is for: an invited person, or an active one recovering. */
+const accessLinkHolderStatus = {
+  invitation: "invited",
+  recovery: "active",
+} as const satisfies Record<AccessLinkKind, string>;
+
+/**
+ * The one check that a link may still be used, for showing it and for
+ * redeeming it alike: of this kind, unused, unexpired, and its person still
+ * in the status the link is for (an invitation of someone disabled
+ * meanwhile, say, is not).
+ */
+function usableAccessLink(db: Database, kind: AccessLinkKind, now: Date) {
+  return and(
+    eq(accessLinks.kind, kind),
+    isNull(accessLinks.consumedAt),
+    gt(accessLinks.expiresAt, now),
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(users)
+        .where(
+          and(
+            eq(users.id, accessLinks.userId),
+            eq(users.status, accessLinkHolderStatus[kind])
+          )
+        )
+    )
+  );
+}
+
 async function findAccessLink(
   db: Database,
   token: string,
@@ -174,7 +225,6 @@ async function findAccessLink(
       id: accessLinks.id,
       userId: users.id,
       name: users.name,
-      status: users.status,
       email: mailboxAddressSql,
     })
     .from(accessLinks)
@@ -185,26 +235,18 @@ async function findAccessLink(
     )
     .where(
       and(
-        eq(accessLinks.kind, kind),
         eq(accessLinks.tokenHash, tokenHash),
-        isNull(accessLinks.consumedAt),
-        gt(accessLinks.expiresAt, new Date())
+        usableAccessLink(db, kind, new Date())
       )
     )
     .limit(1);
 
   if (!link) {
     throw new AuthRequestError(
-      `${kind === "invitation" ? "Invitation" : "Recovery link"} is invalid or has expired`
+      kind === "invitation"
+        ? "Invitation is invalid, has expired or was already accepted"
+        : "Recovery link is invalid or has expired"
     );
-  }
-
-  if (kind === "invitation" && link.status !== "invited") {
-    throw new AuthRequestError("Invitation has already been completed");
-  }
-
-  if (kind === "recovery" && link.status !== "active") {
-    throw new AuthRequestError("Only an active account can be recovered");
   }
 
   if (!link.email) {
@@ -249,8 +291,7 @@ export async function finishAccessLinkRegistration(
   db: Database,
   challengeId: string | undefined,
   response: RegistrationResponseJSON,
-  kind: AccessLinkKind,
-  defer: (task: Promise<unknown>) => void
+  kind: AccessLinkKind
 ) {
   const challenge = await consumeChallenge(db, challengeId, kind);
 
@@ -262,19 +303,21 @@ export async function finishAccessLinkRegistration(
   const now = new Date();
   const { accessLinkId } = challenge;
 
-  // The claim takes the link's id only while the link is this person's, of
-  // this kind, unused and unexpired; otherwise the id is NULL, the NOT NULL
-  // primary key fails, and the whole batch (passkey included) rolls back.
-  // Of two redemptions at once, the second finds the link consumed.
+  // The claim takes the link's id only while the link is this person's and
+  // still usable (`usableAccessLink`); otherwise the id is NULL, the NOT
+  // NULL primary key fails, and the whole batch (passkey included) rolls
+  // back. Of two redemptions at once, the second finds the link consumed.
   const claim = db.insert(accessLinkClaims).values({
-    accessLinkId: sql`(
-      SELECT ${accessLinks.id} FROM ${accessLinks}
-      WHERE ${accessLinks.id} = ${accessLinkId}
-        AND ${accessLinks.userId} = ${challenge.userId}
-        AND ${accessLinks.kind} = ${kind}
-        AND ${accessLinks.consumedAt} IS NULL
-        AND ${accessLinks.expiresAt} > ${now.getTime()}
-    )`,
+    accessLinkId: sql`(${db
+      .select({ id: accessLinks.id })
+      .from(accessLinks)
+      .where(
+        and(
+          eq(accessLinks.id, accessLinkId),
+          eq(accessLinks.userId, challenge.userId),
+          usableAccessLink(db, kind, now)
+        )
+      )})`,
     userId: challenge.userId,
     credentialId: credential.credentialId,
     claimedAt: now,
@@ -306,7 +349,6 @@ export async function finishAccessLinkRegistration(
           consumeLink,
         ],
         keepAccessLinkId: challenge.accessLinkId,
-        defer,
       });
     } else {
       await db.batch([
@@ -315,9 +357,15 @@ export async function finishAccessLinkRegistration(
         db
           .update(users)
           .set({ status: "active", updatedAt: now })
-          .where(eq(users.id, challenge.userId)),
+          .where(
+            and(eq(users.id, challenge.userId), eq(users.status, "invited"))
+          ),
         consumeLink,
       ] as const);
+      // Now a member of every mailbox their teams (and everyone's) have.
+      await announceAddressChanges(env, {
+        updated: await accessibleMailboxIds(db, challenge.userId),
+      });
     }
   } catch (error) {
     if (violatesConstraintOn(error, "access_link_claims.access_link_id")) {

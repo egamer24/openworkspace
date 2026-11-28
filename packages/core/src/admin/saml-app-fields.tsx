@@ -195,7 +195,7 @@ export function SamlMetadataImport({
 export function samlInputFromMetadata(
   input: SamlAppInput,
   draft: SamlMetadataDraft
-): SamlAppInput {
+) {
   return {
     ...input,
     name: input.name || draft.name || "",

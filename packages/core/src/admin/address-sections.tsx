@@ -2,8 +2,8 @@ import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,16 +36,9 @@ const AddressSectionsContext = createContext<Registry | null>(null);
 export function useAddressSection({ dirty, save }: AddressSection) {
   const registry = useContext(AddressSectionsContext);
   const id = useId();
-  const latestSave = useRef(save);
+  const saveSection = useEffectEvent(save);
 
-  useLayoutEffect(() => {
-    latestSave.current = save;
-  });
-
-  useEffect(
-    () => registry?.register(id, () => latestSave.current()),
-    [registry, id]
-  );
+  useEffect(() => registry?.register(id, () => saveSection()), [registry, id]);
 
   useEffect(() => {
     registry?.setDirty(id, dirty);

@@ -23,13 +23,13 @@ import type { BatchStatements } from "../lib/batch";
 import { hashToken, randomToken } from "../lib/crypto";
 import { createId } from "../lib/ids";
 import { cloudflareClientIp } from "../lib/request";
-import { moduleHookStatements } from "../modules";
 import {
   DEV_SESSION_COOKIE,
   SESSION_COOKIE,
   SESSION_TTL_MS,
 } from "./constants";
 import { AuthRequestError } from "./errors";
+import { endSessions } from "./session-records";
 
 const MAX_SESSIONS = 10;
 
@@ -169,16 +169,15 @@ function pruneUserSessions(
     .orderBy(desc(sessions.createdAt), desc(sessions.id))
     .limit(MAX_SESSIONS - 1);
 
-  return db
-    .delete(sessions)
-    .where(
-      and(
-        eq(sessions.userId, userId),
-        ne(sessions.id, protectedSessionId),
-        sessionExists(db, protectedSessionId, protectedTokenHash),
-        notInArray(sessions.id, newestOtherSessions)
-      )
-    );
+  return endSessions(
+    db,
+    userId,
+    and(
+      ne(sessions.id, protectedSessionId),
+      sessionExists(db, protectedSessionId, protectedTokenHash),
+      notInArray(sessions.id, newestOtherSessions)
+    )
+  );
 }
 
 /** A write's `returning({ id })` result when it changed its row. */
@@ -227,20 +226,30 @@ export async function establishSession(
   ];
 
   if (previousTokenHash) {
-    writes.push(
-      db
-        .delete(sessions)
-        .where(
+    // The session this browser had ends here, whoever's it was: what the
+    // modules keep for it (push subscriptions) goes too.
+    const [previous] = await db
+      .select({ userId: sessions.userId })
+      .from(sessions)
+      .where(eq(sessions.tokenHash, previousTokenHash))
+      .limit(1);
+
+    if (previous) {
+      writes.push(
+        ...endSessions(
+          db,
+          previous.userId,
           and(
             eq(sessions.tokenHash, previousTokenHash),
             ne(sessions.id, sessionId),
             currentSession
           )
         )
-    );
+      );
+    }
   }
 
-  writes.push(pruneUserSessions(db, userId, sessionId, tokenHash));
+  writes.push(...pruneUserSessions(db, userId, sessionId, tokenHash));
 
   if (atomicAction) writes.push(atomicAction.commit);
 
@@ -389,17 +398,9 @@ export async function destroySession(
 ) {
   // What the modules keep for the device goes in the same batch, so a
   // failure leaves the session to sign out of again rather than orphans.
-  await db.batch([
-    db
-      .delete(sessions)
-      .where(
-        and(
-          eq(sessions.id, identity.sessionId),
-          eq(sessions.userId, identity.userId)
-        )
-      ),
-    ...moduleHookStatements("sessionRevoked", db, identity),
-  ]);
+  await db.batch(
+    endSessions(db, identity.userId, eq(sessions.id, identity.sessionId))
+  );
   clearAuthCookies(c);
 }
 

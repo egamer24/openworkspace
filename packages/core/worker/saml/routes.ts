@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, ErrorHandler } from "hono";
 
 import { SAML_LOGIN_PAGE } from "../../shared/paths";
 import { readSessionFromContext } from "../auth/session";
@@ -20,12 +20,25 @@ import {
 
 const protocol = () => import("./protocol");
 
-function publicSamlError(c: Context<AppEnv>, cause: unknown) {
-  const normalized = samlError(cause);
+/** The SAML endpoints' `onError`: the message as plain text, never cached. */
+const publicSamlError: ErrorHandler<AppEnv> = (error, c) => {
+  const normalized = samlError(error);
   c.header("cache-control", "no-store");
 
   return c.text(normalized.message, normalized.status);
-}
+};
+
+/** The sign-in screen's `onError`: the request's own failures as `{ ok: false, error }`. */
+const samlLoginError: ErrorHandler<AppEnv> = (error, c) => {
+  const normalized = samlError(error);
+
+  if (normalized.status >= 500) throw error;
+
+  const status =
+    normalized.status === 403 ? 403 : normalized.status === 409 ? 409 : 400;
+
+  return apiError(c, status, "BAD_REQUEST", normalized.message);
+};
 
 async function rateLimitSaml(c: Context<AppEnv>) {
   if (
@@ -63,8 +76,8 @@ async function samlStatusPostResponse(input: {
   });
 }
 
-export const samlLoginRoutes = new Hono<AppEnv>().get("/:id", async (c) => {
-  try {
+export const samlLoginRoutes = new Hono<AppEnv>()
+  .get("/:id", async (c) => {
     const transaction = await browserSamlTransaction(
       createDb(c.env.DB),
       c,
@@ -75,194 +88,167 @@ export const samlLoginRoutes = new Hono<AppEnv>().get("/:id", async (c) => {
       ok: true as const,
       transaction: { applicationName: transaction.applicationName },
     });
-  } catch (error) {
-    const normalized = samlError(error);
-
-    if (normalized.status >= 500) throw error;
-
-    const status =
-      normalized.status === 403 ? 403 : normalized.status === 409 ? 409 : 400;
-
-    return apiError(c, status, "BAD_REQUEST", normalized.message);
-  }
-});
+  })
+  .onError(samlLoginError);
 
 export const samlRoutes = new Hono<AppEnv>()
   .get("/metadata", (c) => {
-    try {
-      const metadata = samlMetadata(samlConfiguration(c.env));
-      c.header("cache-control", "public, max-age=3600");
+    const metadata = samlMetadata(samlConfiguration(c.env));
+    c.header("cache-control", "public, max-age=3600");
 
-      return c.body(metadata, 200, {
-        "content-type": "application/samlmetadata+xml",
-      });
-    } catch (error) {
-      return publicSamlError(c, error);
-    }
+    return c.body(metadata, 200, {
+      "content-type": "application/samlmetadata+xml",
+    });
   })
   .get("/sso", async (c) => {
+    await rateLimitSaml(c);
+    const configuration = samlConfiguration(c.env);
+
+    const {
+      findSamlApplicationByEntityId,
+      issueSamlTransaction,
+      parseRedirectAuthnRequest,
+      validateAuthnRequestForApplication,
+      verifyRedirectAuthnRequest,
+    } = await protocol();
+
+    const url = new URL(c.req.url);
+    const request = parseRedirectAuthnRequest(url);
+    const db = createDb(c.env.DB);
+
+    const application = await findSamlApplicationByEntityId(db, request.issuer);
+
+    const signed = verifyRedirectAuthnRequest(url, application);
+
     try {
-      await rateLimitSaml(c);
-      const configuration = samlConfiguration(c.env);
-
-      const {
-        findSamlApplicationByEntityId,
-        issueSamlTransaction,
-        parseRedirectAuthnRequest,
-        validateAuthnRequestForApplication,
-        verifyRedirectAuthnRequest,
-      } = await protocol();
-
-      const url = new URL(c.req.url);
-      const request = parseRedirectAuthnRequest(url);
-      const db = createDb(c.env.DB);
-
-      const application = await findSamlApplicationByEntityId(
-        db,
-        request.issuer
-      );
-
-      const signed = verifyRedirectAuthnRequest(url, application);
-
-      try {
-        validateAuthnRequestForApplication(
-          request,
-          application,
-          configuration.ssoUrl,
-          signed
-        );
-      } catch (error) {
-        if (!(error instanceof SamlStatusError)) throw error;
-
-        return await samlStatusPostResponse({
-          configuration,
-          application,
-          request,
-          error,
-        });
-      }
-
-      const session = await readSessionFromContext(c);
-
-      if (request.isPassive && (!session || request.forceAuthn)) {
-        return await samlStatusPostResponse({
-          configuration,
-          application,
-          request,
-          error: new SamlStatusError(
-            "The principal cannot be authenticated passively",
-            "urn:oasis:names:tc:SAML:2.0:status:NoPassive"
-          ),
-        });
-      }
-
-      const transaction = await createSamlTransaction(db, {
-        applicationId: application.id,
-        spRequestId: request.id,
-        acsUrl: application.acsUrl,
-        relayState: request.relayState,
-        requestedSpNameQualifier: request.requestedSpNameQualifier,
-        allowNameIdCreation: request.allowNameIdCreation,
-        // ForceAuthn asks for a new sign-in even with a session.
-        authenticated:
-          session && !request.forceAuthn
-            ? { userId: session.user.id, authTime: session.authTime }
-            : undefined,
-      });
-
-      if (session && !request.forceAuthn) {
-        return await issueSamlTransaction(
-          db,
-          c.env,
-          transaction.id,
-          session.user.id
-        );
-      }
-
-      setSamlTransactionCookie(c, transaction);
-
-      return c.redirect(
-        `${SAML_LOGIN_PAGE}/${encodeURIComponent(transaction.id)}`
+      validateAuthnRequestForApplication(
+        request,
+        application,
+        configuration.ssoUrl,
+        signed
       );
     } catch (error) {
-      return publicSamlError(c, error);
+      if (!(error instanceof SamlStatusError)) throw error;
+
+      return await samlStatusPostResponse({
+        configuration,
+        application,
+        request,
+        error,
+      });
     }
-  })
-  .get("/launch/:id", async (c) => {
-    try {
-      await rateLimitSaml(c);
-      samlConfiguration(c.env);
 
-      const {
-        assertUserCanUseSamlApplication,
-        findSamlApplicationById,
-        issueSamlTransaction,
-      } = await protocol();
+    const session = await readSessionFromContext(c);
 
-      const db = createDb(c.env.DB);
-      const application = await findSamlApplicationById(db, c.req.param("id"));
+    if (request.isPassive && (!session || request.forceAuthn)) {
+      return await samlStatusPostResponse({
+        configuration,
+        application,
+        request,
+        error: new SamlStatusError(
+          "The principal cannot be authenticated passively",
+          "urn:oasis:names:tc:SAML:2.0:status:NoPassive"
+        ),
+      });
+    }
 
-      if (!application.allowIdpInitiated) {
-        throw new SamlError(
-          "IdP-initiated sign-in is disabled for this application",
-          403
-        );
-      }
-
-      // No RelayState from the link: anyone can craft a launch link, and the
-      // app would treat its RelayState as where to send the person after
-      // signing them in. The app picks its own landing page.
-      const relayState = null;
-      const session = await readSessionFromContext(c);
-
-      if (session) {
-        await assertUserCanUseSamlApplication(db, application, session.user.id);
-      }
-
-      const transaction = await createSamlTransaction(db, {
-        applicationId: application.id,
-        spRequestId: null,
-        acsUrl: application.acsUrl,
-        relayState,
-        requestedSpNameQualifier: null,
-        allowNameIdCreation: true,
-        authenticated: session
+    const transaction = await createSamlTransaction(db, {
+      applicationId: application.id,
+      spRequestId: request.id,
+      acsUrl: application.acsUrl,
+      relayState: request.relayState,
+      requestedSpNameQualifier: request.requestedSpNameQualifier,
+      allowNameIdCreation: request.allowNameIdCreation,
+      // ForceAuthn asks for a new sign-in even with a session.
+      authenticated:
+        session && !request.forceAuthn
           ? { userId: session.user.id, authTime: session.authTime }
           : undefined,
-      });
+    });
 
-      if (session) {
-        return await issueSamlTransaction(
-          db,
-          c.env,
-          transaction.id,
-          session.user.id
-        );
-      }
-
-      setSamlTransactionCookie(c, transaction);
-
-      return c.redirect(
-        `${SAML_LOGIN_PAGE}/${encodeURIComponent(transaction.id)}`
-      );
-    } catch (error) {
-      return publicSamlError(c, error);
-    }
-  })
-  .get("/resume/:id", async (c) => {
-    try {
-      const session = await readSessionFromContext(c);
-
-      if (!session) throw new SamlError("Authentication is required", 403);
-      const { issueSamlTransaction } = await protocol();
-
+    if (session && !request.forceAuthn) {
       return await issueSamlTransaction(
-        createDb(c.env.DB),
+        db,
         c.env,
-        c.req.param("id"),
+        transaction.id,
         session.user.id
       );
-    } catch (error) {
-      return publicSamlError(c, error);
     }
-  });
+
+    setSamlTransactionCookie(c, transaction);
+
+    return c.redirect(
+      `${SAML_LOGIN_PAGE}/${encodeURIComponent(transaction.id)}`
+    );
+  })
+  .get("/launch/:id", async (c) => {
+    await rateLimitSaml(c);
+    samlConfiguration(c.env);
+
+    const {
+      assertUserCanUseSamlApplication,
+      findSamlApplicationById,
+      issueSamlTransaction,
+    } = await protocol();
+
+    const db = createDb(c.env.DB);
+    const application = await findSamlApplicationById(db, c.req.param("id"));
+
+    if (!application.allowIdpInitiated) {
+      throw new SamlError(
+        "IdP-initiated sign-in is disabled for this application",
+        403
+      );
+    }
+
+    // No RelayState from the link: anyone can craft a launch link, and the
+    // app would treat its RelayState as where to send the person after
+    // signing them in. The app picks its own landing page.
+    const relayState = null;
+    const session = await readSessionFromContext(c);
+
+    if (session) {
+      await assertUserCanUseSamlApplication(db, application, session.user.id);
+    }
+
+    const transaction = await createSamlTransaction(db, {
+      applicationId: application.id,
+      spRequestId: null,
+      acsUrl: application.acsUrl,
+      relayState,
+      requestedSpNameQualifier: null,
+      allowNameIdCreation: true,
+      authenticated: session
+        ? { userId: session.user.id, authTime: session.authTime }
+        : undefined,
+    });
+
+    if (session) {
+      return await issueSamlTransaction(
+        db,
+        c.env,
+        transaction.id,
+        session.user.id
+      );
+    }
+
+    setSamlTransactionCookie(c, transaction);
+
+    return c.redirect(
+      `${SAML_LOGIN_PAGE}/${encodeURIComponent(transaction.id)}`
+    );
+  })
+  .get("/resume/:id", async (c) => {
+    const session = await readSessionFromContext(c);
+
+    if (!session) throw new SamlError("Authentication is required", 403);
+    const { issueSamlTransaction } = await protocol();
+
+    return await issueSamlTransaction(
+      createDb(c.env.DB),
+      c.env,
+      c.req.param("id"),
+      session.user.id
+    );
+  })
+  .onError(publicSamlError);

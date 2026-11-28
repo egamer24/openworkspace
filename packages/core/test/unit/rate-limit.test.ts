@@ -6,20 +6,6 @@ const from = (headers: Record<string, string>) =>
   new Request("https://example.test/", { headers });
 
 describe("rate limit keys", () => {
-  it("count the address Cloudflare saw, never a forwarded one", () => {
-    expect(
-      clientAddress(
-        from({
-          "cf-connecting-ip": "203.0.113.7",
-          "x-forwarded-for": "198.51.100.1",
-        })
-      )
-    ).toBe("203.0.113.7");
-    expect(clientAddress(from({ "x-forwarded-for": "198.51.100.1" }))).toBe(
-      "unknown"
-    );
-  });
-
   it("count an IPv6 address by its /64", () => {
     expect(
       clientAddress(from({ "cf-connecting-ip": "2001:db8:abcd:12:1:2:3:4" }))

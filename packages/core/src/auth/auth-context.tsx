@@ -1,10 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect } from "react";
+import { createContext, useContext, useEffect } from "react";
 import type { ReactNode } from "react";
 
 import type { AccessLinkKind } from "../../shared/auth";
-import { api, AUTH_UNAUTHORIZED_EVENT, responseJson } from "../lib/api";
+import { api, responseJson } from "../lib/api";
 import type { SuccessfulResponse } from "../lib/api";
 import {
   beforeSignOut,
@@ -13,8 +13,9 @@ import {
   seedModules,
 } from "../modules";
 import type { ClientModule } from "../modules";
+import { prefetchScreen } from "../screens";
 
-type Bootstrap = SuccessfulResponse<
+export type Bootstrap = SuccessfulResponse<
   Awaited<ReturnType<typeof api.api.bootstrap.$get>>
 >;
 
@@ -122,7 +123,7 @@ async function attemptAfterSignIn(
   module: ClientModule,
   delayMs: number,
   isActive: () => boolean
-): Promise<AfterSignInAttempt> {
+) {
   if (delayMs) {
     await new Promise((resolve) => {
       setTimeout(resolve, delayMs);
@@ -136,7 +137,7 @@ async function attemptAfterSignIn(
 
     return "done";
   } catch (error) {
-    return { error };
+    return { error } satisfies AfterSignInAttempt;
   }
 }
 
@@ -168,45 +169,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // check, or after signing in), it also carries what the modules show
     // first at this URL; later checks only re-read the session. The cache is
     // ready for the account before the response reaches the app.
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const previous = queryClient.getQueryData<Bootstrap>(["auth-state"]);
 
       const query = previous?.authenticated
         ? {}
         : { path: window.location.pathname, search: window.location.search };
 
-      const next = await responseJson(await api.api.bootstrap.$get({ query }));
+      const next = await responseJson(
+        await api.api.bootstrap.$get({ query }, { init: { signal } })
+      );
+
       prepareAccountQueries(queryClient, previous, next);
 
       return next;
     },
   });
 
-  const resolvedAccountId = state.isSuccess
+  const resolvedAccountId = state.data
     ? bootstrapAccountId(state.data)
     : undefined;
 
-  // Once the account is known (and its old queries are cleared), modules
-  // start the requests for the screen in the URL while its code loads.
+  // Once the account is known (and its old queries are cleared), modules,
+  // and core for a settings or admin screen, start the requests for the
+  // screen in the URL while its code loads.
   useEffect(() => {
     if (!resolvedAccountId) return;
-    prefetchModules(queryClient, window.location);
+    prefetchModules(queryClient, window.location.pathname);
+    void prefetchScreen(queryClient, window.location.pathname);
   }, [queryClient, resolvedAccountId]);
-
-  useEffect(() => {
-    const refreshAuthentication = () => {
-      void queryClient.invalidateQueries({ queryKey: ["auth-state"] });
-    };
-
-    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, refreshAuthentication);
-
-    return () => {
-      window.removeEventListener(
-        AUTH_UNAUTHORIZED_EVENT,
-        refreshAuthentication
-      );
-    };
-  }, [queryClient]);
 
   useEffect(() => {
     if (!resolvedAccountId) return;
@@ -226,152 +217,150 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     sync();
-    window.addEventListener("online", sync);
+
+    const unsubscribe = onlineManager.subscribe((online) => {
+      if (online) sync();
+    });
 
     return () => {
       active = false;
-      window.removeEventListener("online", sync);
+      unsubscribe();
     };
   }, [resolvedAccountId]);
 
-  const refresh = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["auth-state"] });
-  }, [queryClient]);
-
-  const bootstrap = useCallback(
-    async (input: { name: string; email: string }, mock = false) => {
-      if (mock) {
-        await responseJson(
-          await api.api.auth.mock.bootstrap.$post({ json: input })
-        );
-      } else {
-        const options = await responseJson(
-          await api.api.auth.bootstrap.options.$post({ json: input })
-        );
-
-        const response = await registerPasskey(options.options);
-
-        await responseJson(
-          await api.api.auth.bootstrap.verify.$post({
-            json: { challengeId: options.challengeId, response },
-          })
-        );
-      }
-
-      await refresh();
-    },
-    [refresh]
-  );
-
-  const login = useCallback(
-    async (mock = false) => {
-      if (mock) {
-        await responseJson(
-          await api.api.auth.mock.login.$post({
-            json: { userId: "usr_demo_admin" },
-          })
-        );
-      } else {
-        const options = await responseJson(
-          await api.api.auth.login.options.$post({ query: {} })
-        );
-
-        const response = await authenticateWithPasskey(options.options);
-
-        await responseJson(
-          await api.api.auth.login.verify.$post({
-            json: { challengeId: options.challengeId, response },
-          })
-        );
-      }
-
-      await refresh();
-    },
-    [refresh]
-  );
-
-  const reauthenticate = useCallback(
-    async (request: ReauthenticationRequest, mock = false) => {
-      let result: { redirectTo: string | null };
-
-      if (mock) {
-        result = await responseJson(
-          await api.api.auth.mock.login.$post({
-            json:
-              request.kind === "oidc"
-                ? { userId: "usr_demo_admin", oidcRequestId: request.requestId }
-                : {
-                    userId: "usr_demo_admin",
-                    samlRequestId: request.requestId,
-                  },
-          })
-        );
-      } else {
-        const options = await responseJson(
-          await api.api.auth.login.options.$post({
-            query:
-              request.kind === "oidc"
-                ? { oidcRequestId: request.requestId }
-                : { samlRequestId: request.requestId },
-          })
-        );
-
-        const response = await authenticateWithPasskey(options.options);
-
-        result = await responseJson(
-          await api.api.auth.login.verify.$post({
-            json: { challengeId: options.challengeId, response },
-          })
-        );
-      }
-
-      if (!result.redirectTo) {
-        throw new Error(
-          `${request.kind.toUpperCase()} re-authentication did not return a continuation`
-        );
-      }
-
-      return result.redirectTo;
-    },
-    []
-  );
-
-  const logout = useCallback(async () => {
-    await beforeSignOut();
-    await responseJson(await api.api.auth.logout.$post());
+  async function reloadAfterSessionChange() {
+    // The server confirmed the change. The cached identity is already obsolete.
     clearAccountQueries(queryClient);
-    await refresh();
-  }, [queryClient, refresh]);
+    await queryClient.resetQueries({ queryKey: ["auth-state"], exact: true });
+  }
 
-  const completeAccessLink = useCallback(
-    async (kind: AccessLinkKind, token: string) => {
+  async function bootstrap(
+    input: { name: string; email: string },
+    mock = false
+  ) {
+    if (mock) {
+      await responseJson(
+        await api.api.auth.mock.bootstrap.$post({ json: input })
+      );
+    } else {
       const options = await responseJson(
-        kind === "invitation"
-          ? await api.api.auth.invitation[":token"].options.$post({
-              param: { token },
-            })
-          : await api.api.auth.recovery[":token"].options.$post({
-              param: { token },
-            })
+        await api.api.auth.bootstrap.options.$post({ json: input })
       );
 
       const response = await registerPasskey(options.options);
 
       await responseJson(
-        kind === "invitation"
-          ? await api.api.auth.invitation[":token"].verify.$post({
-              param: { token },
-              json: { challengeId: options.challengeId, response },
-            })
-          : await api.api.auth.recovery[":token"].verify.$post({
-              param: { token },
-              json: { challengeId: options.challengeId, response },
-            })
+        await api.api.auth.bootstrap.verify.$post({
+          json: { challengeId: options.challengeId, response },
+        })
       );
-      await refresh();
-    },
-    [refresh]
-  );
+    }
+
+    await reloadAfterSessionChange();
+  }
+
+  async function login(mock = false) {
+    if (mock) {
+      await responseJson(
+        await api.api.auth.mock.login.$post({
+          json: { userId: "usr_demo_admin" },
+        })
+      );
+    } else {
+      const options = await responseJson(
+        await api.api.auth.login.options.$post({ query: {} })
+      );
+
+      const response = await authenticateWithPasskey(options.options);
+
+      await responseJson(
+        await api.api.auth.login.verify.$post({
+          json: { challengeId: options.challengeId, response },
+        })
+      );
+    }
+
+    await reloadAfterSessionChange();
+  }
+
+  async function reauthenticate(
+    request: ReauthenticationRequest,
+    mock = false
+  ) {
+    let result: { redirectTo: string | null };
+
+    if (mock) {
+      result = await responseJson(
+        await api.api.auth.mock.login.$post({
+          json:
+            request.kind === "oidc"
+              ? { userId: "usr_demo_admin", oidcRequestId: request.requestId }
+              : {
+                  userId: "usr_demo_admin",
+                  samlRequestId: request.requestId,
+                },
+        })
+      );
+    } else {
+      const options = await responseJson(
+        await api.api.auth.login.options.$post({
+          query:
+            request.kind === "oidc"
+              ? { oidcRequestId: request.requestId }
+              : { samlRequestId: request.requestId },
+        })
+      );
+
+      const response = await authenticateWithPasskey(options.options);
+
+      result = await responseJson(
+        await api.api.auth.login.verify.$post({
+          json: { challengeId: options.challengeId, response },
+        })
+      );
+    }
+
+    if (!result.redirectTo) {
+      throw new Error(
+        `${request.kind.toUpperCase()} re-authentication did not return a continuation`
+      );
+    }
+
+    return result.redirectTo;
+  }
+
+  async function logout() {
+    await beforeSignOut();
+    await responseJson(await api.api.auth.logout.$post());
+    await reloadAfterSessionChange();
+  }
+
+  async function completeAccessLink(kind: AccessLinkKind, token: string) {
+    const options = await responseJson(
+      kind === "invitation"
+        ? await api.api.auth.invitation[":token"].options.$post({
+            param: { token },
+          })
+        : await api.api.auth.recovery[":token"].options.$post({
+            param: { token },
+          })
+    );
+
+    const response = await registerPasskey(options.options);
+
+    await responseJson(
+      kind === "invitation"
+        ? await api.api.auth.invitation[":token"].verify.$post({
+            param: { token },
+            json: { challengeId: options.challengeId, response },
+          })
+        : await api.api.auth.recovery[":token"].verify.$post({
+            param: { token },
+            json: { challengeId: options.challengeId, response },
+          })
+    );
+    await reloadAfterSessionChange();
+  }
 
   const value: AuthContextValue = {
     needsBootstrap: state.data?.needsBootstrap ?? false,
@@ -386,7 +375,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Keep cached identity on background errors; only a successful response can revoke it.
     loading: state.isPending,
     error: state.data ? null : state.error,
-    retry: refresh,
+    retry: async () => {
+      await state.refetch();
+    },
     bootstrap,
     login,
     reauthenticate,

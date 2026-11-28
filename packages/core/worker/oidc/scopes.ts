@@ -56,7 +56,7 @@ const administrationScopes: ScopeDefinition[] = [
     group: "administration",
     groupTitle: coreScopeGroups.administration,
     label:
-      "Make people administrators, change what they may manage, and create account recovery links",
+      "Make people administrators, change what they may manage, and create sign-in links for administrators and existing accounts",
     dangerous: true,
     covers: administrators,
   },
@@ -72,8 +72,8 @@ export function coreScopeIds() {
  * declare, the administration overview and settings, and one scope per
  * permission (core's and the modules').
  */
-export function scopeDefinitions(): ScopeDefinition[] {
-  return [
+export function scopeDefinitions() {
+  const definitions: ScopeDefinition[] = [
     ...Object.entries(identityLabels).map(([id, label]) => ({
       id,
       group: "identity",
@@ -108,6 +108,8 @@ export function scopeDefinitions(): ScopeDefinition[] {
     })),
     ...administrationScopes,
   ];
+
+  return definitions;
 }
 
 export function scopeDefinition(id: string) {
@@ -174,7 +176,7 @@ export function permissionScope(permission: string) {
 }
 
 /** Scopes as the consent screen and settings show them, in catalog order. */
-export function scopeInfo(ids: readonly string[]): ScopeInfo[] {
+export function scopeInfo(ids: readonly string[]) {
   return scopeDefinitions()
     .filter((scope) => ids.includes(scope.id))
     .map(({ id, group, groupTitle, module, label, dangerous }) => {

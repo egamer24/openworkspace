@@ -43,7 +43,13 @@ const refusal =
 const adminState = z.object({
   mailDomains: z.array(z.string()),
   unlistedMailDomains: z.array(z.string()),
-  mailboxes: z.array(z.object({ id: z.string(), address: z.string() })),
+  mailboxes: z.array(
+    z.object({
+      id: z.string(),
+      address: z.string(),
+      members: z.never().optional(),
+    })
+  ),
 });
 
 const errorBody = z.object({ error: z.object({ message: z.string() }) });

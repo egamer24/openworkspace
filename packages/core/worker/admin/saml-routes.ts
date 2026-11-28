@@ -2,46 +2,34 @@ import { X509Certificate } from "node:crypto";
 
 import { and, eq, ne } from "drizzle-orm";
 import { Hono } from "hono";
+import type { ErrorHandler } from "hono";
 import { z } from "zod";
 
 import { createDb } from "../db/client";
-import {
-  samlApplicationAccessTeams,
-  samlApplications,
-  samlAuthnRequests,
-} from "../db/schema";
+import { samlApplications } from "../db/schema";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
 import { createId } from "../lib/ids";
 import { zValidator } from "../lib/validator";
+import {
+  samlChangeStatements,
+  savedSamlAppStatements,
+} from "../saml/app-statements";
 import { samlConfiguration } from "../saml/configuration";
 import { SP_METADATA_MAX_BYTES } from "../saml/constants";
-import { isSupportedSamlRsaKey } from "../saml/credentials";
 import {
   ENTITY_ID_LOCKED_MESSAGE,
   entityIdLocked,
   lockedEntityId,
 } from "../saml/entity-id";
-import { samlError } from "../saml/errors";
+import { SamlError, samlError } from "../saml/errors";
+import { samlCertificate } from "../sso/app-checks";
+import { changesAccess } from "./access-changes";
 import { hasKnownTeamIds } from "./records";
 import {
   createSamlApplicationSchema,
   updateSamlApplicationSchema,
 } from "./schemas";
-
-function validCertificate(value: string | null) {
-  if (!value) return null;
-
-  try {
-    const certificate = new X509Certificate(value);
-
-    return isSupportedSamlRsaKey(certificate.publicKey)
-      ? certificate.toString()
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 async function validateReferences(
   db: ReturnType<typeof createDb>,
@@ -55,24 +43,28 @@ async function validateReferences(
     : "Unknown team";
 }
 
-function accessTeamRows(
+async function checkRegistration(
   db: ReturnType<typeof createDb>,
-  applicationId: string,
-  accessTeams: { teamId: string; sentAs: string | null }[]
+  input: z.output<typeof createSamlApplicationSchema>
 ) {
-  return accessTeams.length
-    ? [
-        db
-          .insert(samlApplicationAccessTeams)
-          .values(accessTeams.map((team) => ({ applicationId, ...team }))),
-      ]
-    : [];
+  const problem = await validateReferences(db, input);
+
+  return problem ? { problem } : samlCertificate(input);
 }
 
 const parseMetadataSchema = z.union([
   z.object({ url: z.string().trim().min(1).max(2048) }),
   z.object({ xml: z.string().min(1).max(SP_METADATA_MAX_BYTES) }),
 ]);
+
+/** The SAML settings' `onError`: a metadata problem the request can fix, else thrown on. */
+const samlAdminError: ErrorHandler<AppEnv> = (error, c) => {
+  if (error instanceof SamlError && error.status < 500) {
+    return apiError(c, 400, "BAD_REQUEST", error.message);
+  }
+
+  throw error;
+};
 
 export const samlApplicationAdminRoutes = new Hono<AppEnv>()
   /** This identity provider's signing certificate, to upload into an app. */
@@ -115,22 +107,13 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
     async (c) => {
       const input = c.req.valid("json");
 
-      try {
-        // Loaded here: it parses XML, which few requests need.
-        const { fetchSpMetadata, parseSpMetadata } =
-          await import("../saml/sp-metadata");
+      // Loaded here: it parses XML, which few requests need.
+      const { fetchSpMetadata, parseSpMetadata } =
+        await import("../saml/sp-metadata");
 
-        const xml =
-          "url" in input ? await fetchSpMetadata(input.url) : input.xml;
+      const xml = "url" in input ? await fetchSpMetadata(input.url) : input.xml;
 
-        return c.json({ ok: true as const, draft: parseSpMetadata(xml) });
-      } catch (error) {
-        const normalized = samlError(error);
-
-        if (normalized.status >= 500) throw error;
-
-        return apiError(c, 400, "BAD_REQUEST", normalized.message);
-      }
+      return c.json({ ok: true as const, draft: parseSpMetadata(xml) });
     }
   )
   .get("/saml-applications/:id", async (c) => {
@@ -149,55 +132,66 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
     return c.json({ ok: true as const, ...application });
   })
   .post(
+    "/saml-applications/validate",
+    zValidator("json", createSamlApplicationSchema),
+    async (c) => {
+      const checked = await checkRegistration(
+        createDb(c.env.DB),
+        c.req.valid("json")
+      );
+
+      if ("problem" in checked) {
+        return apiError(c, 400, "BAD_REQUEST", checked.problem);
+      }
+
+      return c.json({ ok: true as const });
+    }
+  )
+  .post(
     "/saml-applications",
+    changesAccess,
     zValidator("json", createSamlApplicationSchema),
     async (c) => {
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
-      const referenceError = await validateReferences(db, input);
+      const checked = await checkRegistration(db, input);
 
-      if (referenceError) {
-        return apiError(c, 400, "BAD_REQUEST", referenceError);
+      if ("problem" in checked) {
+        return apiError(c, 400, "BAD_REQUEST", checked.problem);
       }
 
-      const certificate = validCertificate(input.spSigningCertificate);
-
-      if (input.spSigningCertificate && !certificate) {
-        return apiError(
-          c,
-          400,
-          "BAD_REQUEST",
-          "Service-provider certificate is invalid"
-        );
-      }
+      const { certificate } = checked;
 
       const id = createId("sapp");
       const now = new Date();
 
       try {
-        await db.batch([
-          db.insert(samlApplications).values({
-            id,
-            name: input.name,
-            entityId: input.entityId,
-            acsUrl: input.acsUrl,
-            nameIdFormat: input.nameIdFormat,
-            emailAttributeName: input.emailAttributeName,
-            nameAttributeName: input.nameAttributeName,
-            groupsAttributeName: input.groupsAttributeName,
-            firstNameAttributeName: input.firstNameAttributeName,
-            lastNameAttributeName: input.lastNameAttributeName,
-            signResponse: input.signResponse,
-            requireSignedAuthnRequests: input.requireSignedAuthnRequests,
-            spSigningCertificate: certificate,
-            allowIdpInitiated: input.allowIdpInitiated,
-            enabled: input.enabled,
-            createdByUserId: c.get("user").id,
-            createdAt: now,
-            updatedAt: now,
-          }),
-          ...accessTeamRows(db, id, input.accessTeams),
-        ]);
+        await db.batch(
+          savedSamlAppStatements(
+            db,
+            {
+              id,
+              name: input.name,
+              entityId: input.entityId,
+              acsUrl: input.acsUrl,
+              nameIdFormat: input.nameIdFormat,
+              emailAttributeName: input.emailAttributeName,
+              nameAttributeName: input.nameAttributeName,
+              groupsAttributeName: input.groupsAttributeName,
+              firstNameAttributeName: input.firstNameAttributeName,
+              lastNameAttributeName: input.lastNameAttributeName,
+              signResponse: input.signResponse,
+              requireSignedAuthnRequests: input.requireSignedAuthnRequests,
+              spSigningCertificate: certificate,
+              allowIdpInitiated: input.allowIdpInitiated,
+              enabled: input.enabled,
+              createdByUserId: c.get("user").id,
+              createdAt: now,
+              updatedAt: now,
+            },
+            input.accessTeams
+          )
+        );
       } catch (error) {
         const [conflict] = await db
           .select({ id: samlApplications.id })
@@ -222,6 +216,7 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
   )
   .patch(
     "/saml-applications/:id",
+    changesAccess,
     zValidator("json", updateSamlApplicationSchema),
     async (c) => {
       const input = c.req.valid("json");
@@ -229,7 +224,12 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
       const applicationId = c.req.param("id");
 
       const [application] = await db
-        .select({ id: samlApplications.id })
+        .select({
+          entityId: samlApplications.entityId,
+          spSigningCertificate: samlApplications.spSigningCertificate,
+          requireSignedAuthnRequests:
+            samlApplications.requireSignedAuthnRequests,
+        })
         .from(samlApplications)
         .where(eq(samlApplications.id, applicationId))
         .limit(1);
@@ -238,59 +238,48 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
         return apiError(c, 404, "NOT_FOUND", "SAML application not found");
       }
 
-      const referenceError = await validateReferences(db, input);
+      const referenceError = await validateReferences(db, {
+        accessTeams: input.accessTeams ?? [],
+      });
 
       if (referenceError) {
         return apiError(c, 400, "BAD_REQUEST", referenceError);
       }
 
-      const certificate = validCertificate(input.spSigningCertificate);
+      const checked = samlCertificate({ ...application, ...input });
 
-      if (input.spSigningCertificate && !certificate) {
-        return apiError(
-          c,
-          400,
-          "BAD_REQUEST",
-          "Service-provider certificate is invalid"
-        );
+      if ("problem" in checked) {
+        return apiError(c, 400, "BAD_REQUEST", checked.problem);
       }
 
-      const now = new Date();
+      const { accessTeams, ...fields } = input;
+
+      const signingChanged =
+        input.spSigningCertificate !== undefined ||
+        input.requireSignedAuthnRequests !== undefined;
 
       try {
         await db.batch([
           db
             .update(samlApplications)
             .set({
-              name: input.name,
-              entityId: lockedEntityId(input.entityId),
-              acsUrl: input.acsUrl,
-              nameIdFormat: input.nameIdFormat,
-              emailAttributeName: input.emailAttributeName,
-              nameAttributeName: input.nameAttributeName,
-              groupsAttributeName: input.groupsAttributeName,
-              firstNameAttributeName: input.firstNameAttributeName,
-              lastNameAttributeName: input.lastNameAttributeName,
-              signResponse: input.signResponse,
-              requireSignedAuthnRequests: input.requireSignedAuthnRequests,
-              spSigningCertificate: certificate,
-              allowIdpInitiated: input.allowIdpInitiated,
-              enabled: input.enabled,
-              updatedAt: now,
+              ...fields,
+              entityId:
+                input.entityId === undefined
+                  ? undefined
+                  : lockedEntityId(db, input.entityId),
+              // Keep the validated signing requirement and certificate together.
+              spSigningCertificate: signingChanged
+                ? checked.certificate
+                : undefined,
+              requireSignedAuthnRequests: signingChanged
+                ? (input.requireSignedAuthnRequests ??
+                  application.requireSignedAuthnRequests)
+                : undefined,
+              updatedAt: new Date(),
             })
             .where(eq(samlApplications.id, applicationId)),
-          db
-            .delete(samlApplicationAccessTeams)
-            .where(eq(samlApplicationAccessTeams.applicationId, applicationId)),
-          db
-            .delete(samlAuthnRequests)
-            .where(
-              and(
-                eq(samlAuthnRequests.applicationId, applicationId),
-                ne(samlAuthnRequests.status, "responded")
-              )
-            ),
-          ...accessTeamRows(db, applicationId, input.accessTeams),
+          ...samlChangeStatements(db, applicationId, accessTeams),
         ]);
       } catch (error) {
         if (entityIdLocked(error)) {
@@ -302,7 +291,10 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
           .from(samlApplications)
           .where(
             and(
-              eq(samlApplications.entityId, input.entityId),
+              eq(
+                samlApplications.entityId,
+                input.entityId ?? application.entityId
+              ),
               ne(samlApplications.id, applicationId)
             )
           )
@@ -323,7 +315,7 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
       return c.json({ ok: true as const });
     }
   )
-  .delete("/saml-applications/:id", async (c) => {
+  .delete("/saml-applications/:id", changesAccess, async (c) => {
     const db = createDb(c.env.DB);
     const applicationId = c.req.param("id");
 
@@ -337,4 +329,5 @@ export const samlApplicationAdminRoutes = new Hono<AppEnv>()
     }
 
     return c.json({ ok: true as const });
-  });
+  })
+  .onError(samlAdminError);

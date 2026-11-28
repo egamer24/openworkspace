@@ -49,12 +49,16 @@ self.addEventListener("notificationclick", (event) => {
         includeUncontrolled: true,
       });
 
-      const existing = windows.find(
-        (client) => new URL(client.url).origin === target.origin
-      );
+      const existing =
+        windows.find((client) => client.focused) ??
+        windows.find((client) => client.visibilityState === "visible") ??
+        windows[0];
 
+      // The open app goes there itself (`followNotificationClicks`): a
+      // reload would lose what is typed in that tab.
       if (existing) {
-        if ("navigate" in existing) await existing.navigate(target.href);
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a service worker's Client.postMessage takes no target origin
+        existing.postMessage({ type: "open", url: target.href });
 
         return existing.focus();
       }

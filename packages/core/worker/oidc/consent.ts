@@ -10,6 +10,19 @@ function hostOf(uri: string) {
   }
 }
 
+/** A web address's host; an app's own scheme has none worth showing alone. */
+function webHostname(uri: string) {
+  try {
+    const url = new URL(uri);
+
+    return url.protocol === "https:" || url.protocol === "http:"
+      ? url.hostname
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What the consent screen shows for a pending authorization: who is asking,
  * where it will send the person back, and each scope in plain language.
@@ -36,18 +49,17 @@ export function consentView(
       ? hostOf(request.clientId)
       : null;
 
-  const redirectHost = hostOf(request.redirectUri);
-
-  const redirectHostname = redirectHost
-    ? new URL(request.redirectUri).hostname
-    : null;
+  const redirectHostname = webHostname(request.redirectUri);
 
   return {
     id: request.id,
     clientName: request.clientName,
     clientRegistration: request.clientRegistration,
     clientHost,
-    redirectHost: redirectHost ?? request.redirectUri,
+    // An app's own scheme (app.immich:///oauth-callback) shows in full.
+    redirectHost: redirectHostname
+      ? (hostOf(request.redirectUri) ?? request.redirectUri)
+      : request.redirectUri,
     /** The app sends people back somewhere other than the host that publishes it. */
     redirectElsewhere:
       clientHost !== null &&

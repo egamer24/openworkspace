@@ -5,8 +5,8 @@ import type {
 import { z } from "zod";
 
 import { isValidExternalEmailAddress } from "../../shared/email-address";
+import { isValidXmlCharacters } from "../../shared/sso-fields";
 import { normalizeEmail } from "../lib/ids";
-import { isValidXmlCharacters } from "../saml/xml-text";
 
 const XML_CHARACTERS_ERROR =
   "Value contains characters that are not allowed in XML";

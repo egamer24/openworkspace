@@ -21,7 +21,6 @@ test("an administrator's logo shows on the sign-in screen", async ({
   );
   await page.getByRole("button", { name: "Open seeded local demo" }).click();
   await page.getByRole("link", { name: "Administration" }).click();
-  await page.getByRole("link", { name: "Branding" }).click();
   await expect(page).toHaveURL(/\/admin\/branding$/u);
   await expect(page.getByText("No logo yet")).toBeVisible();
 
@@ -81,6 +80,13 @@ test("the workspace name replaces the product's in the header and the tab", asyn
   );
   await page.goto("/");
   await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  // Branding has its own data even when the directory is unavailable.
+  let overviewRequests = 0;
+  await page.route("**/api/admin/state", (route) => {
+    overviewRequests++;
+
+    return route.fulfill({ status: 503 });
+  });
   await page.goto("/admin/branding");
   const name = page.getByLabel("Workspace name");
   await expect(name).toHaveValue("");
@@ -88,8 +94,17 @@ test("the workspace name replaces the product's in the header and the tab", asyn
     page.getByRole("complementary").getByText("OpenWorkspace", { exact: true })
   ).toBeVisible();
 
+  const save = page.getByRole("button", { name: "Save name" });
+  await page.route(
+    "**/api/admin/branding/name",
+    async (route) => {
+      await name.fill("Northwind Research");
+      await route.continue();
+    },
+    { times: 1 }
+  );
   await name.fill("Northwind Studio");
-  await page.getByRole("button", { name: "Save name" }).click();
+  await save.click();
   await expect(page.getByText("Name saved")).toBeVisible();
   await expect(
     page
@@ -97,6 +112,12 @@ test("the workspace name replaces the product's in the header and the tab", asyn
       .getByText("Northwind Studio", { exact: true })
   ).toBeVisible();
   await expect(page).toHaveTitle("Northwind Studio");
+  expect(overviewRequests).toBe(0);
+  await expect(name).toHaveValue("Northwind Research");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page).toHaveTitle("Northwind Research");
+  await expect(save).toBeDisabled();
 
   await name.fill("");
   await page.getByRole("button", { name: "Save name" }).click();

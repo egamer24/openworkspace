@@ -62,9 +62,7 @@ export type WorkspaceBranding = {
 };
 
 /** The workspace's branding from `brandingQuery` rows. */
-export function workspaceBranding(
-  rows: { key: string; value: string }[]
-): WorkspaceBranding {
+export function workspaceBranding(rows: { key: string; value: string }[]) {
   const value = (key: string) => rows.find((row) => row.key === key)?.value;
   const logoId = value(LOGO_ID_KEY) || null;
 
@@ -217,7 +215,7 @@ function defaultIconPath(size: WorkspaceIconSize) {
   return size <= 192 ? "/icons/app-icon-192.png" : "/icons/app-icon-512.png";
 }
 
-function iconSize(value: string | undefined): WorkspaceIconSize | null {
+function iconSize(value: string | undefined) {
   const size = Number(value);
 
   return workspaceIconSizes.find((candidate) => candidate === size) ?? null;

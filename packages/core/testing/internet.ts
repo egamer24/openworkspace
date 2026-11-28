@@ -46,12 +46,7 @@ export const internet = {
     state.handlers.unshift(handler);
   },
   /** What the Worker fetched during this test, oldest first. */
-  get requests(): readonly {
-    url: string;
-    method: string;
-    headers: Headers;
-    body: string;
-  }[] {
+  get requests() {
     return state.requests;
   },
   reset() {
@@ -64,16 +59,16 @@ export const internet = {
  * The answer of the first handler that has one, asking them in order: a
  * handler runs only when every one before it declined.
  */
-async function firstAnswer(
+const firstAnswer: (
   handlers: readonly OutboundHandler[],
   request: () => OutboundRequest
-): Promise<Response | undefined> {
+) => Promise<Response | undefined> = async (handlers, request) => {
   const [handler, ...rest] = handlers;
 
   if (!handler) return undefined;
 
   return (await handler(request())) ?? firstAnswer(rest, request);
-}
+};
 
 async function answer(incoming: Request) {
   const url = incoming.headers.get(ORIGINAL_URL_HEADER);

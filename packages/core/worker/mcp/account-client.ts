@@ -4,7 +4,6 @@ import { z } from "zod";
 import { accountApi } from "../account-api";
 import type { AppEnv } from "../env";
 import { jsonObjectSchema, jsonValueSchema } from "../lib/json";
-import type { JsonObject, JsonValue } from "../lib/json";
 
 type HonoExecutionContext = Context<AppEnv>["executionCtx"];
 
@@ -47,7 +46,7 @@ const accountApiErrorSchema = z.object({
 });
 
 /** The body as JSON, or undefined when it isn't JSON. */
-function parseJson(payload: string): JsonValue | undefined {
+function parseJson(payload: string) {
   try {
     return jsonValueSchema.parse(JSON.parse(payload));
   } catch {
@@ -119,7 +118,7 @@ export class AccountApiClient {
       body?: BodyInit;
       headers?: HeadersInit;
     } = {}
-  ): Promise<JsonObject> {
+  ) {
     const response = await this.request(path, init);
     const payload = await response.text();
 
@@ -133,10 +132,7 @@ export class AccountApiClient {
     return body.data;
   }
 
-  async binary(
-    path: string,
-    input: { offsetBytes: number; maxBytes: number }
-  ): Promise<AccountApiBinary> {
+  async binary(path: string, input: { offsetBytes: number; maxBytes: number }) {
     const response = await this.request(path, {
       headers: {
         range: `bytes=${input.offsetBytes}-${input.offsetBytes + input.maxBytes - 1}`,
@@ -158,7 +154,7 @@ export class AccountApiClient {
         response.headers.get("content-disposition")
       ),
       ...binaryRange(response, bytes.byteLength),
-    };
+    } satisfies AccountApiBinary;
   }
 
   private request(

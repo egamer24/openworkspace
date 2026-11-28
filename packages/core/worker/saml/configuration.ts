@@ -72,7 +72,7 @@ function validatedCertificate(source: string) {
   };
 }
 
-export function samlConfiguration(env: AppEnv["Bindings"]): SamlConfiguration {
+export function samlConfiguration(env: AppEnv["Bindings"]) {
   const originSource = env.IDENTITY_PROVIDER_ORIGIN.trim();
   const privateKeySource = env.SAML_SIGNING_PRIVATE_KEY?.trim() ?? "";
   const certificateSource = env.SAML_SIGNING_CERTIFICATE?.trim() ?? "";

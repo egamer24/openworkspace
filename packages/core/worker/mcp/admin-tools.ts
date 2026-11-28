@@ -6,6 +6,7 @@ import {
   createMailboxSchema,
   createOidcClientSchema,
   teamInputSchema,
+  teamUpdateSchema,
   updateMailboxSchema,
   updateOidcClientSchema,
   updateUserSchema,
@@ -321,7 +322,7 @@ export function registerAdminTools(
     {
       title: "Update OIDC application",
       description:
-        "Replace an OIDC application's configuration and assignments.",
+        "Update the supplied OIDC application settings or assignments.",
       inputSchema: z.object({
         clientId: entityIdSchema,
         ...updateOidcClientSchema.shape,
@@ -397,10 +398,10 @@ export function registerAdminTools(
     {
       title: "Update team",
       description:
-        "Replace a team's details and complete member list (ignored when everyone is set). Members gain or lose access to the team's mailboxes and SSO applications immediately.",
+        "Change a team's details (only the fields given), and add or remove members: members.added adds people or changes their send rights, members.removed takes people off (both ignored when everyone is set). Members gain or lose access to the team's mailboxes and SSO applications immediately.",
       inputSchema: z.object({
         teamId: entityIdSchema,
-        ...teamInputSchema.shape,
+        ...teamUpdateSchema.shape,
       }),
       annotations: { ...adminWrite, idempotentHint: true },
     },

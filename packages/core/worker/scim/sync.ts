@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { createDb } from "../db/client";
@@ -13,12 +13,15 @@ import {
   samlApplicationAccessTeams,
   samlApplications,
   scimConnections,
+  scimRejections,
   scimResources,
   teamMembership,
   teams,
   users,
 } from "../db/schema";
+import { inJsonList } from "../lib/batch";
 import { hashToken } from "../lib/crypto";
+import { createId } from "../lib/ids";
 import { jsonValueSchema } from "../lib/json";
 import type { JsonValue } from "../lib/json";
 import { sendInBatches } from "../lib/queue";
@@ -68,23 +71,46 @@ export class ScimHttpError extends Error {
 
 class RequestBudgetSpent extends Error {}
 
+function scimBaseUrl(value: string) {
+  return new URL(value).href.replace(/\/+$/u, "");
+}
+
 export class ScimClient {
   private requests = 0;
+
+  /** Requests sent so far in this run. */
+  get sent() {
+    return this.requests;
+  }
 
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
     private readonly fetcher: typeof fetch = fetch,
-    private readonly budget = Number.POSITIVE_INFINITY
+    private readonly budget = Number.POSITIVE_INFINITY,
+    /** No request starts that could outlast this (the run's lease). */
+    private readonly deadline = Number.POSITIVE_INFINITY
   ) {}
 
+  async list(path: string) {
+    const page = listResponseSchema.safeParse(await this.send("GET", path));
+
+    if (!page.success) {
+      throw new Error(`GET ${path} did not return a SCIM list response`);
+    }
+
+    return page.data.Resources ?? [];
+  }
+
   /** Sends one request; the answer's JSON, or null when it has none. */
-  async send(
-    method: string,
-    path: string,
-    body?: ScimRequestBody
-  ): Promise<JsonValue | null> {
-    if (this.requests >= this.budget) throw new RequestBudgetSpent();
+  async send(method: string, path: string, body?: ScimRequestBody) {
+    if (
+      this.requests >= this.budget ||
+      Date.now() + REQUEST_TIMEOUT_MS > this.deadline
+    ) {
+      throw new RequestBudgetSpent();
+    }
+
     this.requests += 1;
 
     const headers = new Headers({
@@ -99,16 +125,13 @@ export class ScimClient {
     let response: Response;
 
     try {
-      response = await this.fetcher(
-        `${this.baseUrl.replace(/\/+$/u, "")}${path}`,
-        {
-          method,
-          headers,
-          body: body === undefined ? undefined : JSON.stringify(body),
-          redirect: "manual",
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        }
-      );
+      response = await this.fetcher(`${scimBaseUrl(this.baseUrl)}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: "manual",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
     } catch (error) {
       throw new Error(
         `${method} ${path} failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -191,10 +214,13 @@ type ScimRequestBody = ScimResource | typeof deactivation;
 /** A created or found resource: the application's id for it. */
 const remoteResourceSchema = z.object({ id: z.string().min(1) });
 
-/** A list response (RFC 7644 §3.4.2); only its first match is used. */
-const listResponseSchema = z.object({
-  Resources: z.array(jsonValueSchema).optional(),
-});
+/** RFC 7644 §3.4.2 allows an empty directory to omit Resources. */
+const listResponseSchema = z
+  .object({
+    Resources: z.array(remoteResourceSchema).optional(),
+    totalResults: z.number().int().nonnegative().optional(),
+  })
+  .refine((page) => page.Resources !== undefined || page.totalResults === 0);
 
 function filterValue(value: string) {
   return `"${value.replaceAll(/["\\]/gu, (character) => `\\${character}`)}"`;
@@ -212,22 +238,25 @@ async function createOrAdopt(
   client: ScimClient,
   path: "/Users" | "/Groups",
   resource: ScimResource,
-  filter: string
+  filter: string,
+  /** Remote ids already ours for something else: never adopted. */
+  taken: ReadonlySet<string> = new Set()
 ) {
   try {
     return remoteId(await client.send("POST", path, resource), path);
   } catch (error) {
     if (!(error instanceof ScimHttpError) || error.status !== 409) throw error;
 
-    const found = await client.send(
-      "GET",
+    const [existing] = await client.list(
       `${path}?filter=${encodeURIComponent(filter)}`
     );
 
-    const existing = listResponseSchema.safeParse(found).data?.Resources?.[0];
-
     if (!existing) throw error;
-    const id = remoteId(existing, path);
+    const { id } = existing;
+
+    // Names aren't unique (two teams called Support): one already mapped
+    // stays its own team's.
+    if (taken.has(id)) throw error;
     await client.send("PUT", `${path}/${encodeURIComponent(id)}`, resource);
 
     return id;
@@ -240,7 +269,9 @@ async function replace(
   path: "/Users" | "/Groups",
   id: string,
   resource: ScimResource,
-  filter: string
+  filter: string,
+  /** Remote ids already ours for something else: never adopted. */
+  taken: ReadonlySet<string> = new Set()
 ) {
   try {
     await client.send("PUT", `${path}/${encodeURIComponent(id)}`, resource);
@@ -249,7 +280,7 @@ async function replace(
   } catch (error) {
     if (!(error instanceof ScimHttpError) || error.status !== 404) throw error;
 
-    return createOrAdopt(client, path, resource, filter);
+    return createOrAdopt(client, path, resource, filter, taken);
   }
 }
 
@@ -272,6 +303,21 @@ function resourceHash(resource: ScimResource) {
 
 type Connection = typeof scimConnections.$inferSelect;
 
+/** Provisioning follows sign-in for either kind of SSO application. */
+export function scimApplicationEnabled(db: Database) {
+  const oidc = db
+    .select({ enabled: oidcClients.enabled })
+    .from(oidcClients)
+    .where(eq(oidcClients.id, scimConnections.oidcClientId));
+
+  const saml = db
+    .select({ enabled: samlApplications.enabled })
+    .from(samlApplications)
+    .where(eq(samlApplications.id, scimConnections.samlApplicationId));
+
+  return sql<boolean>`coalesce(${oidc}, ${saml}, 0)`.mapWith(Boolean);
+}
+
 /** The application behind a connection and who it should hold. */
 async function desiredState(db: Database, connection: Connection) {
   // A connection belongs to an OIDC client or a SAML app.
@@ -281,20 +327,7 @@ async function desiredState(db: Database, connection: Connection) {
       ? ({ protocol: "saml", id: connection.samlApplicationId } as const)
       : null;
 
-  if (!owner) return null;
-
-  const [application] =
-    owner.protocol === "oidc"
-      ? await db
-          .select({ enabled: oidcClients.enabled })
-          .from(oidcClients)
-          .where(eq(oidcClients.id, owner.id))
-      : await db
-          .select({ enabled: samlApplications.enabled })
-          .from(samlApplications)
-          .where(eq(samlApplications.id, owner.id));
-
-  if (!application?.enabled) return null;
+  if (!owner) throw new Error("SCIM connection has no application");
 
   const people = db
     .select({ id: users.id, name: users.name, email: mailboxAddressSql })
@@ -341,24 +374,22 @@ async function desiredState(db: Database, connection: Connection) {
           )
           .where(eq(samlApplicationAccessTeams.applicationId, owner.id));
 
-  const memberships = exposedTeams.length
-    ? await db
-        .select({
-          teamId: teamMembership.teamId,
-          userId: teamMembership.userId,
-        })
-        .from(teamMembership)
-        .innerJoin(
-          users,
-          and(eq(users.id, teamMembership.userId), eq(users.status, "active"))
-        )
-        .where(
-          inArray(
-            teamMembership.teamId,
-            exposedTeams.map((team) => team.id)
-          )
-        )
-    : [];
+  const memberships = await db
+    .select({
+      teamId: teamMembership.teamId,
+      userId: teamMembership.userId,
+    })
+    .from(teamMembership)
+    .innerJoin(
+      users,
+      and(eq(users.id, teamMembership.userId), eq(users.status, "active"))
+    )
+    .where(
+      inJsonList(
+        teamMembership.teamId,
+        exposedTeams.map((team) => team.id)
+      )
+    );
 
   const desiredTeams: DesiredTeam[] = exposedTeams.map((team) => ({
     ...team,
@@ -370,26 +401,35 @@ async function desiredState(db: Database, connection: Connection) {
   return { users: desiredUsers, teams: desiredTeams };
 }
 
+/** The connection a run syncs, as the run started: the server it talks to. */
+type RunTarget = Pick<Connection, "id" | "baseUrl">;
+
+/**
+ * Rows a run writes for its server, kept only while the connection still
+ * points there: a move to another server mid-run drops the old server's ids
+ * and refusals, and the run (still talking to the old one) must not put
+ * them back.
+ */
+const stillAt = (target: RunTarget) =>
+  sql`from ${scimConnections} where ${scimConnections.id} = ${target.id} and ${scimConnections.baseUrl} = ${target.baseUrl}`;
+
 function saveMapping(
   db: Database,
-  connectionId: string,
+  target: RunTarget,
   kind: Mapping["kind"],
   localId: string,
   values: { remoteId: string; hash: string; active: boolean }
 ) {
-  const now = new Date();
-
-  return db
-    .insert(scimResources)
-    .values({ connectionId, kind, localId, ...values, updatedAt: now })
-    .onConflictDoUpdate({
-      target: [
-        scimResources.connectionId,
-        scimResources.kind,
-        scimResources.localId,
-      ],
-      set: { ...values, updatedAt: now },
-    });
+  return db.run(sql`
+    insert into ${scimResources} (connection_id, kind, local_id, remote_id, hash, active, updated_at)
+    select ${target.id}, ${kind}, ${localId}, ${values.remoteId}, ${values.hash}, ${values.active ? 1 : 0}, ${Date.now()}
+    ${stillAt(target)}
+    on conflict (connection_id, kind, local_id) do update set
+      remote_id = excluded.remote_id,
+      hash = excluded.hash,
+      active = excluded.active,
+      updated_at = excluded.updated_at
+  `);
 }
 
 function deleteMapping(db: Database, mapping: Mapping) {
@@ -404,30 +444,266 @@ function deleteMapping(db: Database, mapping: Mapping) {
     );
 }
 
-/** One resource's change, named for the failure it may record. */
-type ScimChange = { label: string; apply: () => Promise<void> };
+type Rejection = typeof scimRejections.$inferSelect;
+
+/**
+ * One resource's change, named for the failure it may record. A change that
+ * sends a payload names it (`payload`), so a refusal of it is remembered.
+ */
+type ScimChange = {
+  label: string;
+  apply: () => Promise<void>;
+  payload?: { kind: Mapping["kind"]; localId: string; hash: string };
+};
+
+/**
+ * A run's state: what it couldn't change (`failures`), the changes it
+ * applied (ones that sent a request and weren't refused, so one that got
+ * nowhere doesn't queue another at once), and the refusals remembered.
+ */
+type RunProgress = {
+  db: Database;
+  target: RunTarget;
+  failures: string[];
+  applied: number;
+  client: ScimClient;
+  rejections: Map<string, Rejection>;
+};
+
+const rejectionKey = (kind: Mapping["kind"], localId: string) =>
+  `${kind} ${localId}`;
+
+/**
+ * The change for a payload, or none when the application refused this very
+ * payload before: that refusal is reported again without a request.
+ */
+function unlessRefused(run: RunProgress, change: ScimChange) {
+  const { payload } = change;
+
+  const refused =
+    payload && run.rejections.get(rejectionKey(payload.kind, payload.localId));
+
+  if (!refused || refused.hash !== payload?.hash) return [change];
+  run.failures.push(`${change.label}: ${refused.error}`);
+
+  return [];
+}
 
 /**
  * Applies changes one at a time, in order. A change the application
- * rejects is recorded in `failures` and the rest carry on; anything else
- * (a spent request budget, an unreachable server) stops the run.
+ * rejects is recorded in `failures` (and its payload remembered) and the
+ * rest carry on; anything else (a spent request budget, an unreachable
+ * server) stops the run.
  */
-async function applyInOrder(
-  changes: readonly ScimChange[],
-  failures: string[]
-) {
+async function applyInOrder(changes: readonly ScimChange[], run: RunProgress) {
+  const { db, target, failures, rejections } = run;
+
   for (const change of changes) {
+    const before = run.client.sent;
+    const { payload } = change;
+    const key = payload && rejectionKey(payload.kind, payload.localId);
+
     try {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one request at a time: the run's request budget counts them, the application's rate limits apply, and groups need the people created before them
       await change.apply();
+
+      // A change with nothing to send (someone already deactivated) is no progress.
+      if (run.client.sent > before) run.applied += 1;
+
+      if (payload && key && rejections.delete(key)) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- as above, in order
+        await db
+          .delete(scimRejections)
+          .where(
+            and(
+              eq(scimRejections.connectionId, target.id),
+              eq(scimRejections.kind, payload.kind),
+              eq(scimRejections.localId, payload.localId)
+            )
+          );
+      }
     } catch (error) {
       if (!(error instanceof ScimHttpError) || !error.rejectsResource) {
         throw error;
       }
 
       failures.push(`${change.label}: ${error.message}`);
+
+      if (!payload || !key) continue;
+
+      const rejectedAt = new Date();
+
+      rejections.set(key, {
+        connectionId: target.id,
+        ...payload,
+        error: error.message,
+        rejectedAt,
+      });
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above, in order
+      await db.run(sql`
+        insert into ${scimRejections} (connection_id, kind, local_id, hash, error, rejected_at)
+        select ${target.id}, ${payload.kind}, ${payload.localId}, ${payload.hash}, ${error.message}, ${rejectedAt.getTime()}
+        ${stillAt(target)}
+        on conflict (connection_id, kind, local_id) do update set
+          hash = excluded.hash,
+          error = excluded.error,
+          rejected_at = excluded.rejected_at
+      `);
     }
   }
+}
+
+/** Which app a SCIM connection belongs to. */
+export type ScimOwner =
+  | { oidcClientId: string }
+  | { samlApplicationId: string };
+
+/** Whether the saved token can be used at this origin. */
+export function sameScimServer(left: string, right: string) {
+  return new URL(left).origin === new URL(right).origin;
+}
+
+type ScimConnectionInput = { enabled: boolean; baseUrl: string };
+
+type SavedScimConnection = {
+  connection: Connection;
+  changed: boolean;
+};
+
+/**
+ * The one way an app's SCIM connection is saved, from the admin UI or the
+ * deployment's declarations: created, or changed (without `token` the
+ * saved one stays). The saved token is only ever sent to its own server, so
+ * a new connection, or a move to another server (another origin), is
+ * refused only when no token is given; the deployment's declarations always
+ * give one. A move starts over there: the old server's ids and refusals are
+ * forgotten, so everyone is created on the new one. Another address or
+ * token on the same server may take what the last one refused, so its
+ * refusals are forgotten then. The saved connection and whether this
+ * changed it, or why it was refused.
+ */
+export async function saveScimConnection(
+  db: Database,
+  owner: ScimOwner,
+  input: ScimConnectionInput & { token: string; verifyTokenChange?: false }
+): Promise<SavedScimConnection>;
+export async function saveScimConnection(
+  db: Database,
+  owner: ScimOwner,
+  input: ScimConnectionInput & { token?: string; verifyTokenChange?: boolean }
+): Promise<SavedScimConnection | { refused: string }>;
+export async function saveScimConnection(
+  db: Database,
+  owner: ScimOwner,
+  input: ScimConnectionInput & { token?: string; verifyTokenChange?: boolean }
+) {
+  const now = new Date();
+
+  const ownedBy =
+    "oidcClientId" in owner
+      ? eq(scimConnections.oidcClientId, owner.oidcClientId)
+      : eq(scimConnections.samlApplicationId, owner.samlApplicationId);
+
+  const [existing] = await db
+    .select()
+    .from(scimConnections)
+    .where(ownedBy)
+    .limit(1);
+
+  if (!existing) {
+    if (!input.token) {
+      return { refused: "Enter the application's SCIM token" };
+    }
+
+    const [created] = await db
+      .insert(scimConnections)
+      .values({
+        id: createId("scim"),
+        ...owner,
+        enabled: input.enabled,
+        baseUrl: input.baseUrl,
+        token: input.token,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    return { connection: created, changed: true };
+  }
+
+  if (!input.token && !sameScimServer(existing.baseUrl, input.baseUrl)) {
+    return {
+      refused: "The SCIM URL moved to another server; enter the token for it",
+    };
+  }
+
+  const token = input.token ?? existing.token;
+
+  // With everyone already provisioned, an incremental sync can finish
+  // without using the replacement token. Check it before replacing the old one.
+  if (input.verifyTokenChange && token !== existing.token) {
+    const check = await testScimConnection(input.baseUrl, token);
+
+    if (!check.reachable) return { refused: check.error };
+  }
+
+  if (
+    existing.baseUrl === input.baseUrl &&
+    existing.token === token &&
+    existing.enabled === input.enabled
+  ) {
+    return { connection: existing, changed: false };
+  }
+
+  // One host can serve several organizations, each with its own resource IDs.
+  const directoryChanged =
+    scimBaseUrl(existing.baseUrl) !== scimBaseUrl(input.baseUrl);
+
+  const forget =
+    existing.baseUrl === input.baseUrl && existing.token === token
+      ? []
+      : [forgetScimRejections(db, existing.id)];
+
+  const [[saved]] = await db.batch([
+    db
+      .update(scimConnections)
+      .set({
+        enabled: input.enabled,
+        baseUrl: input.baseUrl,
+        token,
+        updatedAt: now,
+      })
+      .where(eq(scimConnections.id, existing.id))
+      .returning(),
+    ...forget,
+    ...(directoryChanged
+      ? [
+          db
+            .delete(scimResources)
+            .where(eq(scimResources.connectionId, existing.id)),
+        ]
+      : []),
+  ]);
+
+  return { connection: saved, changed: true };
+}
+
+/** Lets the application be asked again for everything it refused (after "Sync now" or a change of the connection). */
+function forgetScimRejections(db: Database, connectionId: string) {
+  return db
+    .delete(scimRejections)
+    .where(eq(scimRejections.connectionId, connectionId));
+}
+
+/** Keep remote IDs for replacement, but reapply every managed resource on "Sync now". */
+export function resetScimSyncState(db: Database, connectionId: string) {
+  return db.batch([
+    db
+      .update(scimResources)
+      .set({ hash: "" })
+      .where(eq(scimResources.connectionId, connectionId)),
+    forgetScimRejections(db, connectionId),
+  ]);
 }
 
 /** A person gone from the workspace: their account goes too. */
@@ -440,10 +716,10 @@ async function removeUser(db: Database, client: ScimClient, mapping: Mapping) {
 async function deactivate(
   db: Database,
   client: ScimClient,
-  connectionId: string,
+  target: RunTarget,
   mapping: Mapping
 ) {
-  if (!mapping.active) return;
+  if (mapping.hash === "inactive") return;
 
   try {
     await client.send(
@@ -461,7 +737,7 @@ async function deactivate(
     return;
   }
 
-  await saveMapping(db, connectionId, "user", mapping.localId, {
+  await saveMapping(db, target, "user", mapping.localId, {
     remoteId: mapping.remoteId,
     hash: "inactive",
     active: false,
@@ -477,11 +753,50 @@ async function reconcile(
   connection: Connection,
   client: ScimClient,
   failures: string[]
-): Promise<"done" | "more"> {
+) {
   const desired = await desiredState(db, connection);
 
-  // A disabled application keeps what it has until it is enabled again.
-  if (!desired) return "done";
+  // Refusals of people and teams no longer sent go; the rest are read.
+  const kept = (kind: Mapping["kind"], ids: readonly string[]) =>
+    and(
+      eq(scimRejections.kind, kind),
+      sql`${scimRejections.localId} in (select value from json_each(${JSON.stringify(ids)}))`
+    );
+
+  await db.delete(scimRejections).where(
+    and(
+      eq(scimRejections.connectionId, connection.id),
+      sql`not (${or(
+        kept(
+          "user",
+          desired.users.map((user) => user.id)
+        ),
+        kept(
+          "group",
+          desired.teams.map((team) => team.id)
+        )
+      )})`
+    )
+  );
+
+  const run: RunProgress = {
+    db,
+    target: connection,
+    failures,
+    applied: 0,
+    client,
+    rejections: new Map(
+      (
+        await db
+          .select()
+          .from(scimRejections)
+          .where(eq(scimRejections.connectionId, connection.id))
+      ).map((rejection) => [
+        rejectionKey(rejection.kind, rejection.localId),
+        rejection,
+      ])
+    ),
+  };
 
   const mappings = await db
     .select()
@@ -515,40 +830,37 @@ async function reconcile(
     const userChanges = desiredUsers.flatMap(({ user, resource, hash }) => {
       const mapping = userMappings.get(user.id);
 
-      if (mapping?.hash === hash) {
-        provisioned.set(user.id, mapping.remoteId);
+      // Someone the application already holds stays in their groups, even
+      // if it refuses this change of them.
+      if (mapping?.active) provisioned.set(user.id, mapping.remoteId);
 
-        return [];
-      }
+      if (mapping?.hash === hash) return [];
 
       const filter = `userName eq ${filterValue(user.email)}`;
 
-      return [
-        {
-          label: user.email,
-          apply: async () => {
-            const id = mapping
-              ? await replace(
-                  client,
-                  "/Users",
-                  mapping.remoteId,
-                  resource,
-                  filter
-                )
-              : await createOrAdopt(client, "/Users", resource, filter);
+      return unlessRefused(run, {
+        label: user.email,
+        payload: { kind: "user", localId: user.id, hash },
+        apply: async () => {
+          const id = mapping
+            ? await replace(
+                client,
+                "/Users",
+                mapping.remoteId,
+                resource,
+                filter
+              )
+            : await createOrAdopt(client, "/Users", resource, filter);
 
-            await saveMapping(db, connection.id, "user", user.id, {
-              remoteId: id,
-              hash,
-              active: true,
-            });
-            provisioned.set(user.id, id);
-          },
+          await saveMapping(db, connection, "user", user.id, {
+            remoteId: id,
+            hash,
+            active: true,
+          });
+          provisioned.set(user.id, id);
         },
-      ];
+      });
     });
-
-    await applyInOrder(userChanges, failures);
 
     const desiredUserIds = new Set(desired.users.map((user) => user.id));
 
@@ -557,19 +869,17 @@ async function reconcile(
     );
 
     const stillInWorkspace = new Set(
-      leaving.length
-        ? (
-            await db
-              .select({ id: users.id })
-              .from(users)
-              .where(
-                inArray(
-                  users.id,
-                  leaving.map((mapping) => mapping.localId)
-                )
-              )
-          ).map((user) => user.id)
-        : []
+      (
+        await db
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            inJsonList(
+              users.id,
+              leaving.map((mapping) => mapping.localId)
+            )
+          )
+      ).map((user) => user.id)
     );
 
     await applyInOrder(
@@ -577,11 +887,13 @@ async function reconcile(
         label: `user ${mapping.remoteId}`,
         apply: () =>
           stillInWorkspace.has(mapping.localId)
-            ? deactivate(db, client, connection.id, mapping)
+            ? deactivate(db, client, connection, mapping)
             : removeUser(db, client, mapping),
       })),
-      failures
+      run
     );
+
+    await applyInOrder(userChanges, run);
 
     const groups = await Promise.all(
       desired.teams.map(async (team) => {
@@ -599,44 +911,52 @@ async function reconcile(
       })
     );
 
-    const groupChanges = groups.flatMap(
-      ({ team, resource, hash }): ScimChange[] => {
-        const mapping = groupMappings.get(team.id);
-
-        if (mapping?.hash === hash) return [];
-        const filter = `displayName eq ${filterValue(team.name)}`;
-
-        return [
-          {
-            label: `group ${team.name}`,
-            apply: async () => {
-              const id = mapping
-                ? await replace(
-                    client,
-                    "/Groups",
-                    mapping.remoteId,
-                    resource,
-                    filter
-                  )
-                : await createOrAdopt(client, "/Groups", resource, filter);
-
-              await saveMapping(db, connection.id, "group", team.id, {
-                remoteId: id,
-                hash,
-                active: true,
-              });
-            },
-          },
-        ];
-      }
+    // Remote groups some team already has, as this run goes on.
+    const mappedGroups = new Set(
+      [...groupMappings.values()].map((mapping) => mapping.remoteId)
     );
 
-    await applyInOrder(groupChanges, failures);
+    const groupChanges = groups.flatMap(({ team, resource, hash }) => {
+      const mapping = groupMappings.get(team.id);
+
+      if (mapping?.hash === hash) return [];
+      const filter = `displayName eq ${filterValue(team.name)}`;
+
+      return unlessRefused(run, {
+        label: `group ${team.name}`,
+        payload: { kind: "group", localId: team.id, hash },
+        apply: async () => {
+          const id = mapping
+            ? await replace(
+                client,
+                "/Groups",
+                mapping.remoteId,
+                resource,
+                filter,
+                mappedGroups
+              )
+            : await createOrAdopt(
+                client,
+                "/Groups",
+                resource,
+                filter,
+                mappedGroups
+              );
+
+          mappedGroups.add(id);
+          await saveMapping(db, connection, "group", team.id, {
+            remoteId: id,
+            hash,
+            active: true,
+          });
+        },
+      });
+    });
 
     const desiredTeamIds = new Set(desired.teams.map((team) => team.id));
 
     await applyInOrder(
-      [...groupMappings.values()].flatMap((mapping): ScimChange[] =>
+      [...groupMappings.values()].flatMap((mapping) =>
         desiredTeamIds.has(mapping.localId)
           ? []
           : [
@@ -649,10 +969,17 @@ async function reconcile(
               },
             ]
       ),
-      failures
+      run
     );
+
+    await applyInOrder(groupChanges, run);
   } catch (error) {
-    if (error instanceof RequestBudgetSpent) return "more";
+    // Out of requests: go on at once only if this run got somewhere; one
+    // the application refused throughout waits for the hourly sync.
+    if (error instanceof RequestBudgetSpent) {
+      return run.applied > 0 ? "more" : "done";
+    }
+
     throw error;
   }
 
@@ -663,12 +990,15 @@ async function reconcile(
 export async function requestScimSync(env: Env, connectionIds?: string[]) {
   if (connectionIds?.length === 0) return;
 
-  const requested = await createDb(env.DB)
+  const db = createDb(env.DB);
+
+  const requested = await db
     .update(scimConnections)
     .set({ syncRequestedAt: new Date() })
     .where(
       and(
         eq(scimConnections.enabled, true),
+        scimApplicationEnabled(db),
         connectionIds ? inArray(scimConnections.id, connectionIds) : undefined
       )
     )
@@ -676,7 +1006,7 @@ export async function requestScimSync(env: Env, connectionIds?: string[]) {
 
   await sendInBatches(
     env.IDENTITY_SYNC,
-    requested.map(({ id }): ScimSyncJob => ({
+    requested.map(({ id }) => ({
       type: "scim-sync",
       connectionId: id,
     }))
@@ -701,7 +1031,9 @@ export async function syncScimConnection(
     .where(
       and(
         eq(scimConnections.id, connectionId),
+        isNotNull(scimConnections.syncRequestedAt),
         eq(scimConnections.enabled, true),
+        scimApplicationEnabled(db),
         or(
           isNull(scimConnections.leaseUntil),
           lt(scimConnections.leaseUntil, startedAt)
@@ -710,7 +1042,7 @@ export async function syncScimConnection(
     )
     .returning();
 
-  if (!connection) return "skipped" as const;
+  if (!connection?.syncRequestedAt) return "skipped" as const;
 
   const failures: string[] = [];
   let outcome: "done" | "more";
@@ -723,7 +1055,9 @@ export async function syncScimConnection(
         connection.baseUrl,
         connection.token,
         fetcher,
-        REQUESTS_PER_RUN
+        REQUESTS_PER_RUN,
+        // Within the lease, so a slow server can't let a second run overlap.
+        startedAt.getTime() + LEASE_MS - REQUEST_TIMEOUT_MS
       ),
       failures
     );
@@ -732,7 +1066,7 @@ export async function syncScimConnection(
       .update(scimConnections)
       .set({
         leaseUntil: null,
-        lastSyncAt: new Date(),
+        lastSyncAt: startedAt,
         lastError: error instanceof Error ? error.message : String(error),
       })
       .where(eq(scimConnections.id, connectionId));
@@ -743,7 +1077,9 @@ export async function syncScimConnection(
 
   const result: Partial<Connection> = {
     leaseUntil: null,
-    lastSyncAt: finishedAt,
+    // A completed pass covers requests made before it started. A partial
+    // pass keeps the request pending until its continuation finishes.
+    lastSyncAt: outcome === "more" ? connection.lastSyncAt : startedAt,
     lastError: failures.length
       ? `${failures.length} change${failures.length === 1 ? "" : "s"} rejected. ${failures[0]}`
       : null,
@@ -756,14 +1092,19 @@ export async function syncScimConnection(
 
   const [finished] = await db
     .update(scimConnections)
-    .set(result)
+    .set({
+      ...result,
+      // Consume only requests covered by this pass. A retry or continuation
+      // keeps its request, and a change during the run needs another pass.
+      syncRequestedAt:
+        outcome === "done"
+          ? sql`nullif(${scimConnections.syncRequestedAt}, ${connection.syncRequestedAt.getTime()})`
+          : undefined,
+    })
     .where(eq(scimConnections.id, connectionId))
     .returning({ syncRequestedAt: scimConnections.syncRequestedAt });
 
-  if (
-    outcome === "more" ||
-    (finished?.syncRequestedAt && finished.syncRequestedAt > startedAt)
-  ) {
+  if (finished?.syncRequestedAt) {
     await env.IDENTITY_SYNC.send({
       type: "scim-sync",
       connectionId,
@@ -780,7 +1121,7 @@ export async function testScimConnection(
   fetcher: typeof fetch = fetch
 ) {
   try {
-    await new ScimClient(baseUrl, token, fetcher).send("GET", "/Users?count=1");
+    await new ScimClient(baseUrl, token, fetcher).list("/Users?count=1");
 
     return { reachable: true as const, error: null };
   } catch (error) {

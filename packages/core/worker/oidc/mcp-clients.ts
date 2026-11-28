@@ -1,25 +1,32 @@
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, max } from "drizzle-orm";
 import { z } from "zod";
 
-import { required } from "../../shared/invariant";
-import { isPrivilegedScope } from "../../shared/oidc";
+import { isAllowedOidcRedirectUri } from "../../shared/sso-fields";
 import type { Database } from "../db/client";
-import { oidcAccessTokens, oidcClients, settings, users } from "../db/schema";
+import {
+  oidcAccessTokens,
+  oidcClients,
+  oidcRefreshTokens,
+  settings,
+  users,
+} from "../db/schema";
 import type { AppEnv, SessionUser } from "../env";
-import { hashToken } from "../lib/crypto";
 import { createId } from "../lib/ids";
 import { readBounded } from "../lib/stream";
+import {
+  jmapResourceUri,
+  mailScopeIds,
+  mcpResourceUri,
+  selfRegisteredScopes,
+} from "./client-rules";
 import { OidcError } from "./errors";
 import { oidcIssuer } from "./keys";
 import {
   coveredScopes,
   defaultSelfRegisteredScopes,
-  scopeDefinitions,
   workspaceScopeIds,
 } from "./scopes";
-import { assertUserCanUseClient, findEnabledClient } from "./service";
-import type { OidcClient } from "./service";
-import { isAllowedOidcRedirectUri } from "./validation";
+import { findEnabledClient, validAccessToken } from "./service";
 
 const METADATA_DOCUMENT_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -29,12 +36,6 @@ const METADATA_DOCUMENT_MAX_BYTES = 16 * 1024;
 const METADATA_FETCH_TIMEOUT_MS = 5000;
 const MAX_CLIENT_NAME = 100;
 const MAX_REDIRECT_URIS = 10;
-
-export function isSelfRegisteredClient(
-  client: Pick<OidcClient, "registration">
-) {
-  return client.registration !== "admin";
-}
 
 /** Where a self-registered client comes from: its metadata document's host, else where it redirects. */
 export function clientHost(client: {
@@ -56,26 +57,50 @@ export function clientHost(client: {
   }
 }
 
-/** The MCP server's canonical resource URI (RFC 8707). */
-export function mcpResourceUri(origin: string) {
-  return `${origin}/mcp`;
-}
+/**
+ * When each person last used each app: the newest refresh or access token
+ * issued to them for it. Only `userId`'s apps, when given.
+ */
+export async function lastAppUse(db: Database, userId?: string) {
+  const [refreshUse, accessUse] = await Promise.all([
+    db
+      .select({
+        clientId: oidcRefreshTokens.clientId,
+        userId: oidcRefreshTokens.userId,
+        at: max(oidcRefreshTokens.createdAt),
+      })
+      .from(oidcRefreshTokens)
+      .where(userId ? eq(oidcRefreshTokens.userId, userId) : undefined)
+      .groupBy(oidcRefreshTokens.clientId, oidcRefreshTokens.userId),
+    db
+      .select({
+        clientId: oidcAccessTokens.clientId,
+        userId: oidcAccessTokens.userId,
+        at: max(oidcAccessTokens.createdAt),
+      })
+      .from(oidcAccessTokens)
+      .where(userId ? eq(oidcAccessTokens.userId, userId) : undefined)
+      .groupBy(oidcAccessTokens.clientId, oidcAccessTokens.userId),
+  ]);
 
-/** The JMAP API's resource URI (RFC 8707). */
-export function jmapResourceUri(origin: string) {
-  return `${origin}/jmap`;
+  const lastUse = new Map<string, Date>();
+
+  for (const row of [...refreshUse, ...accessUse]) {
+    if (!row.at) continue;
+    const key = `${row.clientId}\0${row.userId}`;
+    const at = new Date(row.at);
+    const previous = lastUse.get(key);
+
+    if (previous === undefined || previous < at) lastUse.set(key, at);
+  }
+
+  return (clientId: string, user: string) =>
+    lastUse.get(`${clientId}\0${user}`) ?? null;
 }
 
 /** RFC 9728 metadata location for the JMAP endpoints served at `origin`. */
 export function jmapProtectedResourceMetadataUrl(origin: string) {
   return `${origin}/.well-known/oauth-protected-resource/jmap`;
-}
-
-/** The mail scopes the installed modules define; JMAP serves those. */
-export function mailScopeIds() {
-  return scopeDefinitions()
-    .filter((scope) => scope.group === "mail")
-    .map((scope) => scope.id);
 }
 
 /** OAuth 2.0 Protected Resource Metadata for JMAP. */
@@ -112,92 +137,6 @@ export function protectedResourceMetadata(
     bearer_methods_supported: ["header"],
     resource_name: "OpenWorkspace",
   };
-}
-
-/**
- * What a self-registered client (an MCP client) may ask for: workspace
- * scopes and refresh tokens, no identity scopes. It gets exactly what it
- * asks for, or `defaultSelfRegisteredScopes()` when it asks for nothing.
- */
-export function selfRegisteredScopes(requested: readonly string[]) {
-  const unique = [...new Set(requested)];
-  const allowed = new Set([...workspaceScopeIds(), "offline_access"]);
-
-  if (!unique.length) return defaultSelfRegisteredScopes();
-  const unknown = unique.filter((scope) => !allowed.has(scope));
-
-  if (unknown.length) {
-    throw new OidcError(
-      "invalid_scope",
-      `This app may not request: ${unknown.join(" ")}`
-    );
-  }
-
-  return unique;
-}
-
-/**
- * RFC 8707: the resource a token is for, this server's MCP endpoint or its
- * JMAP API, at one of `origins`. Without one, a request for workspace
- * scopes gets the resource a client of its kind uses: the MCP endpoint for
- * a self-registered (MCP) client, JMAP for an administrator-added mail app.
- * A request for identity scopes alone is for no resource. Null means none.
- */
-export function resolveResource(
-  client: Pick<OidcClient, "registration" | "allowedScopes">,
-  scopes: readonly string[],
-  resource: string | null,
-  origins: readonly string[]
-) {
-  const reachesWorkspace =
-    isSelfRegisteredClient(client) ||
-    client.allowedScopes.some(isPrivilegedScope);
-
-  if (resource === null) {
-    if (!scopes.some(isPrivilegedScope)) return null;
-
-    const origin = required(origins[0], "The workspace has an origin");
-
-    return isSelfRegisteredClient(client)
-      ? mcpResourceUri(origin)
-      : jmapResourceUri(origin);
-  }
-
-  if (!reachesWorkspace) {
-    throw new OidcError(
-      "invalid_target",
-      "This client cannot request a resource"
-    );
-  }
-
-  return parseResource(resource, origins);
-}
-
-/** A `resource` parameter naming this server's MCP endpoint or JMAP API, normalized. */
-export function parseResource(resource: string, origins: readonly string[]) {
-  let url: URL;
-
-  try {
-    url = new URL(resource);
-  } catch {
-    throw new OidcError("invalid_target", "resource must be an absolute URI");
-  }
-
-  const path = url.pathname.replace(/\/$/u, "");
-
-  if (
-    url.hash ||
-    url.search ||
-    (path !== "/mcp" && path !== "/jmap") ||
-    !origins.includes(url.origin)
-  ) {
-    throw new OidcError(
-      "invalid_target",
-      "resource must be this server's MCP or JMAP endpoint"
-    );
-  }
-
-  return `${url.origin}${path}`;
 }
 
 /** The settings row for "Allow apps to register themselves"; on unless an administrator turned it off. */
@@ -581,58 +520,28 @@ export type OAuthIdentity = {
 
 /**
  * An OAuth access token for one of `resources` (RFC 8707: the MCP endpoint,
- * or JMAP): unexpired, from an enabled client the person may still use, for
- * an active person. Its scopes come back narrowed to what the person may do
- * today, so a lost permission is lost to their apps at once.
+ * or JMAP), as `validAccessToken` checks one. Its scopes come back narrowed
+ * to what the person may do today, so a lost permission is lost to their
+ * apps at once.
  */
 export async function authenticateAccessToken(
   db: Database,
   rawToken: string,
   resources: readonly string[]
-): Promise<OAuthIdentity | null> {
-  if (rawToken.length > 200) return null;
-  const tokenHash = await hashToken(rawToken);
+) {
+  const token = await validAccessToken(
+    db,
+    rawToken,
+    ({ resource }) => resource !== null && resources.includes(resource)
+  );
 
-  const [token] = await db
-    .select({
-      clientId: oidcAccessTokens.clientId,
-      familyId: oidcAccessTokens.familyId,
-      scopes: oidcAccessTokens.scopes,
-      resource: oidcAccessTokens.resource,
-      id: users.id,
-      name: users.name,
-      avatarId: users.avatarId,
-      role: users.role,
-      status: users.status,
-      permissions: users.permissions,
-    })
-    .from(oidcAccessTokens)
-    .innerJoin(users, eq(oidcAccessTokens.userId, users.id))
-    .where(
-      and(
-        eq(oidcAccessTokens.tokenHash, tokenHash),
-        gt(oidcAccessTokens.expiresAt, new Date()),
-        eq(users.status, "active")
-      )
-    )
-    .limit(1);
-
-  if (!token?.resource || !resources.includes(token.resource)) return null;
-
-  try {
-    const client = await findEnabledClient(db, token.clientId);
-    await assertUserCanUseClient(db, client, token.id);
-  } catch {
-    return null;
-  }
-
-  const { clientId, familyId, scopes, resource: _resource, ...user } = token;
+  if (!token) return null;
 
   return {
-    user,
-    clientId,
-    familyId,
-    tokenHash,
-    scopes: coveredScopes(user, scopes),
+    user: token.user,
+    clientId: token.clientId,
+    familyId: token.familyId,
+    tokenHash: token.tokenHash,
+    scopes: coveredScopes(token.user, token.scopes),
   };
 }

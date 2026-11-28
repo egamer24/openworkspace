@@ -41,8 +41,9 @@ export { can, requestPermissions, requirePermission } from "./auth/permissions";
 export {
   authenticateAccessToken,
   jmapProtectedResourceMetadataUrl,
-  jmapResourceUri,
 } from "./oidc/mcp-clients";
+
+export { jmapResourceUri } from "./oidc/client-rules";
 
 export { oidcIssuer } from "./oidc/keys";
 
@@ -52,17 +53,8 @@ export { createDb, type Database } from "./db/client";
 // What a module's statement hooks return, run in core's D1 batch.
 export type { BatchStatement } from "./lib/batch";
 
-export {
-  mailboxAccess,
-  mailboxes,
-  oidcGrants,
-  sessions,
-  teamMembers,
-  teamMembership,
-  teams,
-  users,
-  webhookDeliveries,
-} from "./db/schema";
+// Lists longer than one statement binds: one JSON value for reads, slices for inserts.
+export { inJsonList, insertRowSlices } from "./lib/batch";
 
 export {
   mailboxAddressPredicate,
@@ -77,6 +69,14 @@ export {
   deleteMailboxAddress,
   mayManageAddress,
 } from "./admin/mailbox-routes";
+
+// Backups: who a backed-up person is here, as core's restore decides it.
+export {
+  backedUpPeople,
+  resolveBackedUpPeople,
+  restoredReaderIds,
+  type BackedUpPerson,
+} from "./backups/people";
 
 // Answers and input.
 export { apiError, type ApiErrorCode } from "./lib/http";
@@ -99,6 +99,12 @@ export {
 } from "./lib/rate-limit";
 
 export { timed } from "./lib/server-timing";
+
+// Queues: a list of jobs sent in batches a queue takes.
+export { sendInBatches } from "./lib/queue";
+
+// A fetched response's body, read no further than a limit.
+export { readBounded } from "./lib/stream";
 
 export {
   createId,

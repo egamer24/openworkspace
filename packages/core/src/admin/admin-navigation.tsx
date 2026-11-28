@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Fragment } from "react";
+import type { ReactNode } from "react";
 import { NavLink } from "react-router";
 
 import type { WorkspacePermission } from "../../shared/workspace";
@@ -17,7 +18,10 @@ import {
   SectionGroupLabel,
   sectionItemClass,
 } from "../components/section-shell";
+import { usePrefetchOnIntent } from "../hooks/use-prefetch-on-intent";
 import { clientModules } from "../modules";
+import { prefetchScreen } from "../screens";
+import { directorySections } from "./admin-queries";
 
 /** Core's sections; modules add theirs (see `ClientModule.admin`). */
 export type CoreAdminSection =
@@ -40,28 +44,29 @@ type AdminSectionItem = {
 };
 
 /** Core's sections under "Workspace", then each module's under its app's name. */
-function adminGroups(): { label: string; sections: AdminSectionItem[] }[] {
+function adminGroups() {
   const groups: { label: string; sections: AdminSectionItem[] }[] = [
     {
       label: "Workspace",
       sections: [
+        { id: "branding", label: "Branding", Icon: Palette },
         {
           id: "people",
           label: "People",
           Icon: UserRound,
-          permission: "manage_people",
+          permission: directorySections.people,
         },
         {
           id: "teams",
           label: "Teams",
           Icon: UsersRound,
-          permission: "manage_teams",
+          permission: directorySections.teams,
         },
         {
           id: "sso-applications",
           label: "Single sign-on apps",
           Icon: KeyRound,
-          permission: "manage_apps",
+          permission: directorySections["sso-applications"],
         },
         {
           id: "webhooks",
@@ -70,7 +75,6 @@ function adminGroups(): { label: string; sections: AdminSectionItem[] }[] {
           permission: "manage_webhooks",
         },
         { id: "connected-apps", label: "Connected apps", Icon: Bot },
-        { id: "branding", label: "Branding", Icon: Palette },
         { id: "backups", label: "Backups", Icon: DatabaseBackup },
       ],
     },
@@ -128,15 +132,19 @@ export function adminPath(section: AdminSection, id?: string) {
 /** The sections as links, so each opens in a new tab too; NavLink marks the current one `aria-current`, a record in it included. */
 export function AdminNavigation({
   value,
+  updateNotice,
   onNavigate,
 }: {
   value: AdminSection;
+  updateNotice: ReactNode;
   onNavigate?: () => void;
 }) {
   const groups = useAdminGroups();
+  const intent = usePrefetchOnIntent();
 
   return (
     <nav aria-label="Administration" className="flex flex-col gap-0.5 p-3">
+      {updateNotice}
       {groups.map((group, index) => (
         <Fragment key={group.label}>
           <SectionGroupLabel first={index === 0}>
@@ -146,6 +154,9 @@ export function AdminNavigation({
             <NavLink
               key={id}
               to={adminPath(id)}
+              {...intent((queryClient) =>
+                prefetchScreen(queryClient, adminPath(id))
+              )}
               onClick={onNavigate}
               className={sectionItemClass(id === value)}
             >

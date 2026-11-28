@@ -17,9 +17,9 @@ export type InvitationInput = {
   email: string;
 };
 
-export type UpdateUserInput = Pick<AdminUser, "name"> & {
-  status?: "active" | "disabled";
-};
+export type UpdateUserInput = Parameters<
+  (typeof api.api.admin.users)[":id"]["$patch"]
+>[0]["json"];
 
 export type AdminTeam = AdminStateResponse["teams"][number];
 

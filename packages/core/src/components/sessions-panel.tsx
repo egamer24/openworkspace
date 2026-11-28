@@ -24,6 +24,7 @@ import {
 } from "./ui/alert-dialog";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { DelayedFallback } from "./ui/delayed-fallback";
 import { Skeleton } from "./ui/skeleton";
 
 export type SessionRecord = {
@@ -155,89 +156,89 @@ export function SessionsPanel({
           title={title}
           description={description}
         />
-        {loading ? (
-          <LoadingRows />
-        ) : error ? (
-          <div className="flex items-center justify-between gap-4 px-5 py-6">
-            <p className="text-destructive text-sm">Sessions unavailable</p>
-            <Button size="sm" variant="outline" onClick={onRetry}>
-              Retry
-            </Button>
-          </div>
-        ) : sessions?.length ? (
-          sessions.map((record) => {
-            const device = sessionDevice(record.userAgent);
-            const DeviceIcon = device.mobile ? Smartphone : Monitor;
+        <DelayedFallback pending={loading} fallback={<LoadingRows />}>
+          {error ? (
+            <div className="flex items-center justify-between gap-4 px-5 py-6">
+              <p className="text-destructive text-sm">Sessions unavailable</p>
+              <Button size="sm" variant="outline" onClick={onRetry}>
+                Retry
+              </Button>
+            </div>
+          ) : sessions?.length ? (
+            sessions.map((record) => {
+              const device = sessionDevice(record.userAgent);
+              const DeviceIcon = device.mobile ? Smartphone : Monitor;
 
-            return (
-              <div
-                key={record.id}
-                className="border-border/70 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 border-t px-5 py-4 first:border-t-0 @md:grid-cols-[auto_minmax(0,1fr)_auto]"
-              >
-                <span className="bg-surface-sunken text-muted-foreground ring-border/80 grid size-10 shrink-0 place-items-center rounded-lg ring-1">
-                  <DeviceIcon className="size-4.5" />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <p
-                      className="font-medium"
-                      title={record.userAgent ?? undefined}
-                    >
-                      {device.label}
-                    </p>
-                    {record.isCurrent ? (
-                      <Badge variant="success">Current</Badge>
-                    ) : null}
-                  </div>
-                  <div className="text-muted-foreground mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <MapPin className="size-3.5 shrink-0" />{" "}
-                      {formatSessionLocation(record.location)}
-                    </span>
-                    {record.ipAddress ? (
-                      <span className="inline-flex min-w-0 items-center gap-1.5 break-all">
-                        <Network className="size-3.5 shrink-0" />{" "}
-                        {record.ipAddress}
-                      </span>
-                    ) : null}
-                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                      <CalendarClock className="size-3.5 shrink-0" />
-                      Signed in <SessionDate value={record.createdAt} />
-                    </span>
-                  </div>
-                  <p className="text-muted-foreground/75 mt-1 text-[11px] whitespace-nowrap">
-                    Expires{" "}
-                    <SessionDate value={record.expiresAt} time={false} />
-                  </p>
-                </div>
-                {/* Narrow: under the details, so they keep the row's width. Wide: its own column. */}
-                <Button
-                  type="button"
-                  className="col-start-2 mt-3 justify-self-start @md:col-start-3 @md:row-start-1 @md:mt-0.5"
-                  size="sm"
-                  variant="destructive"
-                  aria-label={`Revoke ${device.label}${record.isCurrent ? " (this session)" : ""}`}
-                  disabled={Boolean(pendingSessionId)}
-                  onClick={() => {
-                    setConfirmation(record);
-                    setConfirmationOpen(true);
-                  }}
+              return (
+                <div
+                  key={record.id}
+                  className="border-border/70 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 border-t px-5 py-4 first:border-t-0 @md:grid-cols-[auto_minmax(0,1fr)_auto]"
                 >
-                  {pendingSessionId === record.id ? (
-                    <LoaderCircle className="animate-spin" />
-                  ) : (
-                    <X />
-                  )}
-                  Revoke
-                </Button>
-              </div>
-            );
-          })
-        ) : (
-          <p className="text-muted-foreground px-5 py-8 text-center text-sm">
-            No active sessions
-          </p>
-        )}
+                  <span className="bg-surface-sunken text-muted-foreground ring-border/80 grid size-10 shrink-0 place-items-center rounded-lg ring-1">
+                    <DeviceIcon className="size-4.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <p
+                        className="font-medium"
+                        title={record.userAgent ?? undefined}
+                      >
+                        {device.label}
+                      </p>
+                      {record.isCurrent ? (
+                        <Badge variant="success">Current</Badge>
+                      ) : null}
+                    </div>
+                    <div className="text-muted-foreground mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <MapPin className="size-3.5 shrink-0" />{" "}
+                        {formatSessionLocation(record.location)}
+                      </span>
+                      {record.ipAddress ? (
+                        <span className="inline-flex min-w-0 items-center gap-1.5 break-all">
+                          <Network className="size-3.5 shrink-0" />{" "}
+                          {record.ipAddress}
+                        </span>
+                      ) : null}
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <CalendarClock className="size-3.5 shrink-0" />
+                        Signed in <SessionDate value={record.createdAt} />
+                      </span>
+                    </div>
+                    <p className="text-muted-foreground/75 mt-1 text-[11px] whitespace-nowrap">
+                      Expires{" "}
+                      <SessionDate value={record.expiresAt} time={false} />
+                    </p>
+                  </div>
+                  {/* Narrow: under the details, so they keep the row's width. Wide: its own column. */}
+                  <Button
+                    type="button"
+                    className="col-start-2 mt-3 justify-self-start @md:col-start-3 @md:row-start-1 @md:mt-0.5"
+                    size="sm"
+                    variant="destructive"
+                    aria-label={`Revoke ${device.label}${record.isCurrent ? " (this session)" : ""}`}
+                    disabled={Boolean(pendingSessionId)}
+                    onClick={() => {
+                      setConfirmation(record);
+                      setConfirmationOpen(true);
+                    }}
+                  >
+                    {pendingSessionId === record.id ? (
+                      <LoaderCircle className="animate-spin" />
+                    ) : (
+                      <X />
+                    )}
+                    Revoke
+                  </Button>
+                </div>
+              );
+            })
+          ) : (
+            <p className="text-muted-foreground px-5 py-8 text-center text-sm">
+              No active sessions
+            </p>
+          )}
+        </DelayedFallback>
       </div>
 
       <AlertDialog

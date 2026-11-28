@@ -9,9 +9,7 @@ export const SCROLL_FADE = 20;
  * sight; none when everything fits. It re-measures on scrolling, resizing and
  * items coming or going.
  */
-export function useEdgeFade(
-  scroller: RefObject<HTMLElement | null>
-): CSSProperties | undefined {
+export function useEdgeFade(scroller: RefObject<HTMLElement | null>) {
   const [edges, setEdges] = useState({ start: false, end: false });
   useEffect(() => {
     const element = scroller.current;
@@ -58,7 +56,7 @@ export function useEdgeFade(
   if (!edges.start && !edges.end) return undefined;
   const mask = `linear-gradient(to right, ${edges.start ? "transparent" : "#000"}, #000 ${SCROLL_FADE}px, #000 calc(100% - ${SCROLL_FADE}px), ${edges.end ? "transparent" : "#000"})`;
 
-  return { maskImage: mask, WebkitMaskImage: mask };
+  return { maskImage: mask, WebkitMaskImage: mask } satisfies CSSProperties;
 }
 
 /**

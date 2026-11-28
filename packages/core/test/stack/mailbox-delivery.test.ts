@@ -507,3 +507,115 @@ describe("deleting a mailbox", () => {
     expect(await exists(alias.id)).toBe(false);
   });
 });
+
+describe("changes to who an address is", () => {
+  it("announces an empty team mailbox when Everyone is switched on and off", async () => {
+    const team = await call(adminCookie, "/api/admin/teams", {
+      method: "POST",
+      json: {
+        name: "Desk",
+        slug: "everyone-desk",
+        description: null,
+        members: [],
+      },
+    });
+
+    const { teamId: id } = z
+      .object({ teamId: z.string() })
+      .parse(await team.json());
+
+    const inbox = await create({
+      address: "everyone-desk@example.test",
+      displayName: "Desk",
+      ownerUserId: null,
+      teamId: id,
+    });
+
+    expect(inbox.status).toBe(201);
+    await hooks.call("modules.addressHookCalls");
+
+    const toggle = async (everyone: boolean) => {
+      const response = await call(adminCookie, `/api/admin/teams/${id}`, {
+        method: "PATCH",
+        json: { everyone },
+      });
+
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+      expect(await hooks.call("modules.addressHookCalls")).toEqual([
+        `saved ${inbox.id}`,
+      ]);
+    };
+
+    await toggle(true);
+    await toggle(false);
+  });
+
+  it("reach modules for every address they touch", async () => {
+    await hooks.call("modules.addressHookCalls");
+
+    // A new person's primary mailbox.
+    const kai = await invite("Kai", "kai@example.test");
+    const kaiPrimary = await primaryOf(kai);
+
+    expect(await hooks.call("modules.addressHookCalls")).toEqual([
+      `saved ${kaiPrimary}`,
+    ]);
+
+    // Their team's inbox gains a member; disabling them takes it away.
+    const team = await call(adminCookie, `/api/admin/teams/${teamId}`, {
+      method: "PATCH",
+      json: { members: { added: [{ userId: kai, canSend: true }] } },
+    });
+
+    expect(team.status).toBe(200);
+    await team.body?.cancel();
+
+    const inbox = await create({
+      address: "kai-desk@example.test",
+      displayName: "Desk",
+      ownerUserId: null,
+      teamId,
+      delivery: "inbox",
+    });
+
+    await hooks.call("modules.addressHookCalls");
+
+    const disabled = await call(adminCookie, `/api/admin/users/${kai}`, {
+      method: "PATCH",
+      json: { status: "disabled" },
+    });
+
+    expect(disabled.status).toBe(200);
+    await disabled.body?.cancel();
+    // Every mailbox they could open: their own and the team's.
+    expect(await hooks.call<string[]>("modules.addressHookCalls")).toEqual(
+      expect.arrayContaining([`saved ${inbox.id}`, `saved ${kaiPrimary}`])
+    );
+  });
+
+  it("change only what a PATCH sends: the name stays without one", async () => {
+    const list = await create({
+      address: "announcements@example.test",
+      displayName: "Announcements",
+      ownerUserId: null,
+      teamId,
+      delivery: "list",
+    });
+
+    expect(list.status).toBe(201);
+    await hooks.call("modules.addressHookCalls");
+
+    expect(await update(list.id, { listPosting: "members" })).toBe(200);
+    expect(
+      await env.DB.prepare(
+        "SELECT display_name, list_posting FROM mailboxes WHERE id = ?"
+      )
+        .bind(list.id)
+        .first()
+    ).toEqual({ display_name: "Announcements", list_posting: "members" });
+    expect(await hooks.call("modules.addressHookCalls")).toEqual([
+      `saved ${list.id}`,
+    ]);
+  });
+});

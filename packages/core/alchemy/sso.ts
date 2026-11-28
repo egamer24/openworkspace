@@ -285,7 +285,7 @@ export type WorkspaceEndpoints = {
 export function workspaceEndpoints(
   origin: string,
   certificate: Output.Output<string>
-): WorkspaceEndpoints {
+) {
   return {
     url: origin,
     oidc: {

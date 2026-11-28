@@ -222,8 +222,8 @@ describe("a module's addresses", () => {
 
     // Off the team: the alias of its inbox goes, Sam's own stays.
     const offTeam = await call(`/api/admin/teams/person/${samId}`, {
-      method: "PUT",
-      json: { teamIds: [] },
+      method: "PATCH",
+      json: { add: [], remove: [teamId] },
     });
 
     expect(offTeam.status).toBe(200);

@@ -55,7 +55,7 @@ function fromBase64(value: string) {
   return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
 }
 
-function tagEntries(entries: [string, Json][]): Json {
+function tagEntries(entries: [string, Json][]) {
   const object: JsonObject = Object.fromEntries(entries);
 
   // A plain object that happens to have a `$t` key stays an object.
@@ -68,7 +68,8 @@ function tagEntries(entries: [string, Json][]): Json {
  * cannot carry and the tags do not cover (symbols, non-finite numbers)
  * becomes null.
  */
-function tag<T>(value: T): Json {
+// Typed, since the codec recurses through it.
+const tag: <T>(value: T) => Json = (value) => {
   if (value === undefined) return { $t: "undefined" };
 
   if (value === null) return null;
@@ -112,9 +113,9 @@ function tag<T>(value: T): Json {
   const plain = scalar.safeParse(value);
 
   return plain.success ? plain.data : null;
-}
+};
 
-function untag(value: Json): Decoded {
+const untag: (value: Json) => Decoded = (value) => {
   if (Array.isArray(value)) return value.map(untag);
 
   if (value === null || !(value instanceof Object)) return value;
@@ -157,9 +158,9 @@ function untag(value: Json): Decoded {
       throw new Error(`Unknown codec tag in ${JSON.stringify(unexpected)}`);
     }
   }
-}
+};
 
-function untagEntries(object: JsonObject): Record<string, Decoded> {
+function untagEntries(object: JsonObject) {
   return Object.fromEntries(
     Object.entries(object).map(([key, item]) => [key, untag(item)])
   );
@@ -170,11 +171,11 @@ export function encode<T>(value: T) {
 }
 
 /** The value `encode` gave `text` for (as far as the codec carries it). */
-export function decode(text: string): Decoded {
+export function decode(text: string) {
   return untag(json.parse(JSON.parse(text)));
 }
 
 /** `decode`, checked against the schema of what the other side sends. */
-export function decodeAs<T>(text: string, schema: z.ZodType<T>): T {
+export function decodeAs<T>(text: string, schema: z.ZodType<T>) {
   return schema.parse(decode(text));
 }

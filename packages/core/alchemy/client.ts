@@ -26,7 +26,7 @@ const modulesId = "virtual:open-workspace/modules";
  * Serves `virtual:open-workspace/modules`, the list of the modules' client
  * entries, and adds each entry's folder to Tailwind's sources.
  */
-function workspaceModules(modules: WorkspaceModuleClient[]): Plugin {
+function workspaceModules(modules: WorkspaceModuleClient[]) {
   const styles = join(packageDir, "src", "styles.css");
 
   return {
@@ -57,14 +57,14 @@ function workspaceModules(modules: WorkspaceModuleClient[]): Plugin {
         ),
       ].join("\n");
     },
-  };
+  } satisfies Plugin;
 }
 
 /**
  * Preloads the Latin Geist face that every first paint uses. Its file name
  * is content-hashed, so the link is added from the bundle at build time.
  */
-function preloadMainFont(): Plugin {
+function preloadMainFont() {
   return {
     name: "open-workspace:preload-font",
     apply: "build",
@@ -92,7 +92,7 @@ function preloadMainFont(): Plugin {
         ];
       },
     },
-  };
+  } satisfies Plugin;
 }
 
 /**
@@ -103,7 +103,7 @@ function preloadMainFont(): Plugin {
 function clientConfig(props: {
   modules: WorkspaceModuleClient[];
   outDir: string;
-}): InlineConfig {
+}) {
   const appDir = join(packageDir, "src");
 
   return {
@@ -129,7 +129,7 @@ function clientConfig(props: {
       ],
     },
     build: { outDir: props.outDir, emptyOutDir: true },
-  };
+  } satisfies InlineConfig;
 }
 
 /** Builds the browser app from core's UI and the modules' client entries. */

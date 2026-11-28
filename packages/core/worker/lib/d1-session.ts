@@ -25,8 +25,8 @@ export function requestD1Session(binding: D1Database, request: Request) {
 }
 
 /** `env` with its D1 binding replaced by `session`, for one request. */
-export function withD1Session(env: Env, session: D1DatabaseSession): Env {
-  return { ...env, DB: sessionDatabase(session) };
+export function withD1Session(env: Env, session: D1DatabaseSession) {
+  return { ...env, DB: sessionDatabase(session) } satisfies Env;
 }
 
 /**
@@ -34,7 +34,7 @@ export function withD1Session(env: Env, session: D1DatabaseSession): Env {
  * here use only prepare() and batch(), which a session has; the rest belong
  * to the binding itself, not to one request's session.
  */
-function sessionDatabase(session: D1DatabaseSession): D1Database {
+export function sessionDatabase(session: D1DatabaseSession) {
   const unavailable = (method: string) =>
     new Error(`D1 ${method}() is not available in a request's session`);
 
@@ -46,7 +46,7 @@ function sessionDatabase(session: D1DatabaseSession): D1Database {
       throw unavailable("withSession");
     },
     dump: () => Promise.reject(unavailable("dump")),
-  };
+  } satisfies D1Database;
 }
 
 /** Adds the session's bookmark to an /api response. */

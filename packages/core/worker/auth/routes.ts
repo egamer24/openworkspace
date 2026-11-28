@@ -12,18 +12,14 @@ import {
 } from "../lib/rate-limit";
 import type { RateLimitBinding } from "../lib/rate-limit";
 import { zValidator } from "../lib/validator";
-import { OidcError } from "../oidc/errors";
 import { browserLoginTransaction } from "../oidc/transaction";
-import { SamlError } from "../saml/errors";
 import { browserSamlTransaction } from "../saml/transaction";
-import { requestScimSync } from "../scim/sync";
+import { accessChanged } from "../sso/access";
 import { deferWebhookTask, queueUserWebhookEvent } from "../webhooks/service";
 import { deleteAvatar, uploadAvatar } from "./avatar";
 import { connectedAppRoutes } from "./connected-app-routes";
 import { AuthRequestError } from "./errors";
 import { requireSessionAuth } from "./middleware";
-import { completeOidcLogin } from "./oidc-login";
-import { completeSamlLogin } from "./saml-login";
 import {
   authenticationVerificationSchema,
   bootstrapInputSchema,
@@ -41,22 +37,7 @@ import {
 } from "./service";
 import { destroySession, establishSession } from "./session";
 import { accountSessionRoutes } from "./session-routes";
-
-function authFailure(c: Parameters<typeof apiError>[0], cause: unknown) {
-  if (cause instanceof AuthRequestError) {
-    return apiError(c, cause.status, cause.code, cause.message);
-  }
-
-  if (cause instanceof OidcError && cause.status < 500) {
-    return apiError(c, 400, "WEBAUTHN_FAILED", cause.message);
-  }
-
-  if (cause instanceof SamlError && cause.status < 500) {
-    return apiError(c, 400, "WEBAUTHN_FAILED", cause.message);
-  }
-
-  throw cause;
-}
+import { completeSignIn, signInError } from "./sign-in";
 
 /**
  * Per-address throttles for the ceremonies that guess at nothing but cost
@@ -107,60 +88,45 @@ function accessLinkRoutes(kind: AccessLinkKind) {
       }
     })
     .post("/:token/options", async (c) => {
-      try {
-        const result = await beginAccessLinkRegistration(
-          createDb(c.env.DB),
-          c.env,
-          c.req.param("token"),
-          kind
-        );
+      const result = await beginAccessLinkRegistration(
+        createDb(c.env.DB),
+        c.env,
+        c.req.param("token"),
+        kind
+      );
 
-        return c.json({
-          ok: true as const,
-          options: result.options,
-          challengeId: result.challenge.id,
-        });
-      } catch (error) {
-        return authFailure(c, error);
-      }
+      return c.json({
+        ok: true as const,
+        options: result.options,
+        challengeId: result.challenge.id,
+      });
     })
     .post(
       "/:token/verify",
       zValidator("json", registrationVerificationSchema),
       async (c) => {
-        try {
-          const db = createDb(c.env.DB);
-          const input = c.req.valid("json");
+        const db = createDb(c.env.DB);
+        const input = c.req.valid("json");
 
-          const userId = await finishAccessLinkRegistration(
-            c.env,
-            db,
-            input.challengeId,
-            input.response,
-            kind,
-            (task) => c.executionCtx.waitUntil(task)
+        const userId = await finishAccessLinkRegistration(
+          c.env,
+          db,
+          input.challengeId,
+          input.response,
+          kind
+        );
+
+        await establishSession(db, c, userId);
+
+        if (kind === "invitation") {
+          // Newly active people may be due in provisioned applications.
+          await accessChanged(c.env);
+          deferWebhookTask((eventId) =>
+            queueUserWebhookEvent(c.env, "user.joined", userId, eventId)
           );
-
-          await establishSession(db, c, userId);
-
-          if (kind === "invitation") {
-            // Newly active people may be due in provisioned applications.
-            c.executionCtx.waitUntil(
-              requestScimSync(c.env).catch((error) =>
-                console.error("Could not request SCIM sync", error)
-              )
-            );
-            deferWebhookTask(
-              (task) => c.executionCtx.waitUntil(task),
-              (eventId) =>
-                queueUserWebhookEvent(c.env, "user.joined", userId, eventId)
-            );
-          }
-
-          return c.json({ ok: true as const });
-        } catch (error) {
-          return authFailure(c, error);
         }
+
+        return c.json({ ok: true as const });
       }
     );
 }
@@ -174,43 +140,35 @@ export const authRoutes = new Hono<AppEnv>()
     "/bootstrap/options",
     zValidator("json", bootstrapInputSchema),
     async (c) => {
-      try {
-        const result = await beginBootstrap(
-          createDb(c.env.DB),
-          c.env,
-          c.req.valid("json")
-        );
+      const result = await beginBootstrap(
+        createDb(c.env.DB),
+        c.env,
+        c.req.valid("json")
+      );
 
-        return c.json({
-          ok: true as const,
-          options: result.options,
-          challengeId: result.challenge.id,
-        });
-      } catch (error) {
-        return authFailure(c, error);
-      }
+      return c.json({
+        ok: true as const,
+        options: result.options,
+        challengeId: result.challenge.id,
+      });
     }
   )
   .post(
     "/bootstrap/verify",
     zValidator("json", registrationVerificationSchema),
     async (c) => {
-      try {
-        const db = createDb(c.env.DB);
-        const input = c.req.valid("json");
+      const db = createDb(c.env.DB);
+      const input = c.req.valid("json");
 
-        const userId = await finishBootstrap(
-          db,
-          input.challengeId,
-          input.response
-        );
+      const userId = await finishBootstrap(
+        db,
+        input.challengeId,
+        input.response
+      );
 
-        await establishSession(db, c, userId);
+      await establishSession(db, c, userId);
 
-        return c.json({ ok: true as const });
-      } catch (error) {
-        return authFailure(c, error);
-      }
+      return c.json({ ok: true as const });
     }
   )
   .post(
@@ -221,31 +179,27 @@ export const authRoutes = new Hono<AppEnv>()
 
       if (limited) return limited;
 
-      try {
-        const db = createDb(c.env.DB);
-        const { oidcRequestId, samlRequestId } = c.req.valid("query");
+      const db = createDb(c.env.DB);
+      const { oidcRequestId, samlRequestId } = c.req.valid("query");
 
-        if (oidcRequestId) {
-          await browserLoginTransaction(db, c, oidcRequestId);
-        }
-
-        if (samlRequestId) {
-          await browserSamlTransaction(db, c, samlRequestId);
-        }
-
-        const result = await beginLogin(db, c.env, {
-          oidcRequestId,
-          samlRequestId,
-        });
-
-        return c.json({
-          ok: true as const,
-          options: result.options,
-          challengeId: result.challenge.id,
-        });
-      } catch (error) {
-        return authFailure(c, error);
+      if (oidcRequestId) {
+        await browserLoginTransaction(db, c, oidcRequestId);
       }
+
+      if (samlRequestId) {
+        await browserSamlTransaction(db, c, samlRequestId);
+      }
+
+      const result = await beginLogin(db, c.env, {
+        oidcRequestId,
+        samlRequestId,
+      });
+
+      return c.json({
+        ok: true as const,
+        options: result.options,
+        challengeId: result.challenge.id,
+      });
     }
   )
   .post(
@@ -256,48 +210,14 @@ export const authRoutes = new Hono<AppEnv>()
 
       if (limited) return limited;
 
-      try {
-        const db = createDb(c.env.DB);
-        const input = c.req.valid("json");
-        const result = await finishLogin(db, input.challengeId, input.response);
+      const db = createDb(c.env.DB);
+      const input = c.req.valid("json");
+      const result = await finishLogin(db, input.challengeId, input.response);
 
-        if (result.oidcRequestId) {
-          const oidcLogin = await completeOidcLogin(
-            db,
-            c,
-            result.userId,
-            result.oidcRequestId
-          );
-
-          return c.json({
-            ok: true as const,
-            ...oidcLogin,
-          });
-        }
-
-        if (result.samlRequestId) {
-          const samlLogin = await completeSamlLogin(
-            db,
-            c,
-            result.userId,
-            result.samlRequestId
-          );
-
-          return c.json({
-            ok: true as const,
-            ...samlLogin,
-          });
-        }
-
-        await establishSession(db, c, result.userId);
-
-        return c.json({
-          ok: true as const,
-          redirectTo: null,
-        });
-      } catch (error) {
-        return authFailure(c, error);
-      }
+      return c.json({
+        ok: true as const,
+        ...(await completeSignIn(db, c, result.userId, result)),
+      });
     }
   )
   .route("/invitation", accessLinkRoutes("invitation"))
@@ -313,4 +233,5 @@ export const authRoutes = new Hono<AppEnv>()
     });
 
     return c.json({ ok: true as const });
-  });
+  })
+  .onError(signInError);

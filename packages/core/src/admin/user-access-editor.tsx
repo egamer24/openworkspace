@@ -1,24 +1,27 @@
+import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   KeyRound,
+  Link2Off,
   LoaderCircle,
   Save,
   ShieldCheck,
   UsersRound,
 } from "lucide-react";
-import { useState } from "react";
-import type { FormEvent } from "react";
+import { Controller, useController, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
+import { z } from "zod";
 
 import { avatarSrc } from "../../shared/avatar";
-import type { WorkspacePermission } from "../../shared/workspace";
 import { useAuth } from "../auth/auth-context";
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
+import { FieldError } from "../components/ui/field";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Switch } from "../components/ui/switch";
+import { useConfirm } from "../hooks/use-confirm";
 import { api, responseJson } from "../lib/api";
 import { initials } from "../lib/utils";
 import {
@@ -34,6 +37,13 @@ import type {
   UpdateUserInput,
 } from "./types";
 
+const userAccessSchema = z.object({
+  name: z.string().trim().min(2, "Use at least 2 characters").max(80),
+  active: z.boolean(),
+});
+
+type SaveUser = (input: UpdateUserInput, onSaved?: () => void) => void;
+
 export function UserAccessEditor({
   user,
   pending,
@@ -44,23 +54,49 @@ export function UserAccessEditor({
   user: AdminUser;
   pending: boolean;
   accessLinkPending: boolean;
-  onSubmit: (input: UpdateUserInput) => void;
+  onSubmit: SaveUser;
   onCreateAccessLink: () => void;
 }) {
-  const [name, setName] = useState(user.name);
-  const [active, setActive] = useState(user.status === "active");
+  const { confirm, dialog } = useConfirm();
+  const saved = { name: user.name, active: user.status === "active" };
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    const input: UpdateUserInput = { name };
+  const {
+    control,
+    formState: { dirtyFields, errors, isDirty },
+    handleSubmit,
+    getValues,
+    register,
+    setValue,
+    reset,
+  } = useForm({
+    resolver: zodResolver(userAccessSchema),
+    defaultValues: saved,
+    // The compiler keeps register's refs, so a reset keeps them too.
+    resetOptions: { keepFieldsRef: true },
+  });
+
+  const name = useWatch({ control, name: "name" });
+  const active = useController({ control, name: "active" }).field;
+
+  const submit = handleSubmit((submitted) => {
+    // Only what this admin changed, so another's change meanwhile stays.
+    const input: UpdateUserInput = {};
+
+    if (dirtyFields.name) input.name = submitted.name;
 
     // An invited person keeps that status until they accept.
-    if (user.status !== "invited") {
-      input.status = active ? "active" : "disabled";
+    if (user.status !== "invited" && dirtyFields.active) {
+      input.status = submitted.active ? "active" : "disabled";
     }
 
-    onSubmit(input);
-  }
+    onSubmit(input, () => {
+      if (getValues("name").trim() === submitted.name) {
+        setValue("name", submitted.name);
+      }
+
+      reset(submitted, { keepValues: true, keepFieldsRef: true });
+    });
+  });
 
   return (
     <form className={adminPanelClass} onSubmit={submit}>
@@ -77,12 +113,8 @@ export function UserAccessEditor({
       <AdminPanelBody className="space-y-5">
         <div className="space-y-2">
           <Label htmlFor={`user-name-${user.id}`}>Name</Label>
-          <Input
-            id={`user-name-${user.id}`}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            required
-          />
+          <Input id={`user-name-${user.id}`} required {...register("name")} />
+          <FieldError errors={[errors.name]} />
         </div>
         {user.status !== "invited" && (
           <label className="bg-surface-sunken ring-border flex items-center justify-between gap-4 rounded-xl px-4 py-3 ring-1">
@@ -95,7 +127,10 @@ export function UserAccessEditor({
                 tokens.
               </span>
             </span>
-            <Switch checked={active} onCheckedChange={setActive} />
+            <Switch
+              checked={active.value}
+              onCheckedChange={(checked) => active.onChange(checked)}
+            />
           </label>
         )}
       </AdminPanelBody>
@@ -104,7 +139,7 @@ export function UserAccessEditor({
         <Button
           type="button"
           variant="outline"
-          disabled={accessLinkPending || user.status === "disabled"}
+          disabled={pending || accessLinkPending || user.status === "disabled"}
           onClick={onCreateAccessLink}
         >
           {accessLinkPending ? (
@@ -118,11 +153,35 @@ export function UserAccessEditor({
               ? "Enable account for recovery"
               : "Recovery link"}
         </Button>
-        <Button type="submit" disabled={pending}>
+        {user.status === "invited" && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={pending || accessLinkPending}
+            onClick={async () => {
+              const confirmed = await confirm({
+                title: `Revoke the invitation for ${user.name}?`,
+                description:
+                  "This disables the account and invalidates the invitation link.",
+                action: "Revoke invitation",
+                destructive: true,
+              });
+
+              if (confirmed) onSubmit({ status: "disabled" });
+            }}
+          >
+            <Link2Off /> Revoke invitation
+          </Button>
+        )}
+        <Button
+          type="submit"
+          disabled={pending || accessLinkPending || !isDirty}
+        >
           {pending ? <LoaderCircle className="animate-spin" /> : <Save />}
           Save changes
         </Button>
       </AdminPanelFooter>
+      {dialog}
     </form>
   );
 }
@@ -134,39 +193,55 @@ export function UserAccessEditor({
 export function UserPermissionsEditor({
   user,
   availablePermissions,
+  pending,
+  onSubmit,
 }: {
+  pending: boolean;
+  onSubmit: SaveUser;
   user: AdminUser;
   /** Core's permissions and the installed modules'. */
   availablePermissions: AdminPermission[];
 }) {
   const auth = useAuth();
-  const queryClient = useQueryClient();
-  const [role, setRole] = useState(user.role);
 
-  const [permissions, setPermissions] = useState<WorkspacePermission[]>(
-    user.permissions
-  );
+  // Permissions in one order, so that only a different set is a change.
+  const saved = {
+    role: user.role,
+    permissions: user.permissions.toSorted(),
+  };
 
+  const {
+    control,
+    formState: { dirtyFields, isDirty },
+    getValues,
+    handleSubmit,
+    reset,
+  } = useForm({
+    defaultValues: saved,
+  });
+
+  const role = useController({ control, name: "role" }).field;
   const editable = auth.user?.role === "admin" && auth.user.id !== user.id;
 
-  const changed =
-    role !== user.role ||
-    permissions.length !== user.permissions.length ||
-    permissions.some((permission) => !user.permissions.includes(permission));
+  const save = handleSubmit((submitted) => {
+    const promoted = submitted.role === "admin";
 
-  const save = useMutation({
-    mutationFn: async () =>
-      responseJson(
-        await api.api.admin.users[":id"].$patch({
-          param: { id: user.id },
-          json: { role, permissions: role === "admin" ? [] : permissions },
-        })
-      ),
-    onSuccess: async () => {
-      toast.success("Permissions updated");
-      await queryClient.invalidateQueries({ queryKey: ["admin-state"] });
-    },
-    onError: (error) => toast.error(error.message),
+    const input = promoted
+      ? { role: submitted.role, permissions: [] }
+      : {
+          role: dirtyFields.role ? submitted.role : undefined,
+          permissions: dirtyFields.permissions
+            ? submitted.permissions
+            : undefined,
+        };
+
+    onSubmit(input, () => {
+      // Promotion clears individual grants. Keep edits if the admin switched back while saving.
+      reset(promoted ? { ...submitted, permissions: [] } : submitted, {
+        keepValues: !promoted || getValues("role") === "member",
+        keepFieldsRef: true,
+      });
+    });
   });
 
   return (
@@ -175,7 +250,7 @@ export function UserPermissionsEditor({
         Icon={ShieldCheck}
         title="Permissions"
         description={
-          role === "admin"
+          role.value === "admin"
             ? "Administrators manage everything in the workspace."
             : "Members use their mail and apps. Give them parts of the workspace to manage here."
         }
@@ -191,57 +266,59 @@ export function UserPermissionsEditor({
             </span>
           </span>
           <Switch
-            checked={role === "admin"}
+            checked={role.value === "admin"}
             disabled={!editable}
-            onCheckedChange={(checked) => setRole(checked ? "admin" : "member")}
+            onCheckedChange={(checked) =>
+              role.onChange(checked ? "admin" : "member")
+            }
           />
         </label>
-        {role === "member" ? (
-          <div className="divide-border/60 bg-surface-sunken/50 ring-border divide-y overflow-hidden rounded-xl ring-1">
-            {availablePermissions.map(
-              ({ id: permission, label, description }) => (
-                <label
-                  key={permission}
-                  className="hover:bg-accent/40 flex items-start gap-3 px-3.5 py-2.5 transition-colors has-disabled:opacity-70"
-                >
-                  <Checkbox
-                    className="mt-0.5"
-                    checked={permissions.includes(permission)}
-                    disabled={!editable}
-                    onCheckedChange={(checked) =>
-                      setPermissions(
-                        checked
-                          ? [...permissions, permission]
-                          : permissions.filter((value) => value !== permission)
-                      )
-                    }
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-[0.8125rem] font-medium">
-                      {label}
-                    </span>
-                    <span className="text-muted-foreground block text-xs">
-                      {description}
-                    </span>
-                  </span>
-                </label>
-              )
+        {role.value === "member" ? (
+          <Controller
+            control={control}
+            name="permissions"
+            render={({ field }) => (
+              <div className="divide-border/60 bg-surface-sunken/50 ring-border divide-y overflow-hidden rounded-xl ring-1">
+                {availablePermissions.map(
+                  ({ id: permission, label, description }) => (
+                    <label
+                      key={permission}
+                      className="hover:bg-accent/40 flex items-start gap-3 px-3.5 py-2.5 transition-colors has-disabled:opacity-70"
+                    >
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={field.value.includes(permission)}
+                        disabled={!editable}
+                        onCheckedChange={(checked) =>
+                          field.onChange(
+                            checked
+                              ? [...field.value, permission].toSorted()
+                              : field.value.filter(
+                                  (value) => value !== permission
+                                )
+                          )
+                        }
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-[0.8125rem] font-medium">
+                          {label}
+                        </span>
+                        <span className="text-muted-foreground block text-xs">
+                          {description}
+                        </span>
+                      </span>
+                    </label>
+                  )
+                )}
+              </div>
             )}
-          </div>
+          />
         ) : null}
       </AdminPanelBody>
       {editable ? (
         <AdminPanelFooter>
-          <Button
-            type="button"
-            disabled={!changed || save.isPending}
-            onClick={() => save.mutate()}
-          >
-            {save.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : (
-              <Save />
-            )}
+          <Button type="button" disabled={!isDirty || pending} onClick={save}>
+            {pending ? <LoaderCircle className="animate-spin" /> : <Save />}
             Save permissions
           </Button>
         </AdminPanelFooter>
@@ -273,25 +350,45 @@ export function UserTeamsEditor({
     .filter((team) => !team.everyone)
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const saved = listed
-    .filter((team) => team.members.some((member) => member.userId === user.id))
-    .map((team) => team.id);
+  const saved = {
+    teamIds: listed
+      .filter((team) =>
+        team.members.some((member) => member.userId === user.id)
+      )
+      .map((team) => team.id),
+  };
 
-  const [teamIds, setTeamIds] = useState(saved);
-
-  const changed =
-    teamIds.length !== saved.length ||
-    teamIds.some((id) => !saved.includes(id));
+  const {
+    control,
+    formState: { defaultValues, isDirty },
+    handleSubmit,
+    reset,
+  } = useForm({
+    defaultValues: saved,
+  });
 
   const save = useMutation({
-    mutationFn: async () =>
+    mutationFn: async ({
+      submitted,
+      before,
+    }: {
+      submitted: typeof saved;
+      /** The teams the form started from. */
+      before: ReadonlySet<string>;
+    }) =>
       responseJson(
-        await api.api.admin.teams.person[":userId"].$put({
+        await api.api.admin.teams.person[":userId"].$patch({
           param: { userId: user.id },
-          json: { teamIds },
+          // Only this admin's change, so a team another admin added the
+          // person to meanwhile stays.
+          json: {
+            add: submitted.teamIds.filter((id) => !before.has(id)),
+            remove: [...before].filter((id) => !submitted.teamIds.includes(id)),
+          },
         })
       ),
-    onSuccess: async () => {
+    onSuccess: async (_result, { submitted }) => {
+      reset(submitted, { keepValues: true, keepFieldsRef: true });
       toast.success("Teams updated");
       await queryClient.invalidateQueries({ queryKey: ["admin-state"] });
     },
@@ -311,34 +408,45 @@ export function UserTeamsEditor({
       />
       <AdminPanelBody>
         {listed.length ? (
-          <div className="divide-border/60 bg-surface-sunken/50 ring-border divide-y overflow-hidden rounded-xl ring-1">
-            {listed.map((team) => (
-              <label
-                key={team.id}
-                className="hover:bg-accent/40 flex items-center gap-3 px-3.5 py-2.5 transition-colors has-disabled:opacity-70"
-              >
-                <Checkbox
-                  checked={teamIds.includes(team.id)}
-                  disabled={!editable}
-                  onCheckedChange={(checked) =>
-                    setTeamIds(
-                      checked
-                        ? [...teamIds, team.id]
-                        : teamIds.filter((id) => id !== team.id)
-                    )
-                  }
-                />
-                <span className="min-w-0">
-                  <span className="block truncate text-[0.8125rem] font-medium">
-                    {team.name}
-                  </span>
-                  <span className="text-muted-foreground block truncate text-xs">
-                    {team.slug}
-                  </span>
-                </span>
-              </label>
-            ))}
-          </div>
+          <Controller
+            control={control}
+            name="teamIds"
+            render={({ field }) => (
+              <div className="divide-border/60 bg-surface-sunken/50 ring-border divide-y overflow-hidden rounded-xl ring-1">
+                {listed.map((team) => (
+                  <label
+                    key={team.id}
+                    className="hover:bg-accent/40 flex items-center gap-3 px-3.5 py-2.5 transition-colors has-disabled:opacity-70"
+                  >
+                    <Checkbox
+                      checked={field.value.includes(team.id)}
+                      disabled={!editable}
+                      onCheckedChange={(checked) =>
+                        // In the list's order, so that only a different set is a change.
+                        field.onChange(
+                          listed
+                            .map((listedTeam) => listedTeam.id)
+                            .filter((id) =>
+                              id === team.id
+                                ? checked
+                                : field.value.includes(id)
+                            )
+                        )
+                      }
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate text-[0.8125rem] font-medium">
+                        {team.name}
+                      </span>
+                      <span className="text-muted-foreground block truncate text-xs">
+                        {team.slug}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+          />
         ) : (
           <p className="text-muted-foreground text-xs">
             No teams yet besides Everyone.
@@ -349,8 +457,15 @@ export function UserTeamsEditor({
         <AdminPanelFooter>
           <Button
             type="button"
-            disabled={!changed || save.isPending}
-            onClick={() => save.mutate()}
+            disabled={!isDirty || save.isPending}
+            onClick={handleSubmit((submitted) =>
+              save.mutate({
+                submitted,
+                before: new Set(
+                  defaultValues?.teamIds?.filter((id) => id !== undefined)
+                ),
+              })
+            )}
           >
             {save.isPending ? (
               <LoaderCircle className="animate-spin" />

@@ -5,14 +5,12 @@ import { SessionsPanel } from "../components/sessions-panel";
 import type { SessionRecord } from "../components/sessions-panel";
 import { api, responseJson } from "../lib/api";
 import { sessionQueryKeys } from "../lib/session-query-keys";
+import { accountSessionsQuery } from "./settings-queries";
 
 export function SessionsSettings() {
   const client = useQueryClient();
 
-  const sessions = useQuery({
-    queryKey: sessionQueryKeys.account,
-    queryFn: async () => responseJson(await api.api.auth.sessions.$get()),
-  });
+  const sessions = useQuery(accountSessionsQuery);
 
   const revoke = useMutation({
     mutationFn: async (session: SessionRecord) =>

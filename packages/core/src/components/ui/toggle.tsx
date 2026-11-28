@@ -22,9 +22,9 @@ const toggleVariants = cva(
       },
       size: {
         default: "h-9 min-w-9 px-2.5",
-        sm: "h-8 min-w-8 rounded-[min(var(--radius-md),12px)] px-2 [&_svg:not([class*='size-'])]:size-3.5",
-        xs: "h-7 min-w-7 rounded-[min(var(--radius-md),10px)] px-1.5 text-xs [&_svg:not([class*='size-'])]:size-3.5",
-        segment: "h-full px-2.5",
+        sm: "touch-hit h-8 min-w-8 rounded-[min(var(--radius-md),12px)] px-2 [&_svg:not([class*='size-'])]:size-3.5",
+        xs: "touch-hit h-7 min-w-7 rounded-[min(var(--radius-md),10px)] px-1.5 text-xs [&_svg:not([class*='size-'])]:size-3.5",
+        segment: "touch-hit h-full px-2.5",
       },
     },
     defaultVariants: {

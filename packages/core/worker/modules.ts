@@ -108,8 +108,10 @@ export type WorkspaceModule = {
   backup?: ModuleBackup;
   hooks?: {
     /**
-     * An address was created or changed, e.g. a forward's destinations. Runs
-     * after the change is stored; a failure is logged, not undone.
+     * An address was created or changed: its delivery (a forward's
+     * destinations, say), name, team or members, as the `mailbox.created`
+     * and `mailbox.updated` webhooks say. Runs after the change is stored;
+     * a failure is logged, not undone.
      */
     mailboxSaved?: (env: Env, mailboxId: string) => Promise<void>;
     /**
@@ -123,24 +125,18 @@ export type WorkspaceModule = {
      * address moved to another team. Runs after the change is stored; a
      * failure is logged, not undone. Check what the module keeps per person
      * against `mailboxAccess` (`canSend`) and `users.status`: a disabled
-     * person keeps their rows there. `defer` is the request's `waitUntil`,
-     * for `deleteMailboxAddress`.
+     * person keeps their rows there.
      */
-    mailboxAccessChanged?: (
-      env: Env,
-      defer: (task: Promise<unknown>) => void
-    ) => Promise<void>;
+    mailboxAccessChanged?: (env: Env) => Promise<void>;
     /**
-     * One browser session ended on purpose: the person or an administrator
-     * revoked it, or it signed out. Returns the statements that drop what
-     * the module keeps for the device on that session; they run in the D1
-     * batch that deletes the session, so both land or neither does.
-     * Expiry and core's pruning of old sessions do not call it.
+     * Some of a person's browser sessions ended: signed out, revoked,
+     * replaced by a sign-in on the same browser, or pushed out by newer
+     * ones. Returns the statements that drop what the module keeps for
+     * their sessions that no longer exist; they run after the deletions in
+     * the same D1 batch, so both land or neither does. Expiry deletes
+     * nothing: a device whose session expired signs in again.
      */
-    sessionRevoked?: (
-      db: Database,
-      session: { userId: string; sessionId: string }
-    ) => BatchStatement[];
+    sessionsEnded?: (db: Database, userId: string) => BatchStatement[];
     /**
      * Every session of a person was revoked: they were disabled, or
      * recovered their account. Returns the statements that drop what the
@@ -176,9 +172,15 @@ export type ModuleOauthScopes = {
  * `restore` gets one line back from `import backup` (in a request of an
  * administrator), with its object's bytes when the line names one, and adds
  * what the workspace is missing; it never overwrites what exists.
+ *
+ * `restoreScopes` names the OAuth scopes a line's restore needs: those of
+ * the module's routes that write the same data. Core checks them first
+ * (`holdsScope`: a permission's scope needs the permission, which an
+ * administrator's session holds) and skips a line the request lacks them for.
  */
 export type ModuleBackup = {
   export: (env: Env, snapshot: BackupSnapshot) => Promise<string | null>;
+  restoreScopes: (item: BackupRestoreItem) => string[];
   restore: (
     c: Context<AppEnv>,
     item: BackupRestoreItem
@@ -403,7 +405,7 @@ export async function runModuleHooks<
 export function moduleHookStatements<K extends StatementHook>(
   hook: K,
   ...args: Parameters<NonNullable<ModuleHooks[K]>>
-): BatchStatement[] {
+) {
   return installed.flatMap((module) => {
     // SAFETY: as in runModuleHooks; a statement hook returns its statements.
     const statements = module.hooks?.[hook] as

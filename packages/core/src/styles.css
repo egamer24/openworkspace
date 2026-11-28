@@ -65,6 +65,29 @@ body {
   }
 }
 
+/*
+  A small control's touch target: with a coarse pointer, an invisible area
+  at least 44px square around it takes the taps. Its look doesn't change.
+*/
+@utility touch-hit {
+  @media (pointer: coarse) {
+    /* A positioned control already holds the area. */
+    &:not(.absolute, .fixed, .sticky) {
+      position: relative;
+    }
+
+    &::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 2.75rem);
+      height: max(100%, 2.75rem);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
 /* The faint dot grid behind the screens before the app: sign-in, links, consent, loading. */
 @utility bg-dot-grid {
   background-image: radial-gradient(

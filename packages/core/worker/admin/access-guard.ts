@@ -13,6 +13,8 @@ import { moduleAdminSections } from "../modules";
  * listed stays with administrators.
  */
 const sectionPermissions = new Map<string, readonly WorkspacePermission[]>([
+  // Only administrators check for releases, even if a module also names a section "updates".
+  ["updates", []],
   ["users", ["manage_people"]],
   ["invitations", ["manage_people"]],
   ["teams", ["manage_teams"]],
@@ -33,14 +35,8 @@ function forbidden(c: Context<AppEnv>) {
   );
 }
 
-/**
- * Authorizes every admin API request by its section against the caller's
- * role and permissions. The section is read from Hono's decoded path, the
- * one routing used. Which person a request acts on is checked by the routes
- * that name one (target-guard.ts), from their decoded route parameters.
- */
 /** Why the request may not reach this admin section, or null when it may. */
-function adminAccessRefusal(c: Context<AppEnv>) {
+function sectionRefusal(c: Context<AppEnv>) {
   const user = c.get("user");
 
   if (effectivePermissions(user).length === 0) {
@@ -74,8 +70,14 @@ function adminAccessRefusal(c: Context<AppEnv>) {
   return null;
 }
 
+/**
+ * Authorizes every admin API request by its section against the caller's
+ * role and permissions. The section is read from Hono's decoded path, the
+ * one routing used. Which person a request acts on is checked by the routes
+ * that name one (target-guard.ts), from their decoded route parameters.
+ */
 export const adminAccessGuard = createMiddleware<AppEnv>(async (c, next) => {
-  const refusal = adminAccessRefusal(c);
+  const refusal = sectionRefusal(c);
 
   if (refusal) return refusal;
   await next();

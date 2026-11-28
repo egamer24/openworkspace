@@ -4,6 +4,8 @@ import { z } from "zod";
 
 import { required } from "../../shared/invariant.ts";
 import { env, useFreshWorkspace, worker } from "../../testing/client.ts";
+import { mcpAccessToken } from "../../testing/mcp-oauth.ts";
+import type { updateUserSchema } from "../../worker/admin/schemas.ts";
 import { passkeyRegistration } from "../fixtures/passkey.ts";
 
 useFreshWorkspace();
@@ -163,6 +165,24 @@ describe("access-link redemption", () => {
     ).toBe(1);
   });
 
+  it("refuses an invitation whose person was disabled meanwhile: they stay disabled", async () => {
+    const { userId, token } = await invite("Disabled");
+    const finish = await start("invitation", token);
+    // Disabling sets the status first; the revocation that follows hasn't run yet.
+    await env.DB.prepare("UPDATE users SET status = 'disabled' WHERE id = ?")
+      .bind(userId)
+      .run();
+    await expectRefused(await finish());
+    expect(await passkeys(userId)).toBe(0);
+    expect(await claims(userId)).toBe(0);
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM users WHERE id = ? AND status = 'disabled'",
+        userId
+      )
+    ).toBe(1);
+  });
+
   it("refuses an expired recovery link: the old passkey and sessions stay", async () => {
     const { userId, token } = await invite("Recovering");
     expect((await (await start("invitation", token))()).status).toBe(200);
@@ -243,5 +263,149 @@ describe("access-link redemption", () => {
         userId
       )
     ).toBe(1);
+  });
+});
+
+describe("an app's access link", () => {
+  /** An administrator's change to a person, as PATCH /users sends it. */
+  async function change(
+    userId: string,
+    json: z.input<typeof updateUserSchema>
+  ) {
+    const response = await worker.fetch(
+      new Request(`${origin}/api/admin/users/${userId}`, {
+        method: "PATCH",
+        headers: {
+          cookie: adminCookie,
+          origin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(json),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    await response.body?.cancel();
+  }
+
+  const linkWith = (token: string, userId: string) =>
+    worker.fetch(
+      new Request(`${origin}/api/admin/users/${userId}/access-link`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      })
+    );
+
+  it("needs admin.access unless the person is a plain member", async () => {
+    const invitedAdmin = await invite("Invitedadmin");
+    const invitedManager = await invite("Invitedmanager");
+    const plain = await invite("Plainmember");
+
+    await change(invitedAdmin.userId, { role: "admin" });
+    await change(invitedManager.userId, { permissions: ["manage_people"] });
+
+    const { accessToken: people } = await mcpAccessToken(adminCookie, {
+      scope: "admin.people",
+    });
+
+    const refused = await Promise.all(
+      [invitedAdmin, invitedManager].map(({ userId }) =>
+        linkWith(people, userId)
+      )
+    );
+
+    for (const response of refused) {
+      expect(response.status).toBe(403);
+      expect(response.headers.get("www-authenticate")).toBe(
+        'Bearer error="insufficient_scope", scope="admin.access"'
+      );
+    }
+
+    await Promise.all(refused.map((response) => response.body?.cancel()));
+
+    // A plain member's lost invitation: what `import people` recovers.
+    const recovered = await linkWith(people, plain.userId);
+    expect(recovered.status).toBe(201);
+    await recovered.body?.cancel();
+
+    const { accessToken: access } = await mcpAccessToken(adminCookie, {
+      scope: "admin.people admin.access",
+    });
+
+    const granted = await linkWith(access, invitedAdmin.userId);
+    expect(granted.status).toBe(201);
+    await granted.body?.cancel();
+  });
+
+  it("stops working once an administrator gives the person powers", async () => {
+    const { userId } = await invite("Promoted");
+
+    const { accessToken: people } = await mcpAccessToken(adminCookie, {
+      scope: "admin.people",
+    });
+
+    const link = await linkWith(people, userId);
+    expect(link.status).toBe(201);
+
+    const token = tokenOf(
+      accessLinkResponse.parse(await link.json()).accessLink.url
+    );
+
+    // A ceremony started before the change cannot finish after it, and
+    // none starts.
+    const finish = await start("invitation", token);
+    await change(userId, { role: "admin" });
+    expect((await finish()).status).toBe(400);
+    expect(await passkeys(userId)).toBe(0);
+
+    const options = await worker.fetch(
+      new Request(`${origin}/api/auth/invitation/${token}/options`, {
+        method: "POST",
+      })
+    );
+
+    expect(options.status).toBe(400);
+    expect(errorResponse.parse(await options.json()).error.message).toBe(
+      "Invitation is invalid, has expired or was already accepted"
+    );
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM access_links WHERE user_id = ? AND consumed_at IS NULL",
+        userId
+      )
+    ).toBe(0);
+  });
+
+  it("a recovery link stops working once an administrator gives the person powers", async () => {
+    const { userId, token: invitation } = await invite("Recoverable");
+    expect((await (await start("invitation", invitation))()).status).toBe(200);
+
+    // Recovering a plain member's account is what managing people allows.
+    const { accessToken: people } = await mcpAccessToken(adminCookie, {
+      scope: "admin.people admin.access",
+    });
+
+    const link = await linkWith(people, userId);
+    expect(link.status).toBe(201);
+
+    const token = tokenOf(
+      accessLinkResponse.parse(await link.json()).accessLink.url
+    );
+
+    const finish = await start("recovery", token);
+    await change(userId, { permissions: ["manage_people"] });
+    expect((await finish()).status).toBe(400);
+    expect(await passkeys(userId)).toBe(1);
+
+    const options = await worker.fetch(
+      new Request(`${origin}/api/auth/recovery/${token}/options`, {
+        method: "POST",
+      })
+    );
+
+    expect(options.status).toBe(400);
+    expect(errorResponse.parse(await options.json()).error.message).toBe(
+      "Recovery link is invalid or has expired"
+    );
   });
 });

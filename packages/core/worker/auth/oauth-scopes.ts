@@ -41,7 +41,7 @@ export function oauthScopeAnyOf(...scopes: string[]) {
 }
 
 /** A route's requirement, through the wrapper Hono adds when a sub-app has its own error handler. */
-function requirementOf(handler: H): ScopeRequirement | undefined {
+function requirementOf(handler: H) {
   let current: H | undefined = handler;
 
   while (current) {

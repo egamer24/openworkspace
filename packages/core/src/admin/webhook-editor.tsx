@@ -1,3 +1,4 @@
+import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
 import {
   FlaskConical,
@@ -10,14 +11,12 @@ import {
   Webhook,
 } from "lucide-react";
 import { useState } from "react";
-import type { FormEvent } from "react";
+import { Controller, useController, useForm } from "react-hook-form";
 import { toast } from "sonner";
+import { z } from "zod";
 
 import { mergeWebhookEvents } from "../../shared/webhooks";
-import type {
-  WebhookEventDeclaration,
-  WebhookEventType,
-} from "../../shared/webhooks";
+import type { WebhookEventType } from "../../shared/webhooks";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import {
@@ -28,6 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog";
+import { FieldError } from "../components/ui/field";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Switch } from "../components/ui/switch";
@@ -42,8 +42,37 @@ import {
 import type { AdminWebhook, AdminWebhookMailbox, WebhookInput } from "./types";
 
 /** The events this app can send: the modules' first, in their order, then core's. */
-function offeredEvents(): Record<WebhookEventType, WebhookEventDeclaration> {
+function offeredEvents() {
   return mergeWebhookEvents(clientModules());
+}
+
+/** What the endpoint needs to save; mail events need the mailboxes they cover. */
+function webhookFormSchema(offered: ReturnType<typeof offeredEvents>) {
+  return z
+    .object({
+      name: z
+        .string()
+        .trim()
+        .min(2, "Use at least 2 characters")
+        .max(80, "Use at most 80 characters"),
+      url: z
+        .string()
+        .trim()
+        .startsWith("https://", "Webhook URL must use HTTPS")
+        .max(2048),
+      events: z.array(z.string()).min(1, "Choose at least one event"),
+      mailboxIds: z.array(z.string()),
+      enabled: z.boolean(),
+    })
+    .refine(
+      (input) =>
+        !input.events.some((event) => offered[event]?.mailboxes) ||
+        input.mailboxIds.length > 0,
+      {
+        path: ["mailboxIds"],
+        message: "Choose at least one mailbox for mail events.",
+      }
+    );
 }
 
 export function webhookEventLabel(event: string) {
@@ -59,7 +88,12 @@ export function UnavailableMailboxes({ webhook }: { webhook: AdminWebhook }) {
 
   if (!unavailable.length) return null;
   const deleted = unavailable.filter((mailbox) => mailbox.address === null);
-  const lost = unavailable.filter((mailbox) => mailbox.address !== null);
+  const lost = unavailable.filter((mailbox) => mailbox.delivery === "inbox");
+
+  const rerouted = unavailable.filter(
+    (mailbox) => mailbox.delivery && mailbox.delivery !== "inbox"
+  );
+
   const owner = webhook.savedBy ?? "Whoever saved this endpoint";
 
   return (
@@ -70,9 +104,14 @@ export function UnavailableMailboxes({ webhook }: { webhook: AdminWebhook }) {
           <span>
             Mail from {lost.map((mailbox) => mailbox.address).join(", ")} is not
             delivered: {owner}, who saved this endpoint, can no longer open{" "}
-            {lost.length === 1 ? "it" : "them"}. Someone who can has to save the
-            endpoint again, or remove {lost.length === 1 ? "it" : "them"} here.
+            {lost.length === 1 ? "it" : "them"}.
           </span>
+        </p>
+      ) : null}
+      {rerouted.length ? (
+        <p>
+          {rerouted.map((mailbox) => mailbox.address).join(", ")}: mail events
+          require a personal or shared inbox. Update the selection below.
         </p>
       ) : null}
       {deleted.length ? (
@@ -90,55 +129,93 @@ export function UnavailableMailboxes({ webhook }: { webhook: AdminWebhook }) {
   );
 }
 
+function webhookForm({ name, url, events, mailboxIds, enabled }: WebhookInput) {
+  return { name, url, events, mailboxIds, enabled };
+}
+
 export function WebhookEditor({
   webhook,
   mailboxes,
   onSaved,
+  onCreated,
   onDeleted,
   onSecret,
 }: {
   webhook?: AdminWebhook;
   /** Mailboxes the signed-in person may choose for mail events. */
   mailboxes: AdminWebhookMailbox[];
-  onSaved: (id: string) => Promise<void>;
+  onSaved: () => Promise<void>;
+  onCreated: (id: string) => void;
   onDeleted: () => Promise<void>;
   onSecret: (secret: string) => void;
 }) {
   const managed = webhook?.managedBy === "deployment";
   const offered = offeredEvents();
 
-  const [input, setInput] = useState<WebhookInput>(
-    webhook
-      ? {
-          name: webhook.name,
-          url: webhook.url,
-          events: webhook.events,
-          mailboxIds: webhook.mailboxIds,
-          enabled: webhook.enabled,
-        }
-      : {
-          name: "",
-          url: "",
-          events: Object.keys(offered).slice(0, 1),
-          mailboxIds: [],
-          enabled: true,
-        }
-  );
+  const saved = webhook && webhookForm(webhook);
+
+  const {
+    control,
+    formState: { dirtyFields, errors, isDirty, isValid },
+    handleSubmit,
+    register,
+    reset,
+  } = useForm<WebhookInput>({
+    resolver: zodResolver(webhookFormSchema(offered)),
+    mode: "onChange",
+    // The compiler keeps register's refs, so a reset keeps them too.
+    resetOptions: { keepFieldsRef: true },
+    defaultValues: saved ?? {
+      name: "",
+      url: "",
+      events: Object.keys(offered).slice(0, 1),
+      mailboxIds: [],
+      enabled: true,
+    },
+  });
+
+  // A mail event says at once that it needs a mailbox.
+  const { field: eventsField } = useController({
+    control,
+    name: "events",
+    rules: { deps: ["mailboxIds"] },
+  });
+
+  const { field: mailboxIdsField } = useController({
+    control,
+    name: "mailboxIds",
+  });
+
+  const input = {
+    events: eventsField.value,
+    mailboxIds: mailboxIdsField.value,
+  };
 
   const mailEvents = input.events.some((event) => offered[event]?.mailboxes);
+
+  const selectable = new Set(mailboxes.map((mailbox) => mailbox.id));
+
+  const resumeDelivery =
+    !isDirty &&
+    webhook?.enabled &&
+    mailEvents &&
+    webhook.mailboxes.some((mailbox) => !mailbox.available) &&
+    webhook.mailboxIds.every((id) => selectable.has(id));
 
   // The endpoint's own mailboxes stay listed, even ones the viewer can't choose.
   const mailboxChoices = [
     ...mailboxes,
     ...(webhook?.mailboxes ?? [])
-      .filter((mailbox) => !mailboxes.some((item) => item.id === mailbox.id))
+      .filter((mailbox) => !selectable.has(mailbox.id))
       .map((mailbox) => ({
         id: mailbox.id,
         address: mailbox.address ?? "Deleted mailbox",
         displayName:
           mailbox.address === null
             ? "Removed from the workspace"
-            : "You can't open this mailbox",
+            : mailbox.delivery === "inbox"
+              ? "You can't open this mailbox"
+              : "Does not store mail",
         locked: true,
       })),
   ];
@@ -154,9 +231,20 @@ export function WebhookEditor({
     mutationFn: async (payload: WebhookInput) => {
       if (webhook) {
         const result = await responseJson(
-          await api.api.admin.webhooks[":id"].$put({
+          await api.api.admin.webhooks[":id"].$patch({
             param: { id: webhook.id },
-            json: payload,
+            json: {
+              name: dirtyFields.name ? payload.name : undefined,
+              url: dirtyFields.url ? payload.url : undefined,
+              enabled: dirtyFields.enabled ? payload.enabled : undefined,
+              events: dirtyFields.events ? payload.events : undefined,
+              mailboxIds:
+                dirtyFields.mailboxIds ||
+                resumeDelivery ||
+                (dirtyFields.events && !mailEvents)
+                  ? payload.mailboxIds
+                  : undefined,
+            },
           })
         );
 
@@ -168,9 +256,11 @@ export function WebhookEditor({
       );
     },
     onSuccess: async (result) => {
+      reset(webhookForm(result.webhook));
+
       if (result.signingSecret) onSecret(result.signingSecret);
       toast.success(webhook ? "Webhook updated" : "Webhook created");
-      await onSaved(result.webhook.id);
+      await onSaved();
     },
     onError: (error) => toast.error(error.message),
   });
@@ -225,36 +315,36 @@ export function WebhookEditor({
   });
 
   function toggleEvent(event: WebhookEventType, checked: boolean) {
-    setInput((current) => ({
-      ...current,
-      events: checked
-        ? [...current.events, event]
-        : current.events.filter((candidate) => candidate !== event),
-    }));
+    eventsField.onChange(
+      checked
+        ? [...input.events, event]
+        : input.events.filter((candidate) => candidate !== event)
+    );
   }
 
   function toggleMailbox(mailboxId: string, checked: boolean) {
-    setInput((current) => ({
-      ...current,
-      mailboxIds: checked
-        ? [...current.mailboxIds, mailboxId]
-        : current.mailboxIds.filter((candidate) => candidate !== mailboxId),
-    }));
+    mailboxIdsField.onChange(
+      checked
+        ? [...input.mailboxIds, mailboxId]
+        : input.mailboxIds.filter((candidate) => candidate !== mailboxId)
+    );
   }
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    // Mailboxes belong to mail events only.
-    save.mutate(mailEvents ? input : { ...input, mailboxIds: [] });
-  }
+  const submit = handleSubmit((submitted) =>
+    save.mutate(
+      // Mailboxes belong to mail events only.
+      submitted.events.some((event) => offered[event]?.mailboxes)
+        ? submitted
+        : { ...submitted, mailboxIds: [] },
+      {
+        onSuccess: (result) => {
+          if (!webhook) onCreated(result.webhook.id);
+        },
+      }
+    )
+  );
 
   const busy = save.isPending || remove.isPending || rotate.isPending;
-
-  const valid =
-    input.name.trim().length >= 2 &&
-    input.url.startsWith("https://") &&
-    input.events.length > 0 &&
-    (!mailEvents || input.mailboxIds.length > 0);
 
   return (
     <>
@@ -277,39 +367,32 @@ export function WebhookEditor({
               <code className="text-foreground/75 ml-1 font-mono">secret</code>.
             </p>
           ) : null}
-          <fieldset disabled={managed} className="min-w-0 space-y-6">
+          <fieldset
+            disabled={managed || save.isPending}
+            className="min-w-0 space-y-6"
+          >
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="webhook-name">Name</Label>
                 <Input
                   id="webhook-name"
-                  value={input.name}
                   maxLength={80}
                   placeholder="Automation service"
-                  onChange={(event) =>
-                    setInput((current) => ({
-                      ...current,
-                      name: event.target.value,
-                    }))
-                  }
+                  {...register("name")}
                 />
+                <FieldError errors={[errors.name]} />
               </div>
               <div className="space-y-2 sm:col-span-2">
                 <Label htmlFor="webhook-url">Endpoint URL</Label>
                 <Input
                   id="webhook-url"
                   type="url"
-                  value={input.url}
                   maxLength={2048}
                   placeholder="https://example.com/webhooks/openworkspace"
                   className="font-mono text-xs"
-                  onChange={(event) =>
-                    setInput((current) => ({
-                      ...current,
-                      url: event.target.value,
-                    }))
-                  }
+                  {...register("url")}
                 />
+                <FieldError errors={[errors.url]} />
                 <p className="text-muted-foreground text-xs">
                   HTTPS is required.
                 </p>
@@ -344,6 +427,7 @@ export function WebhookEditor({
                   </label>
                 ))}
               </div>
+              <FieldError className="mt-3" errors={[errors.events]} />
             </fieldset>
 
             {mailEvents && !managed ? (
@@ -400,11 +484,7 @@ export function WebhookEditor({
                     so no mail can be sent.
                   </p>
                 )}
-                {input.mailboxIds.length ? null : (
-                  <p className="text-destructive mt-3 text-xs">
-                    Choose at least one mailbox for mail events.
-                  </p>
-                )}
+                <FieldError className="mt-3" errors={[errors.mailboxIds]} />
               </fieldset>
             ) : null}
 
@@ -415,14 +495,15 @@ export function WebhookEditor({
                   Pausing preserves its URL, events, and delivery history.
                 </p>
               </div>
-              <Switch
-                checked={input.enabled}
-                onCheckedChange={(enabled) =>
-                  setInput((current) => ({
-                    ...current,
-                    enabled,
-                  }))
-                }
+              <Controller
+                control={control}
+                name="enabled"
+                render={({ field }) => (
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={(checked) => field.onChange(checked)}
+                  />
+                )}
               />
             </div>
           </fieldset>
@@ -434,7 +515,7 @@ export function WebhookEditor({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={busy || test.isPending}
+                  disabled={busy || test.isPending || dirtyFields.url}
                   onClick={() => test.mutate()}
                 >
                   {test.isPending ? (
@@ -468,13 +549,22 @@ export function WebhookEditor({
             ) : null}
           </div>
           {managed ? null : (
-            <Button type="submit" disabled={!valid || busy}>
+            <Button
+              type="submit"
+              disabled={
+                !isValid || busy || (webhook && !isDirty && !resumeDelivery)
+              }
+            >
               {save.isPending ? (
                 <LoaderCircle className="animate-spin" />
               ) : (
                 <Save />
               )}
-              {webhook ? "Save changes" : "Create webhook"}
+              {resumeDelivery
+                ? "Resume delivery with my access"
+                : webhook
+                  ? "Save changes"
+                  : "Create webhook"}
             </Button>
           )}
         </AdminPanelFooter>

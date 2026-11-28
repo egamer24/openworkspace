@@ -1,6 +1,8 @@
+import { waitUntil } from "cloudflare:workers";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 
 import type { WebhookEventType } from "../../shared/webhooks";
+import type { MailboxDelivery } from "../../shared/workspace";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
 import type { WebhookEventSource } from "../db/json";
@@ -30,7 +32,11 @@ export class WebhookMailboxError extends Error {}
  * none otherwise. Checked when an endpoint is saved and before each mail
  * delivery.
  */
-export async function webhookMailboxAccess(db: Database, userId: string) {
+async function webhookMailboxAccess(
+  db: Database,
+  userId: string,
+  mailboxId?: string
+) {
   const [user] = await db
     .select({ role: users.role, status: users.status })
     .from(users)
@@ -44,9 +50,24 @@ export async function webhookMailboxAccess(db: Database, userId: string) {
   const rows = await db
     .select({ mailboxId: mailboxAccess.mailboxId })
     .from(mailboxAccess)
-    .where(eq(mailboxAccess.userId, userId));
+    .where(
+      and(
+        eq(mailboxAccess.userId, userId),
+        mailboxId ? eq(mailboxAccess.mailboxId, mailboxId) : undefined
+      )
+    );
 
   return { all: false, ids: new Set(rows.map((row) => row.mailboxId)) };
+}
+
+/** Mail events belong to the inbox that stores the message, including mail routed through an alias or list. */
+function canReceiveMail(
+  access: Awaited<ReturnType<typeof webhookMailboxAccess>>,
+  mailbox: { id: string; delivery: MailboxDelivery }
+) {
+  return (
+    mailbox.delivery === "inbox" && (access.all || access.ids.has(mailbox.id))
+  );
 }
 
 /** Whether `owner` may still receive `mailboxId`'s mail through a webhook. */
@@ -55,19 +76,18 @@ export async function webhookMayDeliverMailbox(
   owner: string,
   mailboxId: string
 ) {
-  const access = await webhookMailboxAccess(db, owner);
+  const access = await webhookMailboxAccess(db, owner, mailboxId);
 
-  if (access.ids.has(mailboxId)) return true;
-
-  if (!access.all) return false;
+  // The mailbox_access view already restricts members to inboxes.
+  if (!access.all) return access.ids.has(mailboxId);
 
   const [mailbox] = await db
-    .select({ id: mailboxes.id })
+    .select({ id: mailboxes.id, delivery: mailboxes.delivery })
     .from(mailboxes)
     .where(eq(mailboxes.id, mailboxId))
     .limit(1);
 
-  return Boolean(mailbox);
+  return Boolean(mailbox && canReceiveMail(access, mailbox));
 }
 
 async function assertMailboxesAllowed(
@@ -76,23 +96,22 @@ async function assertMailboxesAllowed(
   input: WebhookEndpointInput
 ) {
   if (!input.mailboxIds.length) return;
-  const access = await webhookMailboxAccess(db, userId);
 
-  const existing = new Set(
-    (
-      await db
-        .select({ id: mailboxes.id })
-        .from(mailboxes)
-        .where(inArray(mailboxes.id, input.mailboxIds))
-    ).map((row) => row.id)
-  );
+  const [access, selected] = await Promise.all([
+    webhookMailboxAccess(db, userId),
+    db
+      .select({ id: mailboxes.id, delivery: mailboxes.delivery })
+      .from(mailboxes)
+      .where(inArray(mailboxes.id, input.mailboxIds)),
+  ]);
 
-  const refused = input.mailboxIds.filter(
-    (id) => !existing.has(id) || (!access.all && !access.ids.has(id))
-  );
-
-  if (refused.length) {
-    throw new WebhookMailboxError("You can only choose mailboxes you can open");
+  if (
+    selected.length !== input.mailboxIds.length ||
+    !selected.every((box) => canReceiveMail(access, box))
+  ) {
+    throw new WebhookMailboxError(
+      "Choose personal or shared inboxes you can access"
+    );
   }
 }
 
@@ -134,7 +153,7 @@ function publicEndpoint(endpoint: typeof webhookEndpoints.$inferSelect) {
 
 /** A Standard Webhooks secret: `whsec_` and 32 random bytes in base64. */
 export function signingSecret() {
-  return `whsec_${btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))}`;
+  return `whsec_${crypto.getRandomValues(new Uint8Array(32)).toBase64()}`;
 }
 
 /**
@@ -171,6 +190,7 @@ export async function listWebhookSettings(db: Database, viewerId: string) {
           id: mailboxes.id,
           address: mailboxAddressSql,
           displayName: mailboxes.displayName,
+          delivery: mailboxes.delivery,
         })
         .from(mailboxes)
         .orderBy(mailboxes.displayName),
@@ -209,20 +229,24 @@ export async function listWebhookSettings(db: Database, viewerId: string) {
         savedBy:
           owners.find((owner) => owner.id === endpoint.createdByUserId)?.name ??
           null,
-        mailboxes: endpoint.mailboxIds.map((id) => ({
-          id,
-          address: mailboxById.get(id)?.address ?? null,
-          // Mail from it goes out only while whoever saved the endpoint can open it.
-          available: Boolean(
-            mailboxById.has(id) && access && (access.all || access.ids.has(id))
-          ),
-        })),
+        mailboxes: endpoint.mailboxIds.map((id) => {
+          const mailbox = mailboxById.get(id);
+
+          return {
+            id,
+            address: mailbox?.address ?? null,
+            delivery: mailbox?.delivery ?? null,
+            available: Boolean(
+              mailbox && access && canReceiveMail(access, mailbox)
+            ),
+          };
+        }),
       };
     }),
     deliveries,
     /** What the viewer may choose for mail events. */
-    mailboxes: mailboxRows.filter(
-      (mailbox) => viewerAccess.all || viewerAccess.ids.has(mailbox.id)
+    mailboxes: mailboxRows.filter((mailbox) =>
+      canReceiveMail(viewerAccess, mailbox)
     ),
   };
 }
@@ -230,7 +254,9 @@ export async function listWebhookSettings(db: Database, viewerId: string) {
 export async function createWebhookEndpoint(
   db: Database,
   createdByUserId: string,
-  input: WebhookEndpointInput
+  input: WebhookEndpointInput,
+  /** A restore keeps the endpoint's own. */
+  id = createId("whk")
 ) {
   await assertMailboxesAllowed(db, createdByUserId, input);
 
@@ -248,7 +274,7 @@ export async function createWebhookEndpoint(
   const now = new Date();
 
   const endpoint = {
-    id: createId("whk"),
+    id,
     ...input,
     signingSecret: secret,
     managedBy: null,
@@ -270,14 +296,33 @@ export async function updateWebhookEndpoint(
   db: Database,
   id: string,
   savedByUserId: string,
-  input: WebhookEndpointInput
+  input: WebhookEndpointInput,
+  patch?: {
+    changes: Partial<WebhookEndpointInput>;
+    previous: Pick<WebhookEndpointInput, "events" | "mailboxIds">;
+  }
 ) {
   await assertMailboxesAllowed(db, savedByUserId, input);
 
   const [endpoint] = await db
     .update(webhookEndpoints)
-    .set({ ...input, createdByUserId: savedByUserId, updatedAt: new Date() })
-    .where(eq(webhookEndpoints.id, id))
+    .set({
+      ...(patch?.changes ?? input),
+      // Renaming alone does not resume delivery under the editor's access.
+      createdByUserId:
+        patch && Object.keys(patch.changes).every((key) => key === "name")
+          ? undefined
+          : savedByUserId,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(webhookEndpoints.id, id),
+        // A partial update was validated against this routing selection.
+        patch && eq(webhookEndpoints.events, patch.previous.events),
+        patch && eq(webhookEndpoints.mailboxIds, patch.previous.mailboxIds)
+      )
+    )
     .returning();
 
   return endpoint ? publicEndpoint(endpoint) : null;
@@ -325,7 +370,7 @@ async function queueWithRetries<Result>(
   task: (eventId: string) => Promise<Result>,
   eventId: string,
   attempt = 1
-): Promise<void> {
+) {
   try {
     await task(eventId);
   } catch (error) {
@@ -337,11 +382,11 @@ async function queueWithRetries<Result>(
   }
 }
 
+/** Queues the event after the response (`waitUntil`), retried as above. */
 export function deferWebhookTask<Result>(
-  defer: (task: Promise<unknown>) => void,
   task: (eventId: string) => Promise<Result>
 ) {
-  defer(queueWithRetries(task, createId("evt")));
+  waitUntil(queueWithRetries(task, createId("evt")));
 }
 
 async function userWebhookData(db: Database, userId: string) {

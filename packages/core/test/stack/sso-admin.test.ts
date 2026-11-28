@@ -176,6 +176,53 @@ const addressRefused =
   /full https:\/\/ URL|must use https|user name or password|public internet/u;
 
 describe("identity provider details for administrators", () => {
+  it("renames and disables a client without undoing a redirect edit or restoring PKCE defaults", async () => {
+    const { clientId } = await json(
+      await admin("/api/admin/oidc-clients", {
+        method: "POST",
+        body: oidcClientInput({ requirePkce: false }),
+      }),
+      createdOidcClientSchema
+    );
+
+    const path = `/api/admin/oidc-clients/${clientId}`;
+    const uri = "https://renamed.example.test/callback";
+
+    for (const body of [
+      { redirectUris: [uri] },
+      { name: "Renamed client" },
+      { enabled: false },
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- later edits must preserve earlier edits
+      expect((await admin(path, { method: "PATCH", body })).status).toBe(200);
+    }
+
+    const state = await json(
+      await admin("/api/admin/state"),
+      z.object({
+        oidcClients: z.array(
+          z.object({
+            id: z.string(),
+            enabled: z.boolean(),
+            name: z.string(),
+            redirectUris: z.array(z.string()),
+            requirePkce: z.boolean(),
+            accessTeams: z.array(z.object({ teamId: z.string() })),
+          })
+        ),
+      })
+    );
+
+    expect(state.oidcClients.find((c) => c.id === clientId)).toEqual({
+      id: clientId,
+      enabled: false,
+      name: "Renamed client",
+      redirectUris: [uri],
+      requirePkce: false,
+      accessTeams: [{ teamId: "team_everyone" }],
+    });
+  });
+
   it("lists the OIDC endpoints and the SAML certificate fingerprint", async () => {
     const state = await json(
       await admin("/api/admin/state"),

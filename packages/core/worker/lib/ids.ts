@@ -1,6 +1,6 @@
 import { normalizeExternalEmailAddress } from "../../shared/email-address";
 
-export function createId(prefix: string): string {
+export function createId(prefix: string) {
   return `${prefix}_${crypto.randomUUID().replaceAll("-", "")}`;
 }
 
@@ -9,7 +9,7 @@ export function createId(prefix: string): string {
  * case-insensitive domain. Provider-specific local-part rules do not belong
  * here because they can change the destination of an external message.
  */
-export function normalizeEmail(value: string): string {
+export function normalizeEmail(value: string) {
   return normalizeExternalEmailAddress(value);
 }
 
@@ -18,11 +18,11 @@ export function normalizeEmail(value: string): string {
  * case-insensitive mailbox namespace. Keep this policy separate from external
  * transport normalization.
  */
-export function normalizeMailboxAddress(value: string): string {
+export function normalizeMailboxAddress(value: string) {
   return normalizeEmail(value).toLocaleLowerCase("en-US");
 }
 
-export function emailDomain(value: string): string {
+export function emailDomain(value: string) {
   return normalizeEmail(value).split("@").at(-1) ?? "";
 }
 

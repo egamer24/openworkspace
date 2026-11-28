@@ -11,9 +11,13 @@ import { useState } from "react";
 
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { PlaceholderFrame } from "../components/ui/delayed-fallback";
 import { Skeleton } from "../components/ui/skeleton";
-import { api, responseJson } from "../lib/api";
+import { useDelayedPending } from "../hooks/use-delayed-pending";
+import { api, queryErrorBlocksContent, responseJson } from "../lib/api";
 import { AdminListEmpty, adminListClass, adminPanelClass } from "./admin-panel";
+import { AdminQueryError } from "./admin-query-error";
+import { OneTimeSecretDialog } from "./one-time-secret";
 import { OidcAppDetail, SamlAppDetail } from "./sso-app-detail";
 import type { SsoAppRow } from "./sso-app-model";
 import { SsoAppWizard } from "./sso-app-wizard";
@@ -25,8 +29,30 @@ import type {
   AdminTeam,
 } from "./types";
 
-/** OpenID Connect and SAML apps on one page, each opening its own detail view. */
-export function SsoApps({
+type SsoAppsProps = Omit<Parameters<typeof SsoAppsView>[0], "onSecret">;
+
+/**
+ * OpenID Connect and SAML apps on one page, each opening its own detail
+ * view. A new client secret (an app added, or a secret made again) is
+ * shown once, in a window that stays whatever page the admin goes to.
+ */
+export function SsoApps(props: SsoAppsProps) {
+  const [secret, setSecret] = useState<string>();
+
+  return (
+    <>
+      <SsoAppsView {...props} onSecret={setSecret} />
+      <OneTimeSecretDialog
+        secret={secret}
+        what="client secret"
+        where="the app's single sign-on settings"
+        onClose={() => setSecret(undefined)}
+      />
+    </>
+  );
+}
+
+function SsoAppsView({
   oidcClients,
   samlApplications,
   oidcProvider,
@@ -35,6 +61,7 @@ export function SsoApps({
   loading,
   selectedId,
   onSelect,
+  onSecret,
 }: {
   oidcClients: AdminOidcClient[];
   samlApplications: AdminSamlApplication[];
@@ -44,8 +71,8 @@ export function SsoApps({
   loading: boolean;
   selectedId?: string;
   onSelect: (id?: string) => void;
+  onSecret: (secret: string) => void;
 }) {
-  const [secret, setSecret] = useState<{ clientId: string; value: string }>();
   const selectedClient = oidcClients.find((client) => client.id === selectedId);
 
   const selectedSaml = samlApplications.find(
@@ -69,13 +96,21 @@ export function SsoApps({
     },
   });
 
-  if (loading) {
+  const listSkeleton = useDelayedPending(loading);
+
+  const samlSkeleton = useDelayedPending(
+    Boolean(selectedSaml) && samlDetails.isPending
+  );
+
+  if (loading || listSkeleton) {
     return (
-      <div className="max-w-3xl space-y-3">
-        <Skeleton className="h-16 w-full" />
-        <Skeleton className="h-16 w-full" />
-        <Skeleton className="h-40 w-full" />
-      </div>
+      <PlaceholderFrame shown={listSkeleton}>
+        <div className="max-w-3xl space-y-3">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-40 w-full" />
+        </div>
+      </PlaceholderFrame>
     );
   }
 
@@ -85,6 +120,7 @@ export function SsoApps({
         oidcProvider={oidcProvider}
         samlProvider={samlProvider}
         teams={teams}
+        onSecret={onSecret}
         onFinished={(id) => onSelect(id)}
       />
     );
@@ -97,43 +133,46 @@ export function SsoApps({
         client={selectedClient}
         provider={oidcProvider}
         teams={teams}
-        secret={
-          secret?.clientId === selectedClient.id ? secret.value : undefined
-        }
-        onSecret={(value) => setSecret({ clientId: selectedClient.id, value })}
+        onSecret={onSecret}
         onDeleted={() => onSelect()}
       />
     );
   }
 
   if (selectedSaml) {
-    if (samlDetails.isPending) return <Skeleton className="h-96 max-w-3xl" />;
-
-    if (samlDetails.isError || !samlDetails.data) {
+    if (samlDetails.isPending || samlSkeleton) {
       return (
-        <div className={`${adminPanelClass} max-w-3xl px-6 py-12 text-center`}>
-          <p className="text-muted-foreground text-sm">
-            This app could not be loaded.
-          </p>
-          <Button
-            className="mt-4"
-            variant="outline"
-            onClick={() => void samlDetails.refetch()}
-          >
-            Retry
-          </Button>
-        </div>
+        <PlaceholderFrame shown={samlSkeleton}>
+          <Skeleton className="h-96 max-w-3xl" />
+        </PlaceholderFrame>
+      );
+    }
+
+    if (!samlDetails.data || queryErrorBlocksContent(samlDetails)) {
+      return (
+        <AdminQueryError
+          query={samlDetails}
+          message="This app could not be loaded."
+        />
       );
     }
 
     return (
-      <SamlAppDetail
-        key={selectedSaml.id}
-        application={{ ...selectedSaml, ...samlDetails.data }}
-        provider={samlProvider}
-        teams={teams}
-        onDeleted={() => onSelect()}
-      />
+      <>
+        {samlDetails.isRefetchError && (
+          <AdminQueryError
+            query={samlDetails}
+            message="Couldn’t refresh the app settings."
+          />
+        )}
+        <SamlAppDetail
+          key={selectedSaml.id}
+          application={{ ...selectedSaml, ...samlDetails.data }}
+          provider={samlProvider}
+          teams={teams}
+          onDeleted={() => onSelect()}
+        />
+      </>
     );
   }
 
@@ -174,13 +213,7 @@ export function SsoApps({
               : `${rows.length} apps`
             : null}
         </p>
-        <Button
-          size="sm"
-          onClick={() => {
-            setSecret(undefined);
-            onSelect("new");
-          }}
-        >
+        <Button size="sm" onClick={() => onSelect("new")}>
           <Plus /> Add an app
         </Button>
       </div>

@@ -1,7 +1,16 @@
-import { and, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  lte,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import { required } from "../../shared/invariant";
-import { isPrivilegedScope } from "../../shared/oidc";
 import { avatarUrl } from "../auth/avatar";
 import type { Database } from "../db/client";
 import type { OidcAuditDetail } from "../db/json";
@@ -25,6 +34,7 @@ import type { AppEnv } from "../env";
 import { hashToken, randomToken } from "../lib/crypto";
 import { createId } from "../lib/ids";
 import { groupValues } from "../sso/access";
+import { clientRules } from "./client-rules";
 import {
   ACCESS_TOKEN_TTL_MS,
   AUTHORIZATION_CODE_TTL_MS,
@@ -32,9 +42,8 @@ import {
   MAX_GROUP_CLAIMS,
   REFRESH_TOKEN_TTL_MS,
 } from "./constants";
-import { OidcError } from "./errors";
+import { OidcError, oidcError } from "./errors";
 import { oidcIssuer, signIdToken } from "./keys";
-import { selfRegisteredScopes } from "./mcp-clients";
 import { coveredScopes } from "./scopes";
 
 const ABANDONED_CLIENT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -104,62 +113,6 @@ export async function grantableScopes(
     .limit(1);
 
   return user ? coveredScopes(user, scopes) : [];
-}
-
-/**
- * Scopes a code or refresh token already carries, checked against what the
- * client may still hold. Unlike a request, an empty list stays empty.
- */
-function validateGrantedScopes(client: OidcClient, scopes: string[]) {
-  if (!scopes.length) return scopes;
-
-  if (client.registration !== "admin") return selfRegisteredScopes(scopes);
-
-  if (scopes.some((scope) => !client.allowedScopes.includes(scope))) {
-    throw new OidcError(
-      "invalid_scope",
-      "One or more granted scopes are no longer allowed"
-    );
-  }
-
-  return scopes;
-}
-
-export function validateRequestedScopes(
-  client: OidcClient,
-  requested: string[]
-): string[] {
-  // Self-registered clients are MCP clients: OAuth only, no identity scopes.
-  if (client.registration !== "admin") return selfRegisteredScopes(requested);
-  const unique = [...new Set(requested)];
-
-  if (!unique.includes("openid")) {
-    throw new OidcError("invalid_scope", "The openid scope is required");
-  }
-
-  if (unique.some((scope) => !client.allowedScopes.includes(scope))) {
-    throw new OidcError(
-      "invalid_scope",
-      "One or more requested scopes are not allowed"
-    );
-  }
-
-  return unique;
-}
-
-/**
- * Whether a request may go straight back to the app: it is trusted, or the
- * person approved these scopes before. Never when it asks for mail or
- * administration; the person sees that request every time.
- */
-export function consentMaySkip(
-  client: Pick<OidcClient, "trusted">,
-  scopes: readonly string[],
-  hasExistingGrant: boolean
-) {
-  if (scopes.some(isPrivilegedScope)) return false;
-
-  return client.trusted || hasExistingGrant;
 }
 
 export async function hasGrant(
@@ -280,6 +233,17 @@ export async function finishAuthorizationRequest(
     );
   }
 
+  // Either answer goes to the redirect only while the app is on and still
+  // registers it; otherwise it ends on the error page.
+  const client = await findEnabledClient(db, request.clientId);
+
+  if (!client.redirectUris.includes(request.redirectUri)) {
+    throw new OidcError(
+      "invalid_request",
+      "The registered redirect URI has changed"
+    );
+  }
+
   if (!input.approved) {
     await insertOidcAudit(db, {
       eventType: "authorization.denied",
@@ -294,6 +258,32 @@ export async function finishAuthorizationRequest(
     );
   }
 
+  // The app still sends people back here, so whatever fails now goes back
+  // to it as an OAuth error (RFC 6749 4.1.2.1) rather than leave it waiting
+  // for an answer that never comes.
+  try {
+    return await approveAuthorizationRequest(db, client, {
+      ...request,
+      userId: input.userId,
+    });
+  } catch (error) {
+    const failed = oidcError(error);
+
+    return authorizationErrorRedirect(
+      request.redirectUri,
+      failed.code,
+      request.state,
+      failed.message
+    );
+  }
+}
+
+/** An approved request's consent and code, once its app is known to take the answer. */
+async function approveAuthorizationRequest(
+  db: Database,
+  client: OidcClient,
+  request: typeof oidcAuthorizationRequests.$inferSelect & { userId: string }
+) {
   if (!request.authTime) {
     throw new OidcError(
       "invalid_request",
@@ -301,22 +291,13 @@ export async function finishAuthorizationRequest(
     );
   }
 
-  const client = await findEnabledClient(db, request.clientId);
-
-  if (!client.redirectUris.includes(request.redirectUri)) {
-    throw new OidcError(
-      "invalid_request",
-      "The registered redirect URI has changed"
-    );
-  }
-
-  await assertUserCanUseClient(db, client, input.userId);
+  await assertUserCanUseClient(db, client, request.userId);
 
   // What the person may not grant was shown to them as unavailable, and is left out.
   const scopes = await grantableScopes(
     db,
-    input.userId,
-    validateRequestedScopes(client, request.scopes)
+    request.userId,
+    clientRules(client).requestedScopes(request.scopes)
   );
 
   const now = new Date();
@@ -327,7 +308,7 @@ export async function finishAuthorizationRequest(
     .where(
       and(
         eq(oidcGrants.clientId, request.clientId),
-        eq(oidcGrants.userId, input.userId)
+        eq(oidcGrants.userId, request.userId)
       )
     )
     .limit(1);
@@ -340,7 +321,7 @@ export async function finishAuthorizationRequest(
     .insert(oidcGrants)
     .values({
       clientId: request.clientId,
-      userId: input.userId,
+      userId: request.userId,
       scopes: grantedScopes,
       grantedAt: now,
       updatedAt: now,
@@ -353,13 +334,12 @@ export async function finishAuthorizationRequest(
   const redirectTo = await issueAuthorizationCode(db, {
     ...request,
     scopes,
-    userId: input.userId,
     authTime: request.authTime,
   });
 
   await insertOidcAudit(db, {
     eventType: "authorization.approved",
-    subjectUserId: input.userId,
+    subjectUserId: request.userId,
     clientId: request.clientId,
     detail: { scopes: grantedScopes },
   });
@@ -417,14 +397,14 @@ export async function resumeAuthorizationRequest(
   const scopes = await grantableScopes(
     db,
     request.userId,
-    validateRequestedScopes(client, request.scopes)
+    clientRules(client).requestedScopes(request.scopes)
   );
 
   const existingGrant = await hasGrant(db, client.id, request.userId, scopes);
 
   if (
     !request.forceConsent &&
-    consentMaySkip(client, request.scopes, existingGrant)
+    clientRules(client).consentMaySkip(request.scopes, existingGrant)
   ) {
     const [consumed] = await db
       .delete(oidcAuthorizationRequests)
@@ -592,7 +572,11 @@ export async function exchangeAuthorizationCode(
   }
 
   assertSameResource(authorizationCode.resource, input.resource);
-  const scopes = validateGrantedScopes(input.client, authorizationCode.scopes);
+
+  const scopes = clientRules(input.client).grantedScopes(
+    authorizationCode.scopes
+  );
+
   await assertUserCanUseClient(db, input.client, authorizationCode.userId);
 
   const prepared = await prepareTokenSet(db, env, {
@@ -1101,7 +1085,7 @@ export async function exchangeRefreshToken(
 
   assertSameResource(stored.resource, input.resource);
   await assertUserCanUseClient(db, input.client, stored.userId);
-  validateGrantedScopes(input.client, stored.scopes);
+  clientRules(input.client).grantedScopes(stored.scopes);
 
   const prepared = await prepareTokenSet(db, env, {
     client: input.client,
@@ -1180,39 +1164,83 @@ export async function exchangeRefreshToken(
   return prepared.response;
 }
 
+/**
+ * The one check of an OAuth access token, wherever one is presented:
+ * unexpired, of an active person, from an enabled client that person may
+ * still use, and one `accepts` takes (the resource it is for, its scopes).
+ * The token with its person and client, or null.
+ */
+export async function validAccessToken(
+  db: Database,
+  rawToken: string,
+  accepts: (token: { resource: string | null; scopes: string[] }) => boolean
+) {
+  if (rawToken.length > 200) return null;
+  const tokenHash = await hashToken(rawToken);
+
+  const [token] = await db
+    .select({
+      clientId: oidcAccessTokens.clientId,
+      familyId: oidcAccessTokens.familyId,
+      scopes: oidcAccessTokens.scopes,
+      resource: oidcAccessTokens.resource,
+      user: {
+        id: users.id,
+        name: users.name,
+        avatarId: users.avatarId,
+        role: users.role,
+        status: users.status,
+        permissions: users.permissions,
+      },
+    })
+    .from(oidcAccessTokens)
+    .innerJoin(users, eq(oidcAccessTokens.userId, users.id))
+    .where(
+      and(
+        eq(oidcAccessTokens.tokenHash, tokenHash),
+        gt(oidcAccessTokens.expiresAt, new Date()),
+        eq(users.status, "active")
+      )
+    )
+    .limit(1);
+
+  if (!token || !accepts(token)) return null;
+
+  try {
+    const client = await findEnabledClient(db, token.clientId);
+    await assertUserCanUseClient(db, client, token.user.id);
+
+    return { ...token, tokenHash, client };
+  } catch {
+    return null;
+  }
+}
+
+/** OIDC UserInfo: the claims an access token for the person's identity (`openid`) reads. */
 export async function userInfoForAccessToken(
   db: Database,
   rawToken: string,
   /** The issuer's origin, where the `picture` is served. */
   origin: string
 ) {
-  const [token] = await db
-    .select({
-      clientId: oidcAccessTokens.clientId,
-      userId: oidcAccessTokens.userId,
-      scopes: oidcAccessTokens.scopes,
-    })
-    .from(oidcAccessTokens)
-    .where(
-      and(
-        eq(oidcAccessTokens.tokenHash, await hashToken(rawToken)),
-        gt(oidcAccessTokens.expiresAt, new Date())
-      )
-    )
-    .limit(1);
+  const token = await validAccessToken(db, rawToken, ({ scopes }) =>
+    scopes.includes("openid")
+  );
 
   if (!token) {
     throw new OidcError("invalid_token", "Access token is invalid", 401);
   }
 
-  const client = await findEnabledClient(db, token.clientId);
-  await assertUserCanUseClient(db, client, token.userId);
-
   return {
-    client,
+    client: token.client,
     claims: {
-      sub: token.userId,
-      ...(await identityClaims(db, { ...token, origin })),
+      sub: token.user.id,
+      ...(await identityClaims(db, {
+        clientId: token.clientId,
+        userId: token.user.id,
+        scopes: token.scopes,
+        origin,
+      })),
     },
   };
 }
@@ -1295,45 +1323,15 @@ export async function cleanupExpiredOidcArtifacts(db: Database) {
           oidcClients.createdAt,
           new Date(now.getTime() - ABANDONED_CLIENT_TTL_MS)
         ),
-        sql`NOT EXISTS (SELECT 1 FROM ${oidcGrants} WHERE ${oidcGrants.clientId} = ${oidcClients.id})`
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(oidcGrants)
+            .where(eq(oidcGrants.clientId, oidcClients.id))
+        )
       )
     ),
   ]);
-}
-
-/**
- * Everything that lets `clientId` act for people: tokens, consents, codes and
- * authorizations in progress; for one person, or for everyone.
- */
-export function clientAccessRevocations(
-  db: Database,
-  clientId: string,
-  userId?: string
-) {
-  const revoke = (
-    table:
-      | typeof oidcAccessTokens
-      | typeof oidcRefreshTokens
-      | typeof oidcGrants
-      | typeof oidcAuthorizationCodes
-      | typeof oidcAuthorizationRequests
-  ) =>
-    db
-      .delete(table)
-      .where(
-        and(
-          eq(table.clientId, clientId),
-          userId ? eq(table.userId, userId) : undefined
-        )
-      );
-
-  return [
-    revoke(oidcAccessTokens),
-    revoke(oidcRefreshTokens),
-    revoke(oidcGrants),
-    revoke(oidcAuthorizationCodes),
-    revoke(oidcAuthorizationRequests),
-  ] as const;
 }
 
 type OidcAuditInput = {

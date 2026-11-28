@@ -35,12 +35,16 @@ const skipped = new Set([
   ".git",
 ]);
 
-function sourceFiles(dir: string): string[] {
+function sourceFiles(dir: string) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     if (skipped.has(entry.name)) return [];
     const full = path.join(dir, entry.name);
 
-    if (entry.isDirectory()) return sourceFiles(full);
+    if (entry.isDirectory()) {
+      const nested: string[] = sourceFiles(full);
+
+      return nested;
+    }
 
     return /\.(?:[cm]?tsx?|[cm]?jsx?)$/u.test(entry.name) ? [full] : [];
   });

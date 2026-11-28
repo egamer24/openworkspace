@@ -2,55 +2,26 @@ import { and, asc, eq, isNotNull, notInArray } from "drizzle-orm";
 
 import { declaredWebhooksSchema } from "../../shared/webhook-declarations";
 import { createDb } from "../db/client";
-import { settings, users, webhookEndpoints } from "../db/schema";
-import { hashToken } from "../lib/crypto";
+import { users, webhookEndpoints } from "../db/schema";
+import { declaredSync } from "../lib/declared-sync";
 import { workspaceWebhookEvents } from "../modules";
-
-/** Hash of the declarations last applied, so isolates skip the writes. */
-const APPLIED_KEY = "webhook_declarations_applied";
-
-let applied: string | undefined;
-let running: Promise<void> | undefined;
 
 /**
  * Keeps the webhook endpoints declared in alchemy.run.ts (the
  * DECLARED_WEBHOOKS secret) in D1, removing declared ones taken out. Runs
  * before events are dispatched, on the admin pages, and hourly.
  */
-export async function syncDeclaredWebhooks(env: Env) {
-  const source = env.DECLARED_WEBHOOKS ?? "[]";
+const declaredWebhooks = declaredSync({
+  key: "webhook_declarations_applied",
+  label: "webhooks",
+  source: (env) => env.DECLARED_WEBHOOKS ?? "[]",
+  apply: applyDeclarations,
+});
 
-  if (applied === source) return;
-  // A failure leaves the endpoints as they were; the next caller retries.
-  running ??= applyDeclarations(env, source)
-    .catch((error) => console.error("Could not apply declared webhooks", error))
-    .finally(() => {
-      running = undefined;
-    });
-  await running;
-}
-
-/** Forgets what this isolate applied; for tests that change DECLARED_WEBHOOKS. */
-export function resetDeclaredWebhooks() {
-  applied = undefined;
-  running = undefined;
-}
+export const syncDeclaredWebhooks = declaredWebhooks.sync;
 
 async function applyDeclarations(env: Env, source: string) {
   const db = createDb(env.DB);
-  const fingerprint = await hashToken(source);
-
-  const [stored] = await db
-    .select({ value: settings.value })
-    .from(settings)
-    .where(eq(settings.key, APPLIED_KEY));
-
-  if (stored?.value === fingerprint) {
-    applied = source;
-
-    return;
-  }
-
   const webhooks = declaredWebhooksSchema.parse(JSON.parse(source));
   const known = workspaceWebhookEvents();
 
@@ -72,7 +43,7 @@ async function applyDeclarations(env: Env, source: string) {
     .orderBy(asc(users.createdAt))
     .limit(1);
 
-  if (!owner) return;
+  if (!owner) return "waiting";
   const now = new Date();
   await db.batch([
     db.delete(webhookEndpoints).where(
@@ -109,13 +80,7 @@ async function applyDeclarations(env: Env, source: string) {
         })
         .onConflictDoUpdate({ target: webhookEndpoints.id, set: fields });
     }),
-    db
-      .insert(settings)
-      .values({ key: APPLIED_KEY, value: fingerprint, updatedAt: now })
-      .onConflictDoUpdate({
-        target: settings.key,
-        set: { value: fingerprint, updatedAt: now },
-      }),
   ]);
-  applied = source;
+
+  return "applied";
 }

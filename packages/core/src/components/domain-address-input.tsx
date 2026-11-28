@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 
 import {
-  completesListedDomain,
   resolveDomainAddress,
   settleAddressText,
   splitAddressText,
@@ -45,7 +44,7 @@ export function useDomainAddress(domains: readonly string[]) {
     /** Typing keeps the text as is; a paste, autofill or drop settles a full address at once. */
     change(value: string, settle: boolean) {
       setState(
-        settle || completesListedDomain(value, domains)
+        settle
           ? settleAddressText(current, value, domains)
           : { ...current, text: value, rejectedDomain: null }
       );

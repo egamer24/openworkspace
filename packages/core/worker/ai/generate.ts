@@ -13,8 +13,8 @@ export type AiObjectRequest<T> = {
 
 export type AiObjectRunner = <T>(request: AiObjectRequest<T>) => Promise<T>;
 
-export function aiObjectRunner(ai: AiModel): AiObjectRunner {
-  return async (request) => {
+export function aiObjectRunner(ai: AiModel) {
+  const run: AiObjectRunner = async (request) => {
     // The AI SDK loads with the first call; most requests make none.
     const { generateText, Output } = await import("ai");
 
@@ -41,4 +41,6 @@ export function aiObjectRunner(ai: AiModel): AiObjectRunner {
 
     return request.schema.parse(result.output);
   };
+
+  return run;
 }

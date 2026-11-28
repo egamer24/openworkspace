@@ -49,15 +49,15 @@ async function paste(field: Locator, text: string) {
 test("setup with one domain takes the local part beside the fixed domain", async ({
   page,
 }) => {
-  await setupScreen(page, ["example.com"]);
+  await setupScreen(page, ["acme.co"]);
   const email = page.getByRole("textbox", { name: "Email address" });
   await expect(email).toHaveAttribute("autocomplete", "off");
-  await expect(page.getByText("@example.com", { exact: true })).toBeVisible();
+  await expect(page.getByText("@acme.co", { exact: true })).toBeVisible();
   await expect(page.getByText("Your personal mailbox.")).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Domain" })).toHaveCount(0);
 
   // A pasted address on the domain leaves its local part.
-  await paste(email, "ada@example.com");
+  await paste(email, "ada@acme.co");
   await expect(email).toHaveValue("ada");
   await expect(email).not.toHaveAttribute("aria-invalid", "true");
 
@@ -66,17 +66,22 @@ test("setup with one domain takes the local part beside the fixed domain", async
   await expect(email).toHaveValue("ada");
   await expect(email).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByRole("alert")).toHaveText(
-    "gmail.com isn't a workspace mail domain. Use an address at example.com."
+    "gmail.com isn't a workspace mail domain. Use an address at acme.co."
   );
   await expect(page.getByText("Your personal mailbox.")).toHaveCount(0);
 
   // Typing again clears it; a typed address on another domain settles when the field is left.
-  await email.fill("ada@other.test");
+  await email.clear();
+  await email.pressSequentially("ada@acme.com");
+  await expect(email).toHaveValue("ada@acme.com");
+  expect(
+    await email.evaluate((input: HTMLInputElement) => input.checkValidity())
+  ).toBe(false);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.getByLabel("Full name").focus();
   await expect(email).toHaveValue("ada");
   await expect(page.getByRole("alert")).toContainText(
-    "other.test isn't a workspace mail domain"
+    "acme.com isn't a workspace mail domain"
   );
 });
 
@@ -89,7 +94,9 @@ test("setup with several domains picks the domain beside the local part", async 
   await expect(domain).toContainText("@example.com");
 
   // A typed address on a listed domain moves into the picker.
-  await email.fill("ada@example.org");
+  await email.pressSequentially("ada@example.org");
+  await expect(email).toHaveValue("ada@example.org");
+  await email.press("Tab");
   await expect(email).toHaveValue("ada");
   await expect(domain).toContainText("@example.org");
 
@@ -141,4 +148,29 @@ test("inviting a person takes an address on the workspace's domain", async ({
     "gmail.com isn't a workspace mail domain. Use an address at demo.example."
   );
   await expect(invite).toBeDisabled();
+
+  await paste(email, `grace-invite-${test.info().project.name}@demo.example`);
+  await invite.click();
+  const copy = page.getByRole("button", { name: "Copy invitation link" });
+  await expect(copy).toBeVisible();
+  await expect(
+    page.getByText(
+      `One-time link for grace-invite-${test.info().project.name}@demo.example`,
+      { exact: false }
+    )
+  ).toBeVisible();
+
+  // Sam already belongs to this workspace. His failed invite must not offer Grace's link.
+  await email.fill("sam");
+  await expect(copy).toHaveCount(0);
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/admin/invitations") &&
+        response.status() === 409
+    ),
+    invite.click(),
+  ]);
+  await expect(invite).toBeEnabled();
+  await expect(copy).toHaveCount(0);
 });

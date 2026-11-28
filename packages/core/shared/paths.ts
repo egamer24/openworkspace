@@ -20,13 +20,12 @@ export function workerFirstPatterns(prefix: string) {
   return [prefix, `${prefix}/*`];
 }
 
-/** Core's `run_worker_first` patterns: its prefixes, but not the SAML sign-in screen. */
+/** Core's `run_worker_first` patterns: its prefixes. */
 export const coreWorkerFirst = [
   ...workerFirstPatterns(CORE_PATHS.api),
   ...workerFirstPatterns(CORE_PATHS.mcp),
   ...workerFirstPatterns(CORE_PATHS.wellKnown),
   ...workerFirstPatterns(CORE_PATHS.oauth),
-  `!${SAML_LOGIN_PAGE}/*`,
   ...workerFirstPatterns(CORE_PATHS.saml),
   CORE_PATHS.webManifest,
 ];

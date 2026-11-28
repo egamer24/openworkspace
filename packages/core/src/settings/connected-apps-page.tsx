@@ -9,7 +9,6 @@ import {
   ShieldCheck,
   Unplug,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 
@@ -23,14 +22,14 @@ import {
 import { useAuth } from "../auth/auth-context";
 import { formatSessionDate } from "../components/sessions-panel";
 import { Button, buttonVariants } from "../components/ui/button";
+import { DelayedFallback } from "../components/ui/delayed-fallback";
 import { Skeleton } from "../components/ui/skeleton";
 import { useConfirm } from "../hooks/use-confirm";
 import { api, responseJson } from "../lib/api";
 import type { SuccessfulResponse } from "../lib/api";
 import { cn } from "../lib/utils";
 import { clientModules } from "../modules";
-
-const QUERY_KEY = ["connected-apps"] as const;
+import { connectedAppsQuery } from "./settings-queries";
 
 type ConnectedApp = SuccessfulResponse<
   Awaited<ReturnType<(typeof api.api.auth)["connected-apps"]["$get"]>>
@@ -55,7 +54,7 @@ function AppDate({ value }: { value: string | Date }) {
  * An app that asks only for one module's scopes (e.g. a mail app) shows that
  * module's app icon; anything else is an agent or editor.
  */
-function appIcon(app: ConnectedApp): LucideIcon {
+function appIcon(app: ConnectedApp) {
   const modules = new Set(
     app.scopes
       .filter((scope) => scope.group !== "identity")
@@ -151,11 +150,7 @@ export function ConnectedAppsSettings() {
   const { user } = useAuth();
   const { confirm, dialog } = useConfirm();
 
-  const apps = useQuery({
-    queryKey: QUERY_KEY,
-    queryFn: async () =>
-      responseJson(await api.api.auth["connected-apps"].$get()),
-  });
+  const apps = useQuery(connectedAppsQuery);
 
   const disconnect = useMutation({
     mutationFn: async (app: ConnectedApp) =>
@@ -166,7 +161,9 @@ export function ConnectedAppsSettings() {
       ),
     onSuccess: async (_, app) => {
       toast.success(`${app.name} disconnected`);
-      await client.invalidateQueries({ queryKey: QUERY_KEY });
+      await client.invalidateQueries({
+        queryKey: connectedAppsQuery.queryKey,
+      });
     },
     onError: (error) => toast.error(error.message),
   });
@@ -182,108 +179,108 @@ export function ConnectedAppsSettings() {
           title="Apps you approved"
           description="Each can do only what you allowed."
         />
-        {apps.isLoading ? (
-          <LoadingRows />
-        ) : apps.isError ? (
-          <div className="flex items-center justify-between gap-4 px-5 py-6">
-            <p className="text-destructive text-sm">
-              Your connected apps could not be loaded.
-            </p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void apps.refetch()}
-            >
-              Retry
-            </Button>
-          </div>
-        ) : items.length ? (
-          <ul aria-label="Connected apps">
-            {items.map((app) => {
-              const AppIcon = appIcon(app);
+        <DelayedFallback pending={apps.isLoading} fallback={<LoadingRows />}>
+          {apps.isError ? (
+            <div className="flex items-center justify-between gap-4 px-5 py-6">
+              <p className="text-destructive text-sm">
+                Your connected apps could not be loaded.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void apps.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : items.length ? (
+            <ul aria-label="Connected apps">
+              {items.map((app) => {
+                const AppIcon = appIcon(app);
 
-              return (
-                <li
-                  key={app.clientId}
-                  aria-label={app.name}
-                  className="border-border/70 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 border-t px-5 py-4 first:border-t-0 @md:grid-cols-[auto_minmax(0,1fr)_auto]"
-                >
-                  <span className="bg-surface-sunken text-muted-foreground ring-border/80 grid size-10 shrink-0 place-items-center rounded-lg ring-1">
-                    <AppIcon className="size-4.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="truncate font-medium">{app.name}</p>
-                    {app.host ? (
-                      <p className="text-muted-foreground truncate font-mono text-[0.6875rem]">
-                        {app.host}
-                      </p>
-                    ) : null}
-                    <div className="text-muted-foreground mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <CalendarClock className="size-3.5 shrink-0" />
-                        Connected <AppDate value={app.grantedAt} />
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <History className="size-3.5 shrink-0" />
-                        {app.lastUsedAt ? (
-                          <>
-                            Last used <AppDate value={app.lastUsedAt} />
-                          </>
-                        ) : (
-                          "Not used yet"
-                        )}
-                      </span>
-                    </div>
-                    <GrantedScopes name={app.name} scopes={app.scopes} />
-                  </div>
-                  {/* Narrow: under the details. Wide: its own column. */}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="col-start-2 mt-3 justify-self-start @md:col-start-3 @md:row-start-1 @md:mt-0.5"
-                    aria-label={`Disconnect ${app.name}`}
-                    disabled={disconnect.isPending}
-                    onClick={async () => {
-                      if (
-                        await confirm({
-                          title: `Disconnect ${app.name}?`,
-                          description: `${app.name} loses access to your account at once. To use it again, connect it and approve it again.`,
-                          action: "Disconnect",
-                          destructive: true,
-                        })
-                      ) {
-                        disconnect.mutate(app);
-                      }
-                    }}
+                return (
+                  <li
+                    key={app.clientId}
+                    aria-label={app.name}
+                    className="border-border/70 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 border-t px-5 py-4 first:border-t-0 @md:grid-cols-[auto_minmax(0,1fr)_auto]"
                   >
-                    {disconnect.isPending &&
-                    disconnect.variables?.clientId === app.clientId ? (
-                      <LoaderCircle className="animate-spin" />
-                    ) : (
-                      <Unplug />
-                    )}
-                    Disconnect
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <AdminListEmpty Icon={Plug} title="No apps connected">
-            When you let an AI agent, an editor or a mail app use your account,
-            it shows up here, and you can disconnect it at any time.
-            <Link
-              to="/settings/mcp"
-              className={cn(
-                buttonVariants({ variant: "outline", size: "sm" }),
-                "mx-auto mt-4 flex w-fit"
-              )}
-            >
-              <Bot /> Connect an AI agent
-            </Link>
-          </AdminListEmpty>
-        )}
+                    <span className="bg-surface-sunken text-muted-foreground ring-border/80 grid size-10 shrink-0 place-items-center rounded-lg ring-1">
+                      <AppIcon className="size-4.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">{app.name}</p>
+                      {app.host ? (
+                        <p className="text-muted-foreground truncate font-mono text-[0.6875rem]">
+                          {app.host}
+                        </p>
+                      ) : null}
+                      <div className="text-muted-foreground mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          <CalendarClock className="size-3.5 shrink-0" />
+                          Connected <AppDate value={app.grantedAt} />
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          <History className="size-3.5 shrink-0" />
+                          {app.lastUsedAt ? (
+                            <>
+                              Last used <AppDate value={app.lastUsedAt} />
+                            </>
+                          ) : (
+                            "Not used yet"
+                          )}
+                        </span>
+                      </div>
+                      <GrantedScopes name={app.name} scopes={app.scopes} />
+                    </div>
+                    {/* Narrow: under the details. Wide: its own column. */}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="col-start-2 mt-3 justify-self-start @md:col-start-3 @md:row-start-1 @md:mt-0.5"
+                      aria-label={`Disconnect ${app.name}`}
+                      disabled={disconnect.isPending}
+                      onClick={async () => {
+                        if (
+                          await confirm({
+                            title: `Disconnect ${app.name}?`,
+                            description: `${app.name} loses access to your account at once. To use it again, connect it and approve it again.`,
+                            action: "Disconnect",
+                            destructive: true,
+                          })
+                        ) {
+                          disconnect.mutate(app);
+                        }
+                      }}
+                    >
+                      {disconnect.isPending &&
+                      disconnect.variables?.clientId === app.clientId ? (
+                        <LoaderCircle className="animate-spin" />
+                      ) : (
+                        <Unplug />
+                      )}
+                      Disconnect
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <AdminListEmpty Icon={Plug} title="No apps connected">
+              When you let an AI agent, an editor or a mail app use your
+              account, it shows up here, and you can disconnect it at any time.
+              <Link
+                to="/settings/mcp"
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "sm" }),
+                  "mx-auto mt-4 flex w-fit"
+                )}
+              >
+                <Bot /> Connect an AI agent
+              </Link>
+            </AdminListEmpty>
+          )}
+        </DelayedFallback>
       </div>
 
       {user?.role === "admin" ? (

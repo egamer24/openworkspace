@@ -286,42 +286,62 @@ describe("team managers and the people on teams", () => {
       .object({ teamId: z.string() })
       .parse(await created.json());
 
-    const team = (members: { userId: string; canSend: boolean }[]) => ({
+    const team = (json: {
+      everyone?: boolean;
+      members?: {
+        added?: { userId: string; canSend: boolean }[];
+        removed?: string[];
+      };
+    }) => ({
       method: "PATCH",
-      json: {
-        name: "Finance",
-        slug: "finance",
-        description: null,
-        everyone: false,
-        members,
-      },
+      json,
     });
 
     const admin = { userId: adminId, canSend: true };
 
     // Taking the administrator off (or changing their rights) is refused.
-    await expectStatus(403, cookie, `/api/admin/teams/${teamId}`, team([]));
     await expectStatus(
       403,
       cookie,
       `/api/admin/teams/${teamId}`,
-      team([{ userId: adminId, canSend: false }])
+      team({ members: { removed: [adminId] } })
     );
-    // Adding someone they could manage, the administrator left as is, is not.
+    await expectStatus(
+      403,
+      cookie,
+      `/api/admin/teams/${teamId}`,
+      team({ members: { added: [{ userId: adminId, canSend: false }] } })
+    );
+    // Adding someone they could manage, the administrator listed as is, is not.
     await expectStatus(
       200,
       cookie,
       `/api/admin/teams/${teamId}`,
-      team([admin, { userId: member, canSend: true }])
+      team({ members: { added: [admin, { userId: member, canSend: true }] } })
     );
     // Nor may they make it a team for everyone, or delete it with the administrator on it.
-    await expectStatus(403, cookie, `/api/admin/teams/${teamId}`, {
-      ...team([admin]),
-      json: { ...team([admin]).json, everyone: true },
-    });
+    await expectStatus(
+      403,
+      cookie,
+      `/api/admin/teams/${teamId}`,
+      team({ everyone: true })
+    );
     await expectStatus(403, cookie, `/api/admin/teams/${teamId}`, {
       method: "DELETE",
     });
+
+    // Nor create one with the administrator on it, or one for everyone.
+    await Promise.all(
+      [
+        { members: [admin], everyone: false, slug: "audit" },
+        { members: [], everyone: true, slug: "all-hands" },
+      ].map(({ slug, ...members }) =>
+        expectStatus(403, cookie, "/api/admin/teams", {
+          method: "POST",
+          json: { name: slug, slug, description: null, ...members },
+        })
+      )
+    );
 
     expect(
       await env.DB.prepare(
@@ -332,6 +352,141 @@ describe("team managers and the people on teams", () => {
     ).toMatchObject({
       results: [adminId, member].toSorted().map((id) => ({ user_id: id })),
     });
+  });
+
+  it("change a person's teams by what was ticked, keeping a team added meanwhile", async () => {
+    const ann = await invite("Ann", "ann@example.test");
+
+    const [design, sales, ops] = await Promise.all(
+      ["ann-design", "ann-sales", "ann-ops"].map(async (slug) => {
+        const created = await call(adminCookie, "/api/admin/teams", {
+          method: "POST",
+          json: { name: slug, slug, description: null, members: [] },
+        });
+
+        expect(created.status).toBe(201);
+
+        return z.object({ teamId: z.string() }).parse(await created.json())
+          .teamId;
+      })
+    );
+
+    const change = (add: string[], remove: string[]) => ({
+      method: "PATCH",
+      json: { add, remove },
+    });
+
+    const path = `/api/admin/teams/person/${ann}`;
+
+    await expectStatus(200, adminCookie, path, change([ops], []));
+    // Another admin puts Ann on Sales from the team's page.
+    await expectStatus(200, adminCookie, `/api/admin/teams/${sales}`, {
+      method: "PATCH",
+      json: { members: { added: [{ userId: ann, canSend: false }] } },
+    });
+    // Then one who opened Ann's page before that ticks Design, unticks Ops.
+    await expectStatus(200, adminCookie, path, change([design], [ops]));
+
+    expect(
+      await env.DB.prepare(
+        "SELECT team_id, can_send FROM team_members WHERE user_id = ? ORDER BY team_id"
+      )
+        .bind(ann)
+        .all()
+    ).toMatchObject({
+      results: [
+        { team_id: design, can_send: 1 },
+        { team_id: sales, can_send: 0 },
+      ].toSorted((a, b) => a.team_id.localeCompare(b.team_id)),
+    });
+
+    // Re-adding a team they are on keeps their send rights.
+    await expectStatus(200, adminCookie, path, change([sales], []));
+    expect(
+      await env.DB.prepare(
+        "SELECT can_send FROM team_members WHERE user_id = ? AND team_id = ?"
+      )
+        .bind(ann, sales)
+        .first()
+    ).toEqual({ can_send: 0 });
+
+    // A team both added and removed, or Everyone, is refused.
+    await expectStatus(400, adminCookie, path, change([design], [design]));
+    await expectStatus(400, adminCookie, path, change(["team_everyone"], []));
+  });
+});
+
+describe("a team's handle in use", () => {
+  const teamInput = (slug: string) => ({
+    name: slug,
+    slug,
+    description: null,
+    members: [],
+  });
+
+  /** Runs `request` while every write of `event` on teams fails, not over a constraint. */
+  async function withFailingTeams<T>(
+    event: "INSERT" | "UPDATE",
+    request: () => Promise<T>
+  ) {
+    await env.DB.prepare(
+      `CREATE TRIGGER failing_teams BEFORE ${event} ON teams BEGIN SELECT RAISE(ABORT, 'teams are read-only'); END`
+    ).run();
+
+    try {
+      return await request();
+    } finally {
+      await env.DB.prepare("DROP TRIGGER failing_teams").run();
+    }
+  }
+
+  it("is a 409, and no other failure is", async () => {
+    const created = await call(adminCookie, "/api/admin/teams", {
+      method: "POST",
+      json: teamInput("support"),
+    });
+
+    expect(created.status).toBe(201);
+
+    const { teamId } = z
+      .object({ teamId: z.string() })
+      .parse(await created.json());
+
+    const other = await call(adminCookie, "/api/admin/teams", {
+      method: "POST",
+      json: teamInput("sales"),
+    });
+
+    expect(other.status).toBe(201);
+    await other.body?.cancel();
+
+    const taken = await call(adminCookie, "/api/admin/teams", {
+      method: "POST",
+      json: teamInput("support"),
+    });
+
+    expect(taken.status).toBe(409);
+    expect(await taken.json()).toMatchObject({
+      error: { message: "Team handle is already in use" },
+    });
+    await expectStatus(409, adminCookie, `/api/admin/teams/${teamId}`, {
+      method: "PATCH",
+      json: { slug: "sales" },
+    });
+
+    // A write that fails otherwise is the server's error, not a handle in use.
+    await withFailingTeams("INSERT", () =>
+      expectStatus(500, adminCookie, "/api/admin/teams", {
+        method: "POST",
+        json: teamInput("marketing"),
+      })
+    );
+    await withFailingTeams("UPDATE", () =>
+      expectStatus(500, adminCookie, `/api/admin/teams/${teamId}`, {
+        method: "PATCH",
+        json: { name: "Help" },
+      })
+    );
   });
 });
 
@@ -355,7 +510,7 @@ describe("the last administrator", () => {
       db
         .update(users)
         .set({ role: "member" })
-        .where(and(eq(users.id, id), anotherActiveAdministratorRemains(id)))
+        .where(and(eq(users.id, id), anotherActiveAdministratorRemains(db, id)))
         .returning({ id: users.id });
 
     // Two demotions that each saw the other administrator, run one after the other.

@@ -1,3 +1,4 @@
+import { waitUntil } from "cloudflare:workers";
 import type { Context } from "hono";
 
 import type { AppEnv } from "../env";
@@ -10,7 +11,7 @@ export type ImageType = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
 export function sniffImageType<Type extends ImageType>(
   bytes: Uint8Array,
   allowed: readonly Type[]
-): Type | null {
+) {
   const starts = (signature: number[], offset = 0) =>
     signature.every((byte, index) => bytes[offset + index] === byte);
 
@@ -80,28 +81,10 @@ export async function deleteStoredImage(env: Env, key: string) {
 const RESIZED_CACHE = "openworkspace:resized-images";
 const RESIZED_TTL_SECONDS = 365 * 24 * 60 * 60;
 
-async function openResizedCache() {
-  try {
-    return await caches.open(RESIZED_CACHE);
-  } catch {
-    return null;
-  }
-}
-
 function resizedCacheRequest(key: string, size: number, format: SquareFormat) {
   return new Request(
     `https://resized-images.openworkspace.invalid/v1/${encodeURIComponent(key)}?size=${size}&format=${encodeURIComponent(format)}`
   );
-}
-
-function inBackground(c: Context<AppEnv>, work: Promise<unknown>) {
-  const guarded = work.catch(() => undefined);
-
-  try {
-    c.executionCtx.waitUntil(guarded);
-  } catch {
-    // No execution context (in-process calls): the promise still runs.
-  }
 }
 
 /** The output formats `serveStoredImage` resizes to. */
@@ -163,7 +146,7 @@ export async function serveStoredImage(
   const immutable = "public, max-age=31536000, immutable";
   // A resize made here before is served without the binding. The object is
   // still checked (a cheap HEAD), so a removed photo stops being served at once.
-  const cache = input.size ? await openResizedCache() : null;
+  const cache = input.size ? await caches.open(RESIZED_CACHE) : null;
 
   const cacheRequest = input.size
     ? resizedCacheRequest(input.key, input.size, input.format)
@@ -185,7 +168,9 @@ export async function serveStoredImage(
 
     await hit.body.cancel();
 
-    if (cache && cacheRequest) inBackground(c, cache.delete(cacheRequest));
+    if (cache && cacheRequest) {
+      waitUntil(cache.delete(cacheRequest).catch(() => undefined));
+    }
   }
 
   const stored = async () => {
@@ -227,17 +212,18 @@ export async function serveStoredImage(
 
   if (resized) {
     if (cache && cacheRequest) {
-      inBackground(
-        c,
-        cache.put(
-          cacheRequest,
-          new Response(resized.slice(), {
-            headers: {
-              "content-type": input.format,
-              "cache-control": `max-age=${RESIZED_TTL_SECONDS}`,
-            },
-          })
-        )
+      waitUntil(
+        cache
+          .put(
+            cacheRequest,
+            new Response(resized.slice(), {
+              headers: {
+                "content-type": input.format,
+                "cache-control": `max-age=${RESIZED_TTL_SECONDS}`,
+              },
+            })
+          )
+          .catch(() => undefined)
       );
     }
 

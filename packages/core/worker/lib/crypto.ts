@@ -1,30 +1,16 @@
-export function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/[=]+$/u, "");
+export function bytesToBase64Url(bytes: Uint8Array) {
+  return bytes.toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
-export function base64UrlToBytes(value: string): Uint8Array {
-  const padded = value
-    .replaceAll("-", "+")
-    .replaceAll("_", "/")
-    .padEnd(Math.ceil(value.length / 4) * 4, "=");
-
-  const binary = atob(padded);
-
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+export function base64UrlToBytes(value: string) {
+  return Uint8Array.fromBase64(value, { alphabet: "base64url" });
 }
 
-export function randomToken(byteLength = 32): string {
+export function randomToken(byteLength = 32) {
   return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(byteLength)));
 }
 
-export async function hashToken(value: string): Promise<string> {
+export async function hashToken(value: string) {
   const encoded = new TextEncoder().encode(value);
   const digest = await crypto.subtle.digest("SHA-256", encoded);
 

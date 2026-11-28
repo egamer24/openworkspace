@@ -3,17 +3,14 @@ import { z } from "zod";
 import { consumeInOrder } from "./lib/queue";
 import {
   BackchannelLogoutError,
+  backchannelLogoutJobSchema,
   deliverBackchannelLogout,
 } from "./oidc/backchannel-logout";
 import { requestScimSync, syncScimConnection } from "./scim/sync";
 
 const identitySyncJobSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("scim-sync"), connectionId: z.string().min(1) }),
-  z.object({
-    type: z.literal("backchannel-logout"),
-    clientId: z.string().min(1),
-    userId: z.string().min(1),
-  }),
+  backchannelLogoutJobSchema,
 ]);
 
 /** The identity-sync queue keeps SSO applications in step with the workspace: SCIM provisioning and back-channel logout. */

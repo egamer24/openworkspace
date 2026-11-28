@@ -1,11 +1,18 @@
+import { z } from "zod";
+
 import { isOidcScopeName } from "../../shared/oidc";
 import type { IdentityScope, OidcScope } from "../../shared/oidc";
+import { samlNameIdFormats } from "../../shared/saml";
 import type { SamlNameIdFormat } from "../../shared/saml";
 import {
   oidcClientDefaults,
   pkceRequired,
   samlAppDefaults,
 } from "../../shared/sso-defaults";
+import {
+  isAllowedOidcClientRedirectUri,
+  isAllowedOidcRedirectUri,
+} from "../../shared/sso-fields";
 import type {
   AdminOidcClient,
   AdminSamlApplication,
@@ -79,7 +86,7 @@ export const microsoftSamlAttributes = {
     "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname",
 };
 
-export function newOidcApp(): OidcAppInput {
+export function newOidcApp() {
   return {
     name: "",
     clientType: oidcClientDefaults.clientType,
@@ -96,7 +103,7 @@ export function newOidcApp(): OidcAppInput {
   };
 }
 
-export function newSamlApp(): SamlAppInput {
+export function newSamlApp() {
   return {
     name: "",
     entityId: "",
@@ -114,7 +121,7 @@ export function newSamlApp(): SamlAppInput {
   };
 }
 
-export function oidcAppFromClient(client: AdminOidcClient): OidcAppInput {
+export function oidcAppFromClient(client: AdminOidcClient) {
   return {
     name: client.name,
     clientType: client.clientType,
@@ -133,7 +140,7 @@ export function oidcAppFromClient(client: AdminOidcClient): OidcAppInput {
 
 export function samlAppFromApplication(
   application: AdminSamlApplicationDetails
-): SamlAppInput {
+) {
   return {
     name: application.name,
     entityId: application.entityId,
@@ -153,9 +160,7 @@ export function samlAppFromApplication(
   };
 }
 
-function accessTeamInputs(
-  teams: { teamId: string; sentAs: string | null }[]
-): AccessTeamInput[] {
+function accessTeamInputs(teams: { teamId: string; sentAs: string | null }[]) {
   return teams.map((team) => ({
     teamId: team.teamId,
     sentAs: team.sentAs ?? "",
@@ -234,67 +239,163 @@ export function samlPayload(input: SamlAppInput) {
   };
 }
 
-/** Why the app cannot be saved yet, in words the Save button can show. */
-export function oidcSaveProblems(input: OidcAppInput) {
-  const problems: string[] = [];
+/** A check of the form: when `fails`, the words the Save button shows. */
+type Check<T> = { fails: (input: T) => boolean; path: string; message: string };
 
-  if (input.name.trim().length < 2) problems.push("Give the app a name");
-
-  if (!input.accessTeams.length) problems.push("Choose who may sign in");
-
-  if (!input.redirectUri.trim()) problems.push("Add the app's redirect URL");
-
-  const redirects = lines(
-    [
-      input.redirectUri,
-      input.extraRedirectUris,
-      input.postLogoutRedirectUris,
-    ].join("\n")
-  );
-
-  if (redirects.some((uri) => !isHttpsUrl(uri) || uri.includes("#"))) {
-    problems.push("Redirect URLs must start with https:// and have no #");
-  }
-
-  if (
-    input.backchannelLogoutUri.trim() &&
-    !input.backchannelLogoutUri.trim().startsWith("https://")
-  ) {
-    problems.push("The sign-out notification URL must start with https://");
-  }
-
-  return problems;
+/**
+ * The app as its form holds it, checked: each problem in words the Save
+ * button can show, under the field it is about.
+ */
+function appFormSchema<T>(fields: z.ZodType<T, T>, checks: Check<T>[]) {
+  return fields.superRefine((input, context) => {
+    for (const check of checks) {
+      if (check.fails(input)) {
+        context.addIssue({
+          code: "custom",
+          path: [check.path],
+          message: check.message,
+        });
+      }
+    }
+  });
 }
 
-export function samlSaveProblems(input: SamlAppInput) {
-  const problems: string[] = [];
+const accessTeamsField = z.array(
+  z.object({ teamId: z.string(), sentAs: z.string() })
+);
 
-  if (input.name.trim().length < 2) problems.push("Give the app a name");
+export const oidcSettingsSchema = appFormSchema<OidcAppInput>(
+  z.object({
+    name: z.string(),
+    clientType: z.enum(["public", "confidential"]),
+    accessTeams: accessTeamsField,
+    redirectUri: z.string(),
+    extraRedirectUris: z.string(),
+    postLogoutRedirectUris: z.string(),
+    allowedOrigins: z.string(),
+    allowedScopes: z.array(
+      z.custom<OidcScope>((value) => isOidcScopeName(String(value)))
+    ),
+    trusted: z.boolean(),
+    enabled: z.boolean(),
+    requirePkce: z.boolean(),
+    backchannelLogoutUri: z.string(),
+  }),
+  [
+    {
+      fails: (input) => input.name.trim().length < 2,
+      path: "name",
+      message: "Give the app a name",
+    },
+    {
+      fails: (input) => !input.redirectUri.trim(),
+      path: "redirectUri",
+      message: "Add the app's redirect URL",
+    },
+    {
+      fails: (input) =>
+        lines(
+          [
+            input.redirectUri,
+            input.extraRedirectUris,
+            input.postLogoutRedirectUris,
+          ].join("\n")
+        ).some((uri) => !isAllowedOidcClientRedirectUri(uri)),
+      path: "extraRedirectUris",
+      message:
+        "Redirect URLs must start with https:// (or be the app's own scheme, like myapp://callback) and have no #",
+    },
+    {
+      fails: (input) =>
+        Boolean(input.backchannelLogoutUri.trim()) &&
+        !input.backchannelLogoutUri.trim().startsWith("https://"),
+      path: "backchannelLogoutUri",
+      message: "The sign-out notification URL must start with https://",
+    },
+  ]
+);
 
-  if (!input.accessTeams.length) problems.push("Choose who may sign in");
+export const samlSettingsSchema = appFormSchema<SamlAppInput>(
+  z.object({
+    name: z.string(),
+    entityId: z.string(),
+    acsUrl: z.string(),
+    nameIdFormat: z.enum(samlNameIdFormats),
+    accessTeams: accessTeamsField,
+    emailAttributeName: z.string(),
+    nameAttributeName: z.string(),
+    groupsAttributeName: z.string(),
+    firstNameAttributeName: z.string(),
+    lastNameAttributeName: z.string(),
+    signResponse: z.boolean(),
+    requireSignedAuthnRequests: z.boolean(),
+    spSigningCertificate: z.string(),
+    allowIdpInitiated: z.boolean(),
+    enabled: z.boolean(),
+  }),
+  [
+    {
+      fails: (input) => input.name.trim().length < 2,
+      path: "name",
+      message: "Give the app a name",
+    },
+    {
+      fails: (input) => !input.entityId.trim(),
+      path: "entityId",
+      message: "Add the app's entity ID",
+    },
+    {
+      fails: (input) => /\s/u.test(input.entityId.trim()),
+      path: "entityId",
+      message: "The entity ID cannot contain spaces",
+    },
+    {
+      fails: (input) => !input.acsUrl.trim(),
+      path: "acsUrl",
+      message: "Add the app's sign-in reply (ACS) URL",
+    },
+    {
+      fails: (input) =>
+        Boolean(input.acsUrl.trim()) && !isHttpsUrl(input.acsUrl.trim()),
+      path: "acsUrl",
+      message: "The ACS URL must start with https://",
+    },
+    {
+      fails: (input) =>
+        !input.emailAttributeName.trim() || !input.nameAttributeName.trim(),
+      path: "emailAttributeName",
+      message: "Name the email and name attributes under Advanced",
+    },
+    {
+      fails: (input) =>
+        input.requireSignedAuthnRequests && !input.spSigningCertificate.trim(),
+      path: "spSigningCertificate",
+      message:
+        "Paste the app's signing certificate, or stop requiring signed requests",
+    },
+  ]
+);
 
-  if (!input.entityId.trim()) problems.push("Add the app's entity ID");
-  else if (/\s/u.test(input.entityId.trim())) {
-    problems.push("The entity ID cannot contain spaces");
-  }
+const accessRequired = {
+  path: ["accessTeams"],
+  message: "Choose who may sign in",
+};
 
-  if (!input.acsUrl.trim()) {
-    problems.push("Add the app's sign-in reply (ACS) URL");
-  } else if (!isHttpsUrl(input.acsUrl.trim())) {
-    problems.push("The ACS URL must start with https://");
-  }
+export const oidcAppSchema = oidcSettingsSchema.refine(
+  (input) => input.accessTeams.length > 0,
+  accessRequired
+);
 
-  if (!input.emailAttributeName.trim() || !input.nameAttributeName.trim()) {
-    problems.push("Name the email and name attributes under Advanced");
-  }
+export const samlAppSchema = samlSettingsSchema.refine(
+  (input) => input.accessTeams.length > 0,
+  accessRequired
+);
 
-  if (input.requireSignedAuthnRequests && !input.spSigningCertificate.trim()) {
-    problems.push(
-      "Paste the app's signing certificate, or stop requiring signed requests"
-    );
-  }
-
-  return problems;
+/** Why the app's form cannot be saved yet, in words the Save button can show. */
+export function saveProblems<T>(schema: z.ZodType<T, T>, input: T) {
+  return (
+    schema.safeParse(input).error?.issues.map((issue) => issue.message) ?? []
+  );
 }
 
 type TestSignIn = {
@@ -308,26 +409,26 @@ type TestSignIn = {
  * otherwise open the app, since only the app can start the flow.
  */
 export function testSignIn(input: {
-  /** OIDC: the first redirect URL. SAML: the ACS URL. */
-  appUrl: string;
+  /** OIDC redirect URLs, or the ACS URL for SAML. */
+  appUrls: readonly string[];
   launchUrl?: string | null;
   allowIdpInitiated?: boolean;
-}): TestSignIn | null {
+}) {
   if (input.launchUrl && input.allowIdpInitiated) {
     return {
       url: input.launchUrl,
       hint: "Signs you in to the app straight from here, as yourself.",
-    };
+    } satisfies TestSignIn;
   }
 
-  try {
-    return {
-      url: new URL(input.appUrl).origin,
-      hint: "Opens the app. Choose its single sign-on option; you should come back signed in.",
-    };
-  } catch {
-    return null;
-  }
+  const webUrl = input.appUrls.find(isAllowedOidcRedirectUri);
+
+  if (!webUrl) return null;
+
+  return {
+    url: new URL(webUrl).origin,
+    hint: "Opens the app. Choose its single sign-on option; you should come back signed in.",
+  } satisfies TestSignIn;
 }
 
 export type SsoAppRow =

@@ -10,7 +10,11 @@ export type {
   MailboxDelivery,
 } from "./workspace";
 
-export { hasWorkspacePermission, workspaceIconPath } from "./workspace";
+export {
+  hasWorkspacePermission,
+  isAliasTarget,
+  workspaceIconPath,
+} from "./workspace";
 
 export type { WebhookEventDeclaration } from "./webhooks";
 

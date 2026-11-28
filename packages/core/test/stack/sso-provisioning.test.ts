@@ -17,7 +17,7 @@ import { poll } from "../../testing/poll.ts";
 import type { createOidcClientSchema } from "../../worker/admin/schemas.ts";
 import { createDb } from "../../worker/db/client.ts";
 import { hashToken, randomToken } from "../../worker/lib/crypto.ts";
-import { userBackchannelSessions } from "../../worker/oidc/backchannel-logout.ts";
+import { endOidcSessions } from "../../worker/oidc/backchannel-logout.ts";
 
 useFreshWorkspace();
 
@@ -280,6 +280,14 @@ beforeAll(async () => {
   adminId = required(state.users[0], "the workspace has no users").id;
 });
 
+/** The apps a person holds a session at that hear when it ends. */
+async function signedInApps(db: ReturnType<typeof createDb>, userId: string) {
+  return (await endOidcSessions(db, { userId })).logouts.map((logout) => ({
+    clientId: logout.clientId,
+    userId: logout.userId,
+  }));
+}
+
 describe("access by team", () => {
   it("lets in the access teams' members and tells the app which of those teams they are in", async () => {
     const admins = await team("Grafana administrators", "grafana-admins", [
@@ -380,8 +388,8 @@ describe("access by team", () => {
     );
 
     await send(`/api/admin/teams/person/${person.userId}`, {
-      method: "PUT",
-      body: { teamIds: [crew] },
+      method: "PATCH",
+      body: { add: [crew], remove: [] },
     });
     expect(
       (await signIn(person.cookie, client, "openid groups")).groups
@@ -389,9 +397,9 @@ describe("access by team", () => {
 
     const everyone = await worker.fetch(
       new Request(`${issuer}/api/admin/teams/person/${person.userId}`, {
-        method: "PUT",
+        method: "PATCH",
         headers: { cookie: adminCookie, "content-type": "application/json" },
-        body: JSON.stringify({ teamIds: ["team_everyone"] }),
+        body: JSON.stringify({ add: ["team_everyone"], remove: [] }),
       })
     );
 
@@ -399,8 +407,8 @@ describe("access by team", () => {
     await everyone.json();
 
     await send(`/api/admin/teams/person/${person.userId}`, {
-      method: "PUT",
-      body: { teamIds: [] },
+      method: "PATCH",
+      body: { add: [], remove: [crew] },
     });
     expect(await authorizeError(person.cookie, client.clientId)).toBe(
       "access_denied"
@@ -432,15 +440,31 @@ describe("access by team", () => {
 
     await signIn(person.cookie, client, "openid");
     const db = createDb(env.DB);
-    expect(await userBackchannelSessions(db, person.userId)).toEqual([
+    expect(await signedInApps(db, person.userId)).toEqual([
       { clientId: client.clientId, userId: person.userId },
     ]);
 
+    // Someone else is at the login page of an app: that sign-in names
+    // nobody yet, and no change of access ends it.
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO oidc_authorization_requests
+         (id, client_id, user_id, status, redirect_uri, scopes, code_challenge, expires_at)
+       VALUES ('req_at_login', ?, NULL, 'awaiting_login', 'https://rp.example.test/callback', '["openid"]', 'x', ?)`
+    )
+      .bind(client.clientId, now + 60_000)
+      .run();
+
     await send(`/api/admin/teams/${pilots}`, {
       method: "PATCH",
-      body: teamInput("Pilots", "pilots", []),
+      body: { members: { removed: [person.userId] } },
     });
-    expect(await userBackchannelSessions(db, person.userId)).toEqual([]);
+    expect(await signedInApps(db, person.userId)).toEqual([]);
+    expect(
+      await env.DB.prepare(
+        "SELECT id FROM oidc_authorization_requests WHERE id = 'req_at_login'"
+      ).first()
+    ).toEqual({ id: "req_at_login" });
     expect(await authorizeError(person.cookie, client.clientId)).toBe(
       "access_denied"
     );
@@ -448,20 +472,37 @@ describe("access by team", () => {
     // Joining again lets them back in.
     await send(`/api/admin/teams/${pilots}`, {
       method: "PATCH",
-      body: teamInput("Pilots", "pilots", [person.userId]),
+      body: { members: { added: [{ userId: person.userId, canSend: true }] } },
     });
     await signIn(person.cookie, client, "openid");
 
-    // Taking the team off the app does the same.
+    // Taking the team off the app does the same, and the app hears it
+    // where it listened until this edit moved its address. The logout of
+    // leaving the team arrives first.
+    await poll(
+      () => backchannel.length,
+      (count) => count > 0,
+      { timeout: 20_000 }
+    );
+    backchannel = [];
     await send(`/api/admin/oidc-clients/${client.clientId}`, {
       method: "PATCH",
       body: clientInput({
         name: "Logbook",
         accessTeams: [],
-        backchannelLogoutUri: "https://rp.example.test/backchannel",
+        backchannelLogoutUri: "https://rp.example.test/moved",
       }),
     });
-    expect(await userBackchannelSessions(db, person.userId)).toEqual([]);
+    expect(await signedInApps(db, person.userId)).toEqual([]);
+    // Only the old address is listened to here: one sent to the new one
+    // would never be seen.
+    expect(
+      await poll(
+        () => backchannel.length,
+        (count) => count > 0,
+        { timeout: 20_000 }
+      )
+    ).toBeGreaterThan(0);
     expect(await authorizeError(person.cookie, client.clientId)).toBe(
       "access_denied"
     );
@@ -512,7 +553,7 @@ describe("OIDC back-channel logout", () => {
 
     await signIn(person.cookie, client, "openid");
     const db = createDb(env.DB);
-    const sessions = await userBackchannelSessions(db, person.userId);
+    const sessions = await signedInApps(db, person.userId);
     expect(sessions).toEqual([
       { clientId: client.clientId, userId: person.userId },
     ]);
@@ -522,7 +563,7 @@ describe("OIDC back-channel logout", () => {
       body: { status: "disabled" },
     });
     // Disabling revoked every token, so the session list is read before that.
-    expect(await userBackchannelSessions(db, person.userId)).toEqual([]);
+    expect(await signedInApps(db, person.userId)).toEqual([]);
 
     // The workspace's identity-sync queue delivers the logout to the app.
     const delivered = await poll(
@@ -552,10 +593,10 @@ describe("OIDC back-channel logout", () => {
 
     backchannelStatus = 400;
     expect(
-      await hooks.call(
-        "sso.deliverBackchannelLogout",
-        required(sessions[0], "no back-channel session")
-      )
+      await hooks.call("sso.deliverBackchannelLogout", {
+        ...required(sessions[0], "no back-channel session"),
+        uri: "https://rp.example.test/backchannel",
+      })
     ).toMatchObject({ retryable: false });
   });
 
@@ -593,9 +634,10 @@ const scimResourceType = z.enum(["Users", "Groups"]);
 
 /**
  * A minimal in-memory SCIM 2.0 service provider on `host`, answering the
- * Worker's requests there for the rest of the test.
+ * Worker's requests there that carry `token` for the rest of the test;
+ * the ids it hands out start with `host`.
  */
-function fakeScim(host: string) {
+function fakeScim(host: string, token = "scim-token", path = "/scim/v2") {
   const resources = {
     Users: new Map<string, ScimResource>(),
     Groups: new Map<string, ScimResource>(),
@@ -607,18 +649,19 @@ function fakeScim(host: string) {
   let nextId = 1;
 
   internet.handle(async (request) => {
-    if (request.target.hostname !== host) return undefined;
     const url = request.target;
 
-    if (request.headers.get("authorization") !== "Bearer scim-token") {
+    if (url.hostname !== host || !url.pathname.startsWith(`${path}/`)) {
+      return undefined;
+    }
+
+    if (request.headers.get("authorization") !== `Bearer ${token}`) {
       unauthorized.push(`${request.method} ${url.pathname}`);
 
       return Response.json({ detail: "Unauthorized" }, { status: 401 });
     }
 
-    const [, resourceType, id] = url.pathname
-      .replace(/^\/scim\/v2/u, "")
-      .split("/");
+    const [, resourceType, id] = url.pathname.slice(path.length).split("/");
 
     const type = scimResourceType.parse(resourceType);
     const store = resources[type];
@@ -650,7 +693,7 @@ function fakeScim(host: string) {
         return Response.json({ detail: "Exists" }, { status: 409 });
       }
 
-      const created = { ...body, id: `remote-${nextId++}` };
+      const created = { ...body, id: `${host}-${nextId++}` };
       store.set(created.id, created);
 
       return Response.json(created, { status: 201 });
@@ -663,10 +706,13 @@ function fakeScim(host: string) {
     }
 
     if (request.method === "PUT") {
-      store.set(id, {
-        ...scimResourceSchema.parse(await request.json()),
-        id,
-      });
+      const body = scimResourceSchema.parse(await request.json());
+
+      if (body[nameField] === rejectUserName) {
+        return Response.json({ detail: "Invalid name" }, { status: 400 });
+      }
+
+      store.set(id, { ...body, id });
     }
 
     if (request.method === "PATCH") {
@@ -700,7 +746,7 @@ function fakeScim(host: string) {
       rejectUserName = userName;
     },
     seedUser(userName: string) {
-      const id = `remote-${nextId++}`;
+      const id = `${host}-${nextId++}`;
       resources.Users.set(id, { id, userName, active: true });
 
       return id;
@@ -722,6 +768,103 @@ describe("SCIM provisioning", () => {
           .first("n"),
       (leased) => !leased
     );
+  });
+
+  it("accepts an empty directory and rejects unrelated successful responses", async () => {
+    const baseUrl = "https://probe.example.test";
+    let answer = Response.json({ totalResults: 0 });
+    internet.handle((request) =>
+      request.target.hostname === "probe.example.test"
+        ? answer.clone()
+        : undefined
+    );
+    const check = () => hooks.call("sso.testScim", baseUrl, "scim-token");
+
+    expect(await check()).toEqual({ reachable: true, error: null });
+    answer = Response.json({});
+    expect(await check()).toMatchObject({
+      reachable: false,
+      error: expect.stringContaining("SCIM list"),
+    });
+  });
+
+  it("pauses provisioning with sign-in and retains the last completed sync", async () => {
+    const remote = fakeScim("paused.example.test");
+
+    const { clientId } = await api(
+      "/api/admin/oidc-clients",
+      {
+        body: clientInput({
+          enabled: false,
+          accessTeams: [{ teamId: "team_everyone" }],
+        }),
+      },
+      createdClientSchema
+    );
+
+    const app = `/api/admin/oidc-clients/${clientId}`;
+    const path = `${app}/provisioning`;
+    await send(path, {
+      method: "PUT",
+      body: {
+        enabled: true,
+        baseUrl: "https://paused.example.test/scim/v2",
+        token: "scim-token",
+      },
+    });
+
+    const id = required(
+      await env.DB.prepare(
+        "SELECT id FROM scim_connections WHERE oidc_client_id = ?"
+      )
+        .bind(clientId)
+        .first<string>("id"),
+      "missing connection"
+    );
+
+    expect(await send(path, {})).toMatchObject({
+      provisioning: { paused: true, syncing: false, lastSuccessAt: null },
+    });
+
+    const manual = await worker.fetch(
+      new Request(`${issuer}${path}/sync`, {
+        method: "POST",
+        headers: { cookie: adminCookie },
+      })
+    );
+
+    expect(manual.status).toBe(400);
+    expect(remote.log).toEqual([]);
+
+    await send(app, { method: "PATCH", body: { enabled: true } });
+
+    const status = z.object({
+      provisioning: z.object({
+        lastSyncAt: z.string().nullable(),
+        lastSuccessAt: z.string().nullable(),
+      }),
+    });
+
+    const {
+      provisioning: { lastSyncAt, lastSuccessAt },
+    } = await poll(
+      () => api(path, {}, status),
+      (reply) => reply.provisioning.lastSuccessAt !== null
+    );
+
+    expect(lastSuccessAt).not.toBeNull();
+    expect(remote.users.size).toBeGreaterThan(0);
+    await send(app, { method: "PATCH", body: { enabled: false } });
+    // A job requested before sign-in was disabled can still be delivered.
+    await env.DB.prepare(
+      "UPDATE scim_connections SET sync_requested_at = ? WHERE id = ?"
+    )
+      .bind(Date.now(), id)
+      .run();
+    expect(await syncScimConnection(id, false)).toBe("skipped");
+    expect(await send(path, {})).toMatchObject({
+      provisioning: { paused: true, syncing: false, lastSyncAt, lastSuccessAt },
+    });
   });
 
   it("creates, updates, and deactivates people and groups", async () => {
@@ -768,6 +911,20 @@ describe("SCIM provisioning", () => {
     );
 
     expect(await syncScimConnection(connectionId)).toBe("done");
+
+    const status = () =>
+      send(`/api/admin/oidc-clients/${client.clientId}/provisioning`, {});
+
+    expect(await status()).toMatchObject({
+      provisioning: { users: 2, groups: 1, syncing: false, lastError: null },
+    });
+    // A request waiting for its queue consumer has no lease yet.
+    await env.DB.prepare(
+      "UPDATE scim_connections SET sync_requested_at = last_sync_at + 1 WHERE id = ?"
+    )
+      .bind(connectionId)
+      .run();
+    expect(await status()).toMatchObject({ provisioning: { syncing: true } });
     const remoteUsers = [...scim.users.values()];
     expect(remoteUsers).toHaveLength(2);
     expect(
@@ -803,7 +960,7 @@ describe("SCIM provisioning", () => {
     // Ada leaving the team deactivates her there and drops her from the group.
     await send(`/api/admin/teams/${engineering}`, {
       method: "PATCH",
-      body: teamInput("Engineering", "engineering", [alan.userId]),
+      body: { members: { removed: [ada.userId] } },
     });
     await syncScimConnection(connectionId);
     expect(scim.log).toEqual(["PATCH /Users/:id", "PUT /Groups/:id"]);
@@ -813,6 +970,33 @@ describe("SCIM provisioning", () => {
       (id) => id !== undefined && scim.users.get(id)?.active === false
     );
     expect(scim.groups.get(group.id)?.members).toHaveLength(1);
+
+    // The application lost the membership and changed both accounts locally.
+    const adaRemote = required(
+      remoteUsers.find((user) => user.externalId === ada.userId),
+      "Ada was provisioned"
+    );
+
+    scim.users.set(adaRemote.id, { ...adaRemote, active: true });
+    scim.users.set(alanRemoteId, {
+      ...scim.users.get(alanRemoteId),
+      id: alanRemoteId,
+      active: false,
+    });
+    scim.groups.set(group.id, { ...group, members: [] });
+    await send(`/api/admin/oidc-clients/${client.clientId}/provisioning/sync`, {
+      method: "POST",
+    });
+    await syncScimConnection(connectionId);
+    expect(scim.users.get(adaRemote.id)?.active).toBe(false);
+    expect(scim.users.get(alanRemoteId)?.active).toBe(true);
+    expect(
+      scim.groups.get(group.id)?.members?.map((member) => member.value)
+    ).toEqual([alanRemoteId]);
+
+    scim.log.length = 0;
+    await syncScimConnection(connectionId);
+    expect(scim.log).toEqual([]);
 
     const state = await api(
       "/api/admin/state",
@@ -920,6 +1104,69 @@ describe("SCIM provisioning", () => {
     );
     expect(connection?.lease_until).toBeNull();
 
+    // The refusal is remembered: the same payload isn't sent again (it would
+    // spend the run's requests before the groups), even once the application
+    // would take it, and is still reported.
+    scim.rejectUser(undefined);
+    scim.log.length = 0;
+    await syncScimConnection(connectionId);
+    expect(scim.log).not.toContain("POST /Users");
+    expect(scim.users.size).toBe(1);
+
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT last_error FROM scim_connections WHERE id = ?"
+        )
+          .bind(connectionId)
+          .first<{ last_error: string }>()
+      )?.last_error
+    ).toMatch(/^1 change rejected\. dorothy@example\.test: POST \/Users/u);
+
+    // "Sync now" asks again.
+    await send(`/api/admin/oidc-clients/${client.clientId}/provisioning/sync`, {
+      method: "POST",
+    });
+
+    // Waits for the queue's run or makes its own.
+    await poll(
+      async () => {
+        await syncScimConnection(connectionId);
+
+        return scim.users.size;
+      },
+      (size) => size >= 2,
+      { interval: 50 }
+    );
+
+    expect(
+      [...scim.users.values()].map((user) => user.userName).sort()
+    ).toEqual(["dorothy@example.test", "katherine@example.test"]);
+
+    // A change of someone the application holds that it refuses leaves them
+    // in their groups.
+    const katherineId = required(
+      [...scim.users.values()].find(
+        (user) => user.userName === "katherine@example.test"
+      ),
+      "Katherine is provisioned"
+    ).id;
+
+    scim.rejectUser("katherine@example.test");
+    await env.DB.prepare("UPDATE users SET name = ? WHERE id = ?")
+      .bind("Katherine G. Johnson", ok.userId)
+      .run();
+    await syncScimConnection(connectionId);
+
+    const [payroll] = [...scim.groups.values()];
+    expect(payroll?.members?.map((member) => member.value)).toContain(
+      katherineId
+    );
+    expect(scim.users.get(katherineId)?.displayName).not.toBe(
+      "Katherine G. Johnson"
+    );
+    scim.rejectUser(undefined);
+
     await env.DB.prepare(
       "UPDATE scim_connections SET lease_until = ? WHERE id = ?"
     )
@@ -932,5 +1179,335 @@ describe("SCIM provisioning", () => {
     )
       .bind(connectionId)
       .run();
+  });
+
+  it("retries and continues a large removal, then skips a covered job", async () => {
+    fakeScim("crowd.example.test");
+
+    const client = await api(
+      "/api/admin/oidc-clients",
+      { body: clientInput({ name: "Crowd" }) },
+      createdClientSchema
+    );
+
+    await send(`/api/admin/oidc-clients/${client.clientId}/provisioning`, {
+      method: "PUT",
+      body: {
+        enabled: false,
+        baseUrl: "https://crowd.example.test/scim/v2",
+        token: "scim-token",
+      },
+    });
+
+    const { id: connectionId } = required(
+      await env.DB.prepare(
+        "SELECT id FROM scim_connections WHERE oidc_client_id = ?"
+      )
+        .bind(client.clientId)
+        .first<{ id: string }>(),
+      "provisioning has no connection"
+    );
+
+    // People it once provisioned, all gone from the workspace since.
+    await env.DB.batch(
+      Array.from({ length: 205 }, (_, index) =>
+        env.DB.prepare(
+          "INSERT INTO scim_resources (connection_id, kind, local_id, remote_id, hash) VALUES (?, 'user', ?, ?, 'sent')"
+        ).bind(connectionId, `usr_gone_${index}`, `remote-gone-${index}`)
+      )
+    );
+
+    // Deliver attempts directly so a real queue consumer cannot win the retry.
+    await env.DB.prepare(
+      "UPDATE scim_connections SET enabled = 1, sync_requested_at = ? WHERE id = ?"
+    )
+      .bind(Date.now(), connectionId)
+      .run();
+    let unavailable = true;
+    internet.handle((request) =>
+      request.target.hostname === "crowd.example.test" && unavailable
+        ? new Response(null, { status: 503 })
+        : undefined
+    );
+    await expect(syncScimConnection(connectionId, false)).rejects.toThrow();
+    unavailable = false;
+    expect(await syncScimConnection(connectionId, false)).toBe("more");
+    // Its continuation may also run on the real identity-sync queue.
+    await poll(
+      async () => {
+        await syncScimConnection(connectionId, false);
+
+        return env.DB.prepare(
+          "SELECT sync_requested_at FROM scim_connections WHERE id = ?"
+        )
+          .bind(connectionId)
+          .first("sync_requested_at");
+      },
+      (pending) => pending === null
+    );
+    expect(await syncScimConnection(connectionId, false)).toBe("skipped");
+    expect(
+      await env.DB.prepare(
+        "SELECT (SELECT count(*) FROM scim_resources WHERE connection_id = ?1) AS left_over, last_error FROM scim_connections WHERE id = ?1"
+      )
+        .bind(connectionId)
+        .first()
+    ).toEqual({ left_over: 0, last_error: null });
+  });
+
+  it("reprovisions people and groups when the SCIM host or organization changes", async () => {
+    const oldServer = fakeScim("old-wiki.example.test");
+    const firstOrg = fakeScim("wiki.example.net", "new-scim-token");
+
+    const newServer = fakeScim(
+      "wiki.example.net",
+      "new-scim-token",
+      "/org-b/scim/v2"
+    );
+
+    const orgUrl = "https://wiki.example.net/org-b/scim/v2";
+    const ada = await activePerson("Ada Byron", "ada.byron@example.test");
+    const alan = await activePerson("Alan Kay", "alan.kay@example.test");
+    const wiki = await team("Wiki", "wiki", [ada.userId, alan.userId]);
+
+    const input = clientInput({
+      name: "Wiki",
+      accessTeams: [{ teamId: wiki }],
+    });
+
+    const client = await api(
+      "/api/admin/oidc-clients",
+      { body: input },
+      createdClientSchema
+    );
+
+    const provisioningPath = `/api/admin/oidc-clients/${client.clientId}/provisioning`;
+
+    await send(provisioningPath, {
+      method: "PUT",
+      body: {
+        enabled: true,
+        baseUrl: "https://old-wiki.example.test/scim/v2",
+        token: "scim-token",
+      },
+    });
+
+    const { id: connectionId } = required(
+      await env.DB.prepare(
+        "SELECT id FROM scim_connections WHERE oidc_client_id = ?"
+      )
+        .bind(client.clientId)
+        .first<{ id: string }>(),
+      "provisioning has no connection"
+    );
+
+    await syncScimConnection(connectionId);
+    expect(oldServer.users.size).toBe(2);
+    expect(oldServer.groups.size).toBe(1);
+
+    // The old token is never sent to the new server.
+    const kept = await worker.fetch(
+      new Request(`${issuer}${provisioningPath}`, {
+        method: "PUT",
+        headers: { cookie: adminCookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          enabled: true,
+          baseUrl: "https://wiki.example.net/scim/v2",
+        }),
+      })
+    );
+
+    expect(kept.status).toBe(400);
+
+    internet.handle((request) =>
+      request.target.hostname === "login.example.test"
+        ? new Response("<html>Sign in</html>")
+        : undefined
+    );
+
+    const invalid = await worker.fetch(
+      new Request(`${issuer}${provisioningPath}`, {
+        method: "PUT",
+        headers: { cookie: adminCookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          enabled: true,
+          baseUrl: "https://login.example.test",
+          token: "replacement-token",
+        }),
+      })
+    );
+
+    expect(invalid.status).toBe(400);
+    expect(
+      await env.DB.prepare(
+        "SELECT token, base_url FROM scim_connections WHERE id = ?"
+      )
+        .bind(connectionId)
+        .first()
+    ).toEqual({
+      token: "scim-token",
+      base_url: "https://old-wiki.example.test/scim/v2",
+    });
+
+    await send(provisioningPath, {
+      method: "PUT",
+      body: {
+        enabled: true,
+        baseUrl: "https://wiki.example.net/scim/v2",
+        token: "new-scim-token",
+      },
+    });
+    await syncScimConnection(connectionId);
+
+    expect(firstOrg.users.size).toBe(2);
+    expect(firstOrg.groups.size).toBe(1);
+
+    await send(provisioningPath, {
+      method: "PUT",
+      body: { enabled: true, baseUrl: orgUrl, token: "new-scim-token" },
+    });
+    await syncScimConnection(connectionId);
+
+    expect(
+      [...newServer.users.values()].map((user) => user.userName).sort()
+    ).toEqual(["ada.byron@example.test", "alan.kay@example.test"]);
+
+    const group = required(
+      [...newServer.groups.values()].at(0),
+      "no group on the new server"
+    );
+
+    expect(group.members?.map((member) => member.value).sort()).toEqual(
+      [...newServer.users.keys()].sort()
+    );
+
+    // A trailing slash still points to the same directory.
+    newServer.log.length = 0;
+    await send(provisioningPath, {
+      method: "PUT",
+      body: { enabled: true, baseUrl: `${orgUrl}/` },
+    });
+    await syncScimConnection(connectionId);
+    expect(newServer.log).toEqual([]);
+
+    const adaId = required(
+      [...newServer.users.values()].find(
+        (user) => user.userName === "ada.byron@example.test"
+      ),
+      "Ada is on the new server"
+    ).id;
+
+    // Ada leaves, then the team stops giving access: each change goes to
+    // the new server, for the id it gave.
+    internet.requests.length = 0;
+    await send(`/api/admin/teams/${wiki}`, {
+      method: "PATCH",
+      body: { members: { removed: [ada.userId] } },
+    });
+    await syncScimConnection(connectionId);
+    await send(`/api/admin/oidc-clients/${client.clientId}`, {
+      method: "PATCH",
+      body: { ...input, accessTeams: [{ teamId: "team_everyone" }] },
+    });
+    await syncScimConnection(connectionId);
+
+    const sent = internet.requests.map(
+      (request) => `${request.method} ${request.url}`
+    );
+
+    expect(sent).toContain(`PATCH ${orgUrl}/Users/${adaId}`);
+    expect(sent).toContain(`DELETE ${orgUrl}/Groups/${group.id}`);
+    expect(sent.filter((request) => request.includes("old-wiki"))).toEqual([]);
+    expect(newServer.groups.size).toBe(0);
+    expect(newServer.unauthorized).toEqual([]);
+    expect(oldServer.unauthorized).toEqual([]);
+  });
+
+  it("keeps none of the old server's ids from a run the move overtook", async () => {
+    const oldServer = fakeScim("old-crm.example.test");
+    const newServer = fakeScim("crm.example.net", "new-scim-token");
+
+    const grace = await activePerson(
+      "Grace Hopper",
+      "grace.hopper@example.test"
+    );
+
+    const edsger = await activePerson(
+      "Edsger Dijkstra",
+      "edsger.dijkstra@example.test"
+    );
+
+    const crm = await team("CRM", "crm", [grace.userId, edsger.userId]);
+
+    const client = await api(
+      "/api/admin/oidc-clients",
+      {
+        body: clientInput({ name: "CRM", accessTeams: [{ teamId: crm }] }),
+      },
+      createdClientSchema
+    );
+
+    const provisioningPath = `/api/admin/oidc-clients/${client.clientId}/provisioning`;
+
+    await send(provisioningPath, {
+      method: "PUT",
+      body: {
+        enabled: true,
+        baseUrl: "https://old-crm.example.test/scim/v2",
+        token: "scim-token",
+      },
+    });
+
+    const { id: connectionId } = required(
+      await env.DB.prepare(
+        "SELECT id FROM scim_connections WHERE oidc_client_id = ?"
+      )
+        .bind(client.clientId)
+        .first<{ id: string }>(),
+      "provisioning has no connection"
+    );
+
+    // The move lands while a run is creating people on the old server.
+    let moved = false;
+
+    internet.handle(async (request) => {
+      if (
+        moved ||
+        request.target.hostname !== "old-crm.example.test" ||
+        request.method !== "POST"
+      ) {
+        return undefined;
+      }
+
+      moved = true;
+      await send(provisioningPath, {
+        method: "PUT",
+        body: {
+          enabled: true,
+          baseUrl: "https://crm.example.net/scim/v2",
+          token: "new-scim-token",
+        },
+      });
+
+      return undefined;
+    });
+
+    await syncScimConnection(connectionId);
+    expect(moved).toBe(true);
+    expect(oldServer.users.size).toBeGreaterThan(0);
+
+    const oldIds = () =>
+      env.DB.prepare(
+        "SELECT count(*) AS n FROM scim_resources WHERE remote_id LIKE 'old-crm.%'"
+      ).first("n");
+
+    expect(await oldIds()).toBe(0);
+
+    await syncScimConnection(connectionId);
+    expect(await oldIds()).toBe(0);
+    expect(
+      [...newServer.users.values()].map((user) => user.userName).sort()
+    ).toEqual(["edsger.dijkstra@example.test", "grace.hopper@example.test"]);
+    expect(newServer.groups.size).toBe(1);
   });
 });

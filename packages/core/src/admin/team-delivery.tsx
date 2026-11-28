@@ -1,10 +1,15 @@
 import { Forward, Inbox, Mail, Send, Shuffle } from "lucide-react";
+import { Controller, useWatch } from "react-hook-form";
+import type { Control } from "react-hook-form";
+import { z } from "zod";
 
-import { listPostingCopy, listPostingPolicies } from "../../shared/workspace";
-import type {
-  ListPostingPolicy,
-  MailboxDelivery,
+import {
+  listPostingCopy,
+  listPostingPolicies,
+  mailboxDeliveries,
 } from "../../shared/workspace";
+import type { MailboxDelivery } from "../../shared/workspace";
+import { FieldError } from "../components/ui/field";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { RadioCard, RadioGroup } from "../components/ui/radio-group";
@@ -29,25 +34,6 @@ export function memberCountLabel(count: number) {
   return count === 1 ? "1 member" : `${count} members`;
 }
 
-/** What an address editor holds about delivery; `forwardTo` as typed. */
-export type DeliveryForm = {
-  delivery: MailboxDelivery;
-  listPosting: ListPostingPolicy;
-  aliasOf: string | null;
-  forwardTo: string;
-  catchAll: boolean;
-};
-
-export function deliveryForm(mailbox?: AdminMailbox): DeliveryForm {
-  return {
-    delivery: mailbox?.delivery ?? "inbox",
-    listPosting: mailbox?.listPosting ?? "workspace",
-    aliasOf: mailbox?.aliasOf ?? null,
-    forwardTo: mailbox?.forwardTo?.join(", ") ?? "",
-    catchAll: mailbox?.catchAll ?? false,
-  };
-}
-
 /** The typed forward destinations, one per comma, space or line. */
 export function forwardDestinations(text: string) {
   return text
@@ -56,40 +42,57 @@ export function forwardDestinations(text: string) {
     .filter(Boolean);
 }
 
-/** What the admin API stores for the form: only the fields its delivery uses. */
-export function deliveryInput(form: DeliveryForm) {
+/**
+ * What an address editor holds: its display name and how it delivers, with
+ * `forwardTo` as typed. An alias needs the address it delivers into, a
+ * forward at least one destination.
+ */
+export const addressFormSchema = z
+  .object({
+    displayName: z
+      .string()
+      .trim()
+      .min(2, "Use at least 2 characters")
+      .max(80, "Use at most 80 characters"),
+    delivery: z.enum(mailboxDeliveries),
+    listPosting: z.enum(listPostingPolicies),
+    aliasOf: z.string().nullable(),
+    forwardTo: z.string(),
+    catchAll: z.boolean(),
+  })
+  .refine((form) => form.delivery !== "alias" || Boolean(form.aliasOf), {
+    path: ["aliasOf"],
+    message: "Choose the address it delivers into",
+  })
+  .refine(
+    (form) =>
+      form.delivery !== "forward" ||
+      forwardDestinations(form.forwardTo).length > 0,
+    { path: ["forwardTo"], message: "Add an address to forward to" }
+  );
+
+export type AddressForm = z.input<typeof addressFormSchema>;
+
+export function addressForm(displayName: string, mailbox?: AdminMailbox) {
+  return {
+    displayName: mailbox?.displayName ?? displayName,
+    delivery: mailbox?.delivery ?? "inbox",
+    listPosting: mailbox?.listPosting ?? "workspace",
+    aliasOf: mailbox?.aliasOf ?? null,
+    forwardTo: mailbox?.forwardTo?.join(", ") ?? "",
+    catchAll: mailbox?.catchAll ?? false,
+  } satisfies AddressForm;
+}
+
+/** What the admin API stores of the delivery: only the fields it uses. */
+export function deliveryInput(form: AddressForm) {
   return {
     delivery: form.delivery,
-    listPosting: form.listPosting,
     aliasOf: form.delivery === "alias" ? form.aliasOf : null,
     forwardTo:
       form.delivery === "forward" ? forwardDestinations(form.forwardTo) : null,
     catchAll: form.delivery === "inbox" && form.catchAll,
   };
-}
-
-/** Whether the form differs from what `mailbox` stores. */
-export function deliveryChanged(form: DeliveryForm, mailbox: AdminMailbox) {
-  const input = deliveryInput(form);
-
-  return (
-    input.delivery !== mailbox.delivery ||
-    input.listPosting !== mailbox.listPosting ||
-    input.aliasOf !== mailbox.aliasOf ||
-    (input.forwardTo ?? []).join(",") !== (mailbox.forwardTo ?? []).join(",") ||
-    input.catchAll !== mailbox.catchAll
-  );
-}
-
-/** Whether the form can be saved as it is. */
-export function deliveryComplete(form: DeliveryForm) {
-  if (form.delivery === "alias") return Boolean(form.aliasOf);
-
-  if (form.delivery === "forward") {
-    return forwardDestinations(form.forwardTo).length > 0;
-  }
-
-  return true;
 }
 
 /** Short words for an address's delivery, as address lists show it. */
@@ -198,16 +201,14 @@ const deliveryCopy: Record<
 export function DeliveryFields({
   idPrefix,
   owner,
-  value,
-  onChange,
+  control,
   aliasTargets,
   domain,
   fixed = false,
 }: {
   idPrefix: string;
   owner: "team" | "person";
-  value: DeliveryForm;
-  onChange: (value: DeliveryForm) => void;
+  control: Control<AddressForm>;
   /** Addresses an alias may deliver into: the same team's or person's. */
   aliasTargets: readonly AdminMailbox[];
   /** The address's domain, for the catch-all. */
@@ -215,19 +216,16 @@ export function DeliveryFields({
   /** A primary address keeps its own mailbox; only the catch-all changes. */
   fixed?: boolean;
 }) {
-  const update = (patch: Partial<DeliveryForm>) =>
-    onChange({ ...value, ...patch });
+  const delivery = useWatch({ control, name: "delivery" });
 
   const options = Object.entries(deliveryCopy[owner]).flatMap(
-    ([delivery, copy]) => {
+    ([value, copy]) => {
       if (!copy) return [];
 
       // SAFETY: deliveryCopy's keys are MailboxDelivery values.
-      return [{ value: delivery as MailboxDelivery, ...copy }];
+      return [{ value: value as MailboxDelivery, ...copy }];
     }
   );
-
-  const target = aliasTargets.find((mailbox) => mailbox.id === value.aliasOf);
 
   return (
     <div className="space-y-4">
@@ -235,102 +233,128 @@ export function DeliveryFields({
         <div className="space-y-2">
           {/* oxlint-disable-next-line jsx-a11y/label-has-associated-control -- labels the radio group through aria-labelledby */}
           <Label id={`${idPrefix}-delivery`}>Delivery</Label>
-          <RadioGroup
-            className="sm:grid-cols-2"
-            aria-labelledby={`${idPrefix}-delivery`}
-            value={value.delivery}
-            onValueChange={(delivery: MailboxDelivery) => update({ delivery })}
-          >
-            {options.map(({ value: option, label, description, Icon }) => (
-              <RadioCard
-                key={option}
-                value={option}
-                indicator={false}
-                className="rounded-xl"
+          <Controller
+            control={control}
+            name="delivery"
+            // The fields a delivery needs say what they are missing at once.
+            rules={{ deps: ["aliasOf", "forwardTo"] }}
+            render={({ field }) => (
+              <RadioGroup
+                className="sm:grid-cols-2"
+                aria-labelledby={`${idPrefix}-delivery`}
+                value={field.value}
+                onValueChange={(next: MailboxDelivery) => field.onChange(next)}
               >
-                <Icon className="text-muted-foreground group-data-checked/radio-card:text-primary mt-0.5 size-4 shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-[0.8125rem] font-semibold">
-                    {label}
-                  </span>
-                  <span className="text-muted-foreground block text-xs">
-                    {description}
-                  </span>
-                </span>
-              </RadioCard>
-            ))}
-          </RadioGroup>
+                {options.map(({ value: option, label, description, Icon }) => (
+                  <RadioCard
+                    key={option}
+                    value={option}
+                    indicator={false}
+                    className="rounded-xl"
+                  >
+                    <Icon className="text-muted-foreground group-data-checked/radio-card:text-primary mt-0.5 size-4 shrink-0" />
+                    <span className="min-w-0">
+                      <span className="block text-[0.8125rem] font-semibold">
+                        {label}
+                      </span>
+                      <span className="text-muted-foreground block text-xs">
+                        {description}
+                      </span>
+                    </span>
+                  </RadioCard>
+                ))}
+              </RadioGroup>
+            )}
+          />
         </div>
       )}
-      {value.delivery === "list" ? (
-        <div className="space-y-2">
-          <Label htmlFor={`${idPrefix}-posting`}>Who can write to it</Label>
-          <Select
-            value={value.listPosting}
-            onValueChange={(listPosting) =>
-              update({ listPosting: listPosting ?? "workspace" })
-            }
-          >
-            <SelectTrigger id={`${idPrefix}-posting`} className="w-full">
-              <SelectValue>
-                {listPostingCopy[value.listPosting].label}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent align="start" alignItemWithTrigger={false}>
-              {listPostingPolicies.map((policy) => (
-                <SelectItem key={policy} value={policy}>
-                  {listPostingCopy[policy].label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <p className="text-muted-foreground text-xs">
-            {listPostingCopy[value.listPosting].description} Other senders get a
-            bounce.
-          </p>
-        </div>
+      {delivery === "list" ? (
+        <Controller
+          control={control}
+          name="listPosting"
+          render={({ field }) => (
+            <div className="space-y-2">
+              <Label htmlFor={`${idPrefix}-posting`}>Who can write to it</Label>
+              <Select
+                value={field.value}
+                onValueChange={(next) => field.onChange(next ?? "workspace")}
+              >
+                <SelectTrigger id={`${idPrefix}-posting`} className="w-full">
+                  <SelectValue>
+                    {listPostingCopy[field.value].label}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start" alignItemWithTrigger={false}>
+                  {listPostingPolicies.map((policy) => (
+                    <SelectItem key={policy} value={policy}>
+                      {listPostingCopy[policy].label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {listPostingCopy[field.value].description} Other senders get a
+                bounce.
+              </p>
+            </div>
+          )}
+        />
       ) : null}
-      {value.delivery === "alias" ? (
-        <div className="space-y-2">
-          <Label htmlFor={`${idPrefix}-alias-of`}>Delivers into</Label>
-          <Select
-            value={value.aliasOf ?? ""}
-            onValueChange={(aliasOf) => update({ aliasOf: aliasOf || null })}
-          >
-            <SelectTrigger id={`${idPrefix}-alias-of`} className="w-full">
-              <SelectValue>
-                {target?.address ?? "Choose an address"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent align="start" alignItemWithTrigger={false}>
-              {aliasTargets.map((mailbox) => (
-                <SelectItem key={mailbox.id} value={mailbox.id}>
-                  {mailbox.address}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <p className="text-muted-foreground text-xs">
-            Replies to mail sent here come from this address.
-          </p>
-        </div>
+      {delivery === "alias" ? (
+        <Controller
+          control={control}
+          name="aliasOf"
+          render={({ field, fieldState }) => (
+            <div className="space-y-2">
+              <Label htmlFor={`${idPrefix}-alias-of`}>Delivers into</Label>
+              <Select
+                value={field.value ?? ""}
+                onValueChange={(next) => field.onChange(next || null)}
+              >
+                <SelectTrigger id={`${idPrefix}-alias-of`} className="w-full">
+                  <SelectValue>
+                    {aliasTargets.find((mailbox) => mailbox.id === field.value)
+                      ?.address ?? "Choose an address"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start" alignItemWithTrigger={false}>
+                  {aliasTargets.map((mailbox) => (
+                    <SelectItem key={mailbox.id} value={mailbox.id}>
+                      {mailbox.address}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <FieldError errors={[fieldState.error]} />
+              <p className="text-muted-foreground text-xs">
+                Replies to mail sent here come from this address.
+              </p>
+            </div>
+          )}
+        />
       ) : null}
-      {value.delivery === "forward" ? (
-        <div className="space-y-2">
-          <Label htmlFor={`${idPrefix}-forward-to`}>Forward to</Label>
-          <Input
-            id={`${idPrefix}-forward-to`}
-            value={value.forwardTo}
-            placeholder="name@example.com, other@example.com"
-            onChange={(event) => update({ forwardTo: event.target.value })}
-          />
-          <p className="text-muted-foreground text-xs">
-            Up to five outside addresses. Each gets an email to confirm it, and
-            mail goes to it only once it's confirmed.
-          </p>
-        </div>
+      {delivery === "forward" ? (
+        <Controller
+          control={control}
+          name="forwardTo"
+          render={({ field, fieldState }) => (
+            <div className="space-y-2">
+              <Label htmlFor={`${idPrefix}-forward-to`}>Forward to</Label>
+              <Input
+                {...field}
+                id={`${idPrefix}-forward-to`}
+                placeholder="name@example.com, other@example.com"
+              />
+              <FieldError errors={[fieldState.error]} />
+              <p className="text-muted-foreground text-xs">
+                Up to five outside addresses. Each gets an email to confirm it,
+                and mail goes to it only once it's confirmed.
+              </p>
+            </div>
+          )}
+        />
       ) : null}
-      {value.delivery === "inbox" && domain ? (
+      {delivery === "inbox" && domain ? (
         <label className="bg-surface-sunken/50 ring-border flex items-center justify-between gap-4 rounded-xl px-3.5 py-3 ring-1">
           <span className="min-w-0">
             <span className="block text-[0.8125rem] font-semibold">
@@ -340,9 +364,15 @@ export function DeliveryFields({
               Also gets mail sent to addresses on {domain} that don't exist.
             </span>
           </span>
-          <Switch
-            checked={value.catchAll}
-            onCheckedChange={(catchAll) => update({ catchAll })}
+          <Controller
+            control={control}
+            name="catchAll"
+            render={({ field }) => (
+              <Switch
+                checked={field.value}
+                onCheckedChange={(checked) => field.onChange(checked)}
+              />
+            )}
           />
         </label>
       ) : null}

@@ -131,7 +131,9 @@ describe("OIDC provider", () => {
         { teamId: visibleGroup.teamId, sentAs: "grafana-admins" },
         { teamId: "team_everyone" },
       ],
-      redirectUris: [redirectUri],
+      // Its mobile app gets the code at its own scheme and hands it to the
+      // app's server, as Immich's does.
+      redirectUris: [redirectUri, "app.immich:///oauth-callback"],
       postLogoutRedirectUris: ["https://app.example.test/logout"],
       allowedOrigins: [],
       allowedScopes: ["openid", "profile", "email", "groups", "offline_access"],
@@ -209,6 +211,24 @@ describe("OIDC provider", () => {
 
     expect(rejectedRedirect.status).toBe(400);
     expect(rejectedRedirect.headers.get("location")).toBeNull();
+
+    const toApp = new URL(authorize);
+    toApp.searchParams.set("redirect_uri", "app.immich:///oauth-callback");
+
+    const appCallback = new URL(
+      required(
+        (
+          await worker.fetch(
+            new Request(toApp, { headers: { cookie }, redirect: "manual" })
+          )
+        ).headers.get("location"),
+        "authorize redirects to the app"
+      )
+    );
+
+    expect(appCallback.href).toStartWith("app.immich:///oauth-callback?");
+    expect(appCallback.searchParams.get("state")).toBe("state-value");
+    expect(appCallback.searchParams.get("code")).toBeTruthy();
 
     const authorization = await worker.fetch(
       new Request(authorize, {
@@ -325,12 +345,7 @@ describe("OIDC provider", () => {
             cookie,
             "content-type": "application/json",
           },
-          body: JSON.stringify({
-            name: "Grafana administrators",
-            slug: "grafana-admins",
-            description: null,
-            members: [],
-          }),
+          body: JSON.stringify({ members: { removed: [userId] } }),
         })
       )
     );

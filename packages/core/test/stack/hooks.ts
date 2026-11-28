@@ -1,5 +1,5 @@
 import { env as workerEnv } from "cloudflare:workers";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { poll } from "../../testing/poll.ts";
@@ -15,27 +15,22 @@ import {
   deleteExpiredChallenges,
   recordPasskeyUse,
 } from "../../worker/auth/webauthn.ts";
+import { startBackupRun } from "../../worker/backups/job.ts";
 import { createDb } from "../../worker/db/client.ts";
 import type { Database } from "../../worker/db/client.ts";
-import { mailboxes, users } from "../../worker/db/schema.ts";
+import { mailboxes, scimConnections, users } from "../../worker/db/schema.ts";
 import { installModules, workspaceModules } from "../../worker/modules.ts";
 import {
   BackchannelLogoutError,
   deliverBackchannelLogout,
 } from "../../worker/oidc/backchannel-logout.ts";
-import { cleanupExpiredOidcArtifacts } from "../../worker/oidc/service.ts";
 import {
   syncScimConnection,
   testScimConnection,
 } from "../../worker/scim/sync.ts";
-import {
-  resetDeclaredSsoApps,
-  syncDeclaredSsoApps,
-} from "../../worker/sso/declared-apps.ts";
-import {
-  resetDeclaredWebhooks,
-  syncDeclaredWebhooks,
-} from "../../worker/webhooks/declared.ts";
+import { syncDeclaredSsoApps } from "../../worker/sso/declared-apps.ts";
+import { syncDeclaredWebhooks } from "../../worker/webhooks/declared.ts";
+import { recordFailure } from "../../worker/webhooks/delivery.ts";
 
 /**
  * Core's named test hooks (`hooks.call(name, ...args)`), for what only code
@@ -100,7 +95,7 @@ async function withFailingModule<T>(revoke: () => Promise<T>) {
     {
       name: "failing",
       hooks: {
-        sessionRevoked: (db, session) => failingStatements(db, session.userId),
+        sessionsEnded: failingStatements,
         sessionsRevoked: failingStatements,
       },
     },
@@ -123,39 +118,44 @@ const revocation = {
     withFailingModule(() =>
       revokeUserSession(createDb(env.DB), userId, sessionId)
     ),
-  "revocation.revokeAccessWithFailingModule": ({ env, ctx }, userId: string) =>
-    withFailingModule(() =>
-      revokeUserAccess(env, createDb(env.DB), userId, {
-        defer: (task) => ctx.waitUntil(task),
-      })
-    ),
+  "revocation.revokeAccessWithFailingModule": ({ env }, userId: string) =>
+    withFailingModule(() => revokeUserAccess(env, createDb(env.DB), userId)),
 } satisfies Record<string, TestHook>;
+
+let redeploys = 0;
 
 /**
  * Replaces a binding's value for every later request in this isolate, as
  * a redeploy with other declarations would. Tests put the original back.
+ * A redeploy starts a new isolate, which remembers nothing it applied
+ * (lib/declared-sync.ts); this one does, by its JSON. So each redeploy's
+ * JSON ends in whitespace no earlier one had, and is new to the isolate.
  */
-function rebind(
+function redeploy(
   { env }: HookContext,
   name: "SSO_APPS" | "DECLARED_WEBHOOKS",
-  value: string
+  json: string
 ) {
-  for (const target of [env, workerEnv]) target[name] = value;
+  redeploys += 1;
+  const fresh = `${json}\n${redeploys.toString(2).replaceAll("0", " ").replaceAll("1", "\t")}`;
+
+  for (const target of [env, workerEnv]) target[name] = fresh;
 }
 
 /** SSO, SCIM, back-channel logout, and declared apps/webhooks. */
 const sso = {
   /** Declares these SSO apps (JSON) as alchemy.run.ts would; they apply on the next sync. */
-  "sso.declareApps": (context, json: string) => {
-    rebind(context, "SSO_APPS", json);
-    resetDeclaredSsoApps();
+  "sso.declareApps": (context, json: string) =>
+    redeploy(context, "SSO_APPS", json),
+  "sso.syncDeclaredApps": (context) => {
+    // As a fresh isolate would, without the minute's wait.
+    redeploy(context, "SSO_APPS", context.env.SSO_APPS ?? "[]");
+
+    return syncDeclaredSsoApps(context.env);
   },
-  "sso.syncDeclaredApps": ({ env }) => syncDeclaredSsoApps(env),
   /** Declares these webhook endpoints (JSON); they apply on the next sync. */
-  "sso.declareWebhooks": (context, json: string) => {
-    rebind(context, "DECLARED_WEBHOOKS", json);
-    resetDeclaredWebhooks();
-  },
+  "sso.declareWebhooks": (context, json: string) =>
+    redeploy(context, "DECLARED_WEBHOOKS", json),
   "sso.syncDeclaredWebhooks": ({ env }) => syncDeclaredWebhooks(env),
   "sso.testScim": (_, baseUrl: string, token: string) =>
     testScimConnection(baseUrl, token),
@@ -165,14 +165,30 @@ const sso = {
    */
   "sso.syncScim": ({ env }, connectionId: string, waitForLease = false) =>
     poll(
-      () => syncScimConnection(env, connectionId),
+      async () => {
+        if (waitForLease) {
+          // Request a fresh pass after fixture edits, without racing the live
+          // consumer to enqueue it. With false, deliver the existing job as-is.
+          await createDb(env.DB)
+            .update(scimConnections)
+            .set({ syncRequestedAt: new Date() })
+            .where(
+              and(
+                eq(scimConnections.id, connectionId),
+                isNull(scimConnections.leaseUntil)
+              )
+            );
+        }
+
+        return syncScimConnection(env, connectionId);
+      },
       (result) => result !== "skipped" || !waitForLease,
       { interval: 200 }
     ),
   /** Delivers one back-channel logout; the error, if it failed. */
   "sso.deliverBackchannelLogout": async (
     { env },
-    job: { clientId: string; userId: string }
+    job: { clientId: string; userId: string; uri: string }
   ) => {
     try {
       await deliverBackchannelLogout(env, job);
@@ -198,14 +214,14 @@ const recordedJob = z.object({
 
 /**
  * Runs `run` with a WEBHOOKS queue that records what it is sent; the
- * result, and the events queued once the deferred tasks are done.
+ * result, and the events queued. The deferred tasks (`waitUntil`) call
+ * `send` before their first await, so the events are in by then.
  */
 async function withRecordedWebhooks<T>(
   env: Env,
-  run: (env: Env, defer: (task: Promise<unknown>) => void) => Promise<T>
+  run: (env: Env) => Promise<T>
 ) {
   const events: { eventType: string; mailboxId: string }[] = [];
-  const tasks: Promise<unknown>[] = [];
 
   const noBacklog = { backlogCount: 0, backlogBytes: 0 };
 
@@ -230,12 +246,7 @@ async function withRecordedWebhooks<T>(
     },
   };
 
-  const result = await run(
-    { ...env, WEBHOOKS: webhooks },
-    (task) => void tasks.push(task)
-  );
-
-  await Promise.all(tasks);
+  const result = await run({ ...env, WEBHOOKS: webhooks });
 
   return { result, events };
 }
@@ -280,7 +291,7 @@ const aliasModule = {
             {
               name: "aliases",
               hooks: {
-                mailboxAccessChanged: async (env, defer) => {
+                mailboxAccessChanged: async (env) => {
                   const db = createDb(env.DB);
 
                   for (const [aliasId, userId] of moduleAliases) {
@@ -288,7 +299,7 @@ const aliasModule = {
                     if (await mayStillSend(env, aliasId, userId)) continue;
 
                     // oxlint-disable-next-line eslint/no-await-in-loop -- as above
-                    await deleteMailboxAddress(env, db, aliasId, defer);
+                    await deleteMailboxAddress(env, db, aliasId);
                     moduleAliases.delete(aliasId);
                     lostAliases.push(aliasId);
                   }
@@ -315,7 +326,7 @@ const aliasModule = {
     address: string,
     userId: string
   ) =>
-    withRecordedWebhooks(env, async (recording, defer) => {
+    withRecordedWebhooks(env, async (recording) => {
       const db = createDb(env.DB);
 
       const [target] = await db
@@ -338,8 +349,7 @@ const aliasModule = {
           delivery: "alias",
           aliasOf,
         },
-        userId,
-        defer
+        userId
       );
 
       if ("mailboxId" in created) moduleAliases.set(created.mailboxId, userId);
@@ -389,8 +399,8 @@ const addressHooks = {
   "modules.addressHookCalls": () => addressHookCalls.splice(0),
   /** Deletes an address as the admin API does; the webhook events it queued. */
   "modules.deleteAddress": ({ env }, mailboxId: string) =>
-    withRecordedWebhooks(env, (recording, defer) =>
-      deleteMailboxAddress(recording, createDb(env.DB), mailboxId, defer)
+    withRecordedWebhooks(env, (recording) =>
+      deleteMailboxAddress(recording, createDb(env.DB), mailboxId)
     ),
 } satisfies Record<string, TestHook>;
 
@@ -400,7 +410,10 @@ export const coreHooks = {
   ...sso,
   ...addressHooks,
   ...aliasModule,
-  /** The OIDC cleanup routes run at random; run it now. */
-  "oidc.cleanupExpiredArtifacts": ({ env }) =>
-    cleanupExpiredOidcArtifacts(createDb(env.DB)),
+  /** Records a failed delivery attempt as the queue does; whether it settled. */
+  "webhooks.recordFailure": ({ env }, deliveryId: string, attempt: number) =>
+    recordFailure(env, deliveryId, attempt, new Error("D1 had a bad moment")),
+  /** Starts snapshots at once, as "Run now" and the cron tick can; the ids started. */
+  "backups.startTogether": ({ env }, times: number[]) =>
+    Promise.all(times.map((time) => startBackupRun(env, new Date(time)))),
 } satisfies Record<string, TestHook>;

@@ -272,7 +272,7 @@ describe("connected apps in administration", () => {
     await env.DB.prepare("UPDATE oidc_clients SET created_at = ? WHERE id = ?")
       .bind(Date.now() - 3 * 86_400_000, clientId)
       .run();
-    await hooks.call("oidc.cleanupExpiredArtifacts");
+    await hooks.scheduled();
     expect(
       await env.DB.prepare("SELECT enabled FROM oidc_clients WHERE id = ?")
         .bind(clientId)

@@ -1,12 +1,15 @@
+import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink, LoaderCircle } from "lucide-react";
 import { useId, useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 
 import { buttonVariants, Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { RadioCard, RadioGroup } from "../components/ui/radio-group";
 import { api, responseJson } from "../lib/api";
+import { setFields } from "../lib/form";
 import {
   adminPanelClass,
   AdminPanelBody,
@@ -30,10 +33,11 @@ import {
 import {
   newOidcApp,
   newSamlApp,
+  oidcAppSchema,
   oidcPayload,
-  oidcSaveProblems,
+  samlAppSchema,
   samlPayload,
-  samlSaveProblems,
+  saveProblems,
   testSignIn,
 } from "./sso-app-model";
 import type { OidcAppInput, SamlAppInput } from "./sso-app-model";
@@ -46,7 +50,7 @@ import type { AdminOidcProvider, AdminSamlProvider, AdminTeam } from "./types";
 type Protocol = "oidc" | "saml";
 
 type Created =
-  | { protocol: "oidc"; id: string; clientSecret?: string }
+  | { protocol: "oidc"; id: string }
   | { protocol: "saml"; id: string };
 
 const protocols: {
@@ -76,35 +80,61 @@ export function SsoAppWizard({
   oidcProvider,
   samlProvider,
   teams,
+  onSecret,
   onFinished,
 }: {
   oidcProvider: AdminOidcProvider;
   samlProvider: AdminSamlProvider;
   teams: AdminTeam[];
+  /** A new OIDC app's secret, to be shown once. */
+  onSecret: (secret: string) => void;
   onFinished: (id: string) => void;
 }) {
   const queryClient = useQueryClient();
   const protocolLabel = useId();
   const [protocol, setProtocol] = useState<Protocol | null>(null);
-  const [oidc, setOidc] = useState<OidcAppInput>(() => newOidcApp());
-  const [saml, setSaml] = useState<SamlAppInput>(() => newSamlApp());
+
+  const oidcForm = useForm<OidcAppInput>({
+    resolver: zodResolver(oidcAppSchema),
+    defaultValues: newOidcApp(),
+  });
+
+  const samlForm = useForm<SamlAppInput>({
+    resolver: zodResolver(samlAppSchema),
+    defaultValues: newSamlApp(),
+  });
+
+  const oidc = useWatch({
+    control: oidcForm.control,
+    compute: (values: OidcAppInput) => ({ ...values }),
+  });
+
+  const saml = useWatch({
+    control: samlForm.control,
+    compute: (values: SamlAppInput) => ({ ...values }),
+  });
+
+  const setOidc = (patch: Partial<OidcAppInput>) =>
+    setFields(oidcForm.setValue, patch);
+
+  const setSaml = (patch: Partial<SamlAppInput>) =>
+    setFields(samlForm.setValue, patch);
+
   const [created, setCreated] = useState<Created | null>(null);
 
   const name = protocol === "saml" ? saml.name : oidc.name;
   const label = name.trim() || "the app";
 
   const create = useMutation({
-    mutationFn: async (): Promise<Created> => {
+    mutationFn: async () => {
       if (protocol === "oidc") {
         const result = await responseJson(
           await api.api.admin["oidc-clients"].$post({ json: oidcPayload(oidc) })
         );
 
-        return {
-          protocol: "oidc",
-          id: result.clientId,
-          clientSecret: result.clientSecret,
-        };
+        if (result.clientSecret) onSecret(result.clientSecret);
+
+        return { protocol: "oidc", id: result.clientId } satisfies Created;
       }
 
       const result = await responseJson(
@@ -113,7 +143,7 @@ export function SsoAppWizard({
         })
       );
 
-      return { protocol: "saml", id: result.applicationId };
+      return { protocol: "saml", id: result.applicationId } satisfies Created;
     },
     onSuccess: async (result) => {
       setCreated(result);
@@ -125,9 +155,14 @@ export function SsoAppWizard({
 
   const problems = protocol
     ? protocol === "oidc"
-      ? oidcSaveProblems(oidc)
-      : samlSaveProblems(saml)
+      ? saveProblems(oidcAppSchema, oidc)
+      : saveProblems(samlAppSchema, saml)
     : ["Choose how the app signs people in"];
+
+  const submit =
+    protocol === "saml"
+      ? samlForm.handleSubmit(() => create.mutate())
+      : oidcForm.handleSubmit(() => create.mutate());
 
   if (created) {
     const launchUrl =
@@ -139,7 +174,10 @@ export function SsoAppWizard({
         : null;
 
     const test = testSignIn({
-      appUrl: created.protocol === "oidc" ? oidc.redirectUri : saml.acsUrl,
+      appUrls:
+        created.protocol === "oidc"
+          ? oidcPayload(oidc).redirectUris
+          : [saml.acsUrl],
       launchUrl,
       allowIdpInitiated: saml.allowIdpInitiated,
     });
@@ -150,7 +188,6 @@ export function SsoAppWizard({
           <OidcProviderDetails
             provider={oidcProvider}
             clientId={created.id}
-            clientSecret={created.clientSecret}
             clientType={oidc.clientType}
           />
         ) : (
@@ -224,8 +261,8 @@ export function SsoAppWizard({
               value={name}
               onChange={(event) =>
                 protocol === "oidc"
-                  ? setOidc({ ...oidc, name: event.target.value })
-                  : setSaml({ ...saml, name: event.target.value })
+                  ? setOidc({ name: event.target.value })
+                  : setSaml({ name: event.target.value })
               }
             />
           </Field>
@@ -236,23 +273,23 @@ export function SsoAppWizard({
             <OidcRedirectField
               id="sso-redirect-uri"
               value={oidc.redirectUri}
-              onChange={(redirectUri) => setOidc({ ...oidc, redirectUri })}
+              onChange={(redirectUri) => setOidc({ redirectUri })}
             />
             <OidcScopesField
               value={oidc.allowedScopes}
-              onChange={(allowedScopes) => setOidc({ ...oidc, allowedScopes })}
+              onChange={(allowedScopes) => setOidc({ allowedScopes })}
             />
             <WhoCanSignIn
               teams={teams}
               value={oidc.accessTeams}
               sendTeams={oidc.allowedScopes.includes("groups")}
-              onChange={(accessTeams) => setOidc({ ...oidc, accessTeams })}
+              onChange={(accessTeams) => setOidc({ accessTeams })}
             />
             <AdvancedSection>
               <OidcAdvancedFields
                 input={oidc}
                 creating
-                onChange={(patch) => setOidc({ ...oidc, ...patch })}
+                onChange={(patch) => setOidc(patch)}
               />
             </AdvancedSection>
           </>
@@ -267,7 +304,7 @@ export function SsoAppWizard({
             />
             <SamlConnectionFields
               input={saml}
-              onChange={(patch) => setSaml({ ...saml, ...patch })}
+              onChange={(patch) => setSaml(patch)}
             />
             <WhoCanSignIn
               teams={teams}
@@ -275,14 +312,14 @@ export function SsoAppWizard({
               sendTeams={Boolean(saml.groupsAttributeName.trim())}
               sendTeamsHelp={`They go in the "${saml.groupsAttributeName.trim() || "groups"}" attribute.`}
               onSendTeamsChange={(on) =>
-                setSaml({ ...saml, groupsAttributeName: on ? "groups" : "" })
+                setSaml({ groupsAttributeName: on ? "groups" : "" })
               }
-              onChange={(accessTeams) => setSaml({ ...saml, accessTeams })}
+              onChange={(accessTeams) => setSaml({ accessTeams })}
             />
             <AdvancedSection>
               <SamlAdvancedFields
                 input={saml}
-                onChange={(patch) => setSaml({ ...saml, ...patch })}
+                onChange={(patch) => setSaml(patch)}
               />
             </AdvancedSection>
           </>
@@ -292,7 +329,7 @@ export function SsoAppWizard({
         <SaveProblems problems={problems} />
         <Button
           disabled={problems.length > 0 || create.isPending}
-          onClick={() => create.mutate()}
+          onClick={(event) => void submit(event)}
         >
           {create.isPending ? (
             <LoaderCircle className="animate-spin" />

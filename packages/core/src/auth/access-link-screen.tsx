@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { KeyRound, LoaderCircle } from "lucide-react";
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useParams } from "react-router";
 
 import type { AccessLinkKind } from "../../shared/auth";
 import { Button } from "../components/ui/button";
-import { api, responseJson } from "../lib/api";
+import { api, ApiError, responseJson } from "../lib/api";
 import { cn } from "../lib/utils";
+import { AuthCheckError } from "./auth-check-error";
 import { useAuth } from "./auth-context";
 import {
   AuthAlert,
@@ -52,7 +53,6 @@ const copy = {
 
 export function AccessLinkScreen({ kind }: { kind: AccessLinkKind }) {
   const { token = "" } = useParams();
-  const navigate = useNavigate();
   const auth = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,12 +80,30 @@ export function AccessLinkScreen({ kind }: { kind: AccessLinkKind }) {
 
     try {
       await auth.completeAccessLink(kind, token);
-      navigate("/", { replace: true });
     } catch (failure) {
       setError(passkeyErrorMessage(failure, labels.error));
     }
 
     setBusy(false);
+  }
+
+  if (
+    preview.isError &&
+    !(preview.error instanceof ApiError && preview.error.status === 404)
+  ) {
+    return (
+      <AuthCheckError
+        title={
+          kind === "invitation"
+            ? "Could not check invitation"
+            : "Could not check recovery link"
+        }
+        description="Try checking this link again."
+        onRetry={async () => {
+          await preview.refetch();
+        }}
+      />
+    );
   }
 
   return (

@@ -2,8 +2,6 @@ import { env as workerEnv } from "cloudflare:workers";
 import { z } from "zod";
 
 import { required } from "../shared/invariant.ts";
-import { resetDeclaredSsoApps } from "../worker/sso/declared-apps.ts";
-import { resetDeclaredWebhooks } from "../worker/webhooks/declared.ts";
 import type { Decoded } from "./codec.ts";
 import { decode, encode } from "./codec.ts";
 import { routeOutboundFetch } from "./outbound.ts";
@@ -101,7 +99,7 @@ function settlingContext(ctx: ExecutionContext) {
   };
 
   // Work may start more work: settles until none is left, oldest first.
-  const settle = async (): Promise<string[]> => {
+  const settle = async () => {
     if (!pending.length) return [];
     const results = await Promise.allSettled(pending.splice(0));
 
@@ -109,7 +107,9 @@ function settlingContext(ctx: ExecutionContext) {
       result.status === "rejected" ? [String(result.reason)] : []
     );
 
-    return [...errors, ...(await settle())];
+    const later: string[] = await settle();
+
+    return [...errors, ...later];
   };
 
   return { context, settle };
@@ -158,7 +158,7 @@ async function clearDatabase(db: D1Database) {
 
 export function clearBucket(bucket: R2Bucket) {
   // A page at a time, each listed after the one before is deleted.
-  const clearFrom = async (cursor?: string): Promise<void> => {
+  const clearFrom = async (cursor?: string) => {
     const listed = await bucket.list({ cursor, limit: 1000 });
 
     if (listed.objects.length) {
@@ -279,11 +279,7 @@ function withTestHooks(workspace: Handlers, options: TestHookOptions) {
 }
 
 function testHooks(workspace: Handlers, options: TestHookOptions) {
-  return async (
-    request: Request,
-    env: Env,
-    ctx: ExecutionContext
-  ): Promise<Response> => {
+  return async (request: Request, env: Env, ctx: ExecutionContext) => {
     const [route = "", ...path] = new URL(request.url).pathname
       .slice(TEST_HOOKS_PATH.length)
       .split("/");
@@ -306,8 +302,6 @@ function testHooks(workspace: Handlers, options: TestHookOptions) {
 
         if (env.BACKUP_STORAGE) await clearBucket(env.BACKUP_STORAGE);
         await options.reset?.(env);
-        resetDeclaredSsoApps();
-        resetDeclaredWebhooks();
 
         return reply(null);
       }
@@ -487,7 +481,11 @@ function testHooks(workspace: Handlers, options: TestHookOptions) {
           body: call.body,
         }) as Request<unknown, IncomingRequestCfProperties>;
 
-        const response = await workspace.fetch(forwarded, env, context);
+        const response = await workspace.fetch(
+          forwarded,
+          call.settings ? { ...env, ...call.settings } : env,
+          context
+        );
 
         const body = new Uint8Array(await response.arrayBuffer());
 

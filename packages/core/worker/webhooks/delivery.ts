@@ -1,4 +1,4 @@
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, lt, lte } from "drizzle-orm";
 import { z } from "zod";
 
 import { createDb } from "../db/client";
@@ -7,7 +7,7 @@ import type { WebhookEventSource } from "../db/json";
 import { webhookDeliveries, webhookEndpoints } from "../db/schema";
 import { nonEmptyBatch } from "../lib/batch";
 import { hashToken } from "../lib/crypto";
-import { consumeInOrder } from "../lib/queue";
+import { consumeInOrder, sendInBatches } from "../lib/queue";
 import { readBounded } from "../lib/stream";
 import {
   isMailboxEvent,
@@ -148,13 +148,16 @@ async function dispatch(env: Env, job: WebhookDispatchJob) {
   // No endpoint gets this event.
   if (!inserts) return;
   await db.batch(inserts);
-  await env.WEBHOOKS.sendBatch(
-    deliveries.map((delivery) => ({
-      body: {
-        type: "deliver",
-        deliveryId: delivery.id,
-      } satisfies WebhookDeliveryJob,
-    }))
+  // One job per endpoint: more than one batch takes for a busy event.
+  await sendInBatches(
+    env.WEBHOOKS,
+    deliveries.map(
+      (delivery) =>
+        ({
+          type: "deliver",
+          deliveryId: delivery.id,
+        }) satisfies WebhookDeliveryJob
+    )
   );
 
   try {
@@ -178,9 +181,7 @@ async function standardWebhookSignature(
 ) {
   const key = await crypto.subtle.importKey(
     "raw",
-    Uint8Array.from(atob(secret.replace(/^whsec_/u, "")), (character) =>
-      character.charCodeAt(0)
-    ),
+    Uint8Array.fromBase64(secret.replace(/^whsec_/u, "")),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
@@ -192,7 +193,7 @@ async function standardWebhookSignature(
     new TextEncoder().encode(`${id}.${timestamp}.${body}`)
   );
 
-  return `v1,${btoa(String.fromCharCode(...new Uint8Array(signature)))}`;
+  return `v1,${new Uint8Array(signature).toBase64()}`;
 }
 
 async function responseExcerpt(response: Response) {
@@ -346,7 +347,8 @@ async function deliver(env: Env, job: WebhookDeliveryJob, attempt: number) {
     );
 }
 
-async function recordFailure(
+/** Records a failed attempt; whether the queue should stop retrying it. */
+export async function recordFailure(
   env: Env,
   deliveryIdValue: string,
   attempt: number,
@@ -373,15 +375,18 @@ async function recordFailure(
       ),
       lastAttemptAt: new Date(),
     })
+    // An attempt that failed before it claimed the delivery (its read or
+    // claim threw) still counts: the row then holds the attempt before.
     .where(
       and(
         eq(webhookDeliveries.id, deliveryIdValue),
         eq(webhookDeliveries.status, "pending"),
-        eq(webhookDeliveries.attempts, attempt)
+        lte(webhookDeliveries.attempts, attempt)
       )
     )
     .returning({ id: webhookDeliveries.id });
 
+  // Nothing to record: it was delivered, failed for good, or a later attempt ran.
   return final || updated.length === 0;
 }
 

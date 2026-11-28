@@ -9,7 +9,9 @@ import {
   SectionShell,
   sectionItemClass,
 } from "../components/section-shell";
+import { usePrefetchOnIntent } from "../hooks/use-prefetch-on-intent";
 import { clientModules } from "../modules";
+import { prefetchScreen } from "../screens";
 
 type SettingsSection = {
   id: string;
@@ -52,10 +54,7 @@ const coreSections: SettingsSection[] = [
 ];
 
 /** Core's sections under "Account", then each module's under its app's name. */
-function settingsGroups(): {
-  label: string;
-  sections: SettingsSection[];
-}[] {
+function settingsGroups() {
   return [
     { label: "Account", sections: coreSections },
     ...clientModules().flatMap((module) =>
@@ -71,11 +70,11 @@ function settingsGroups(): {
   ];
 }
 
-function settingsSections(): SettingsSection[] {
+function settingsSections() {
   return settingsGroups().flatMap((group) => group.sections);
 }
 
-function sectionFromPath(pathname: string): SettingsSection {
+function sectionFromPath(pathname: string) {
   const sections = settingsSections();
   const id = pathname.split("/")[2];
 
@@ -92,6 +91,8 @@ function SettingsNavigation({
   value: string;
   onNavigate?: () => void;
 }) {
+  const intent = usePrefetchOnIntent();
+
   return (
     <nav aria-label="Settings" className="flex flex-col gap-0.5 p-3">
       {settingsGroups().map((group, index) => (
@@ -103,6 +104,9 @@ function SettingsNavigation({
             <NavLink
               key={id}
               to={`/settings/${id}`}
+              {...intent((queryClient) =>
+                prefetchScreen(queryClient, `/settings/${id}`)
+              )}
               onClick={onNavigate}
               className={sectionItemClass(value === id)}
             >

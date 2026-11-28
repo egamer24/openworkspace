@@ -131,7 +131,7 @@ function ComboboxChip({
         data-slot="combobox-chip-remove"
         aria-label={removeLabel}
         disabled={disabled}
-        className="text-muted-foreground hover:bg-foreground/8 hover:text-foreground focus-visible:ring-ring -mr-1 rounded-full p-0.5 outline-none focus-visible:ring-2"
+        className="touch-hit text-muted-foreground hover:bg-foreground/8 hover:text-foreground focus-visible:ring-ring -mr-1 rounded-full p-0.5 outline-none focus-visible:ring-2"
       >
         <XIcon className="size-3" />
       </ComboboxPrimitive.ChipRemove>

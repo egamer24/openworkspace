@@ -1,13 +1,17 @@
+import { useQuery } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { Fragment, lazy, Suspense, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router";
+import { Navigate, Route, Routes, useNavigate } from "react-router";
 
 import { SAML_LOGIN_PAGE } from "../shared/paths";
+import { adminUpdatesQuery, updateIntervalMs } from "./admin/admin-queries";
 import { AuthCheckError } from "./auth/auth-check-error";
 import { useAuth } from "./auth/auth-context";
 import { AuthScreen } from "./auth/auth-screen";
 import { clientModules, modulesPreloaded, preloadModules } from "./modules";
+import { followNotificationClicks } from "./pwa/register-service-worker";
+import { adminScreen, coreSettingsScreens, preloadScreen } from "./screens";
 import { SettingsShell } from "./settings/settings-shell";
 
 const AccessLinkScreen = lazy(() =>
@@ -16,42 +20,8 @@ const AccessLinkScreen = lazy(() =>
   }))
 );
 
-const AdminPage = lazy(() =>
-  import("./admin/admin-page").then((module) => ({ default: module.AdminPage }))
-);
-
 const HomePage = lazy(() =>
   import("./home-page").then((module) => ({ default: module.HomePage }))
-);
-
-const SettingsAppearancePage = lazy(() =>
-  import("./settings/appearance-page").then((module) => ({
-    default: module.AppearanceSettings,
-  }))
-);
-
-const SettingsConnectedAppsPage = lazy(() =>
-  import("./settings/connected-apps-page").then((module) => ({
-    default: module.ConnectedAppsSettings,
-  }))
-);
-
-const SettingsMcpPage = lazy(() =>
-  import("./settings/mcp-page").then((module) => ({
-    default: module.McpSettings,
-  }))
-);
-
-const SettingsProfilePage = lazy(() =>
-  import("./settings/profile-page").then((module) => ({
-    default: module.ProfileSettings,
-  }))
-);
-
-const SettingsSessionsPage = lazy(() =>
-  import("./settings/sessions-page").then((module) => ({
-    default: module.SessionsSettings,
-  }))
 );
 
 const OidcConsentScreen = lazy(() =>
@@ -78,6 +48,9 @@ const SamlLoginScreen = lazy(() =>
   }))
 );
 
+const SettingsConnectedAppsPage =
+  coreSettingsScreens["connected-apps"].Component;
+
 /** Shown while the session or a screen's code loads; it fades in late so quick loads don't flash. */
 function LoadingScreen() {
   return (
@@ -99,13 +72,29 @@ function LoadingScreen() {
 
 export function App() {
   const auth = useAuth();
+  useQuery({
+    ...adminUpdatesQuery,
+    enabled: auth.user?.role === "admin",
+    refetchInterval: updateIntervalMs,
+  });
+  const navigate = useNavigate();
   const [modulesReady, setModulesReady] = useState(modulesPreloaded);
+  useEffect(
+    () => followNotificationClicks((href) => void navigate(href)),
+    [navigate]
+  );
   useEffect(() => {
-    if (!modulesReady) void preloadModules().then(() => setModulesReady(true));
+    if (modulesReady) return;
+
+    void Promise.all([
+      preloadModules(),
+      preloadScreen(window.location.pathname),
+    ]).then(() => setModulesReady(true));
   }, [modulesReady]);
 
-  // Signed-in screens wait for the modules' preloaded code (started with the
-  // session check in main.tsx) so they render without a Suspense fallback.
+  // Signed-in screens wait for the modules' preloaded code and the code of
+  // the screen in the URL (both started with the session check in main.tsx)
+  // so they render without a Suspense fallback.
   if (auth.loading || (auth.authenticated && !modulesReady)) {
     return <LoadingScreen />;
   }
@@ -185,7 +174,7 @@ export function App() {
             path="/admin/:section?/:id?"
             element={
               auth.authenticated && auth.user?.permissions.length ? (
-                <AdminPage />
+                <adminScreen.Component />
               ) : (
                 <Navigate to="/" replace />
               )
@@ -196,15 +185,24 @@ export function App() {
               index
               element={<Navigate to="/settings/profile" replace />}
             />
-            <Route path="profile" element={<SettingsProfilePage />} />
-            <Route path="appearance" element={<SettingsAppearancePage />} />
+            <Route
+              path="profile"
+              element={<coreSettingsScreens.profile.Component />}
+            />
+            <Route
+              path="appearance"
+              element={<coreSettingsScreens.appearance.Component />}
+            />
             {modules
               .flatMap((module) => module.settings ?? [])
               .map(({ id, Component }) => (
                 <Route key={id} path={id} element={<Component />} />
               ))}
-            <Route path="sessions" element={<SettingsSessionsPage />} />
-            <Route path="mcp" element={<SettingsMcpPage />} />
+            <Route
+              path="sessions"
+              element={<coreSettingsScreens.sessions.Component />}
+            />
+            <Route path="mcp" element={<coreSettingsScreens.mcp.Component />} />
             <Route
               path="connected-apps"
               element={<SettingsConnectedAppsPage />}

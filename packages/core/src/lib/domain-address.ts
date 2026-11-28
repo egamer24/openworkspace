@@ -36,7 +36,7 @@ export function settleAddressText(
   state: DomainAddressState,
   value: string,
   domains: readonly string[]
-): DomainAddressState {
+) {
   const { localPart, domain } = splitAddressText(value);
 
   if (domain === null) return { ...state, text: value, rejectedDomain: null };
@@ -48,25 +48,6 @@ export function settleAddressText(
   }
 
   return { ...state, text: localPart, rejectedDomain: domain };
-}
-
-/**
- * Whether typed text names a listed domain that no other listed domain
- * continues, so it can settle while the person types (example.co would
- * still be on its way to example.com).
- */
-export function completesListedDomain(
-  value: string,
-  domains: readonly string[]
-) {
-  const { domain } = splitAddressText(value);
-
-  if (!domain) return false;
-
-  return (
-    domains.includes(domain) &&
-    !domains.some((other) => other !== domain && other.startsWith(domain))
-  );
 }
 
 /** The full address the field holds, or why it can't be used. */

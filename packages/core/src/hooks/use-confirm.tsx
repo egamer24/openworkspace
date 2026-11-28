@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import {
@@ -32,13 +32,13 @@ export function useConfirm() {
   const [open, setOpen] = useState(false);
   const resolver = useRef<((confirmed: boolean) => void) | null>(null);
 
-  const settle = useCallback((confirmed: boolean) => {
+  function settle(confirmed: boolean) {
     resolver.current?.(confirmed);
     resolver.current = null;
     setOpen(false);
-  }, []);
+  }
 
-  const confirm = useCallback((next: ConfirmOptions) => {
+  function confirm(next: ConfirmOptions) {
     resolver.current?.(false);
     setOptions(next);
     setOpen(true);
@@ -46,7 +46,7 @@ export function useConfirm() {
     return new Promise<boolean>((resolve) => {
       resolver.current = resolve;
     });
-  }, []);
+  }
 
   const dialog = (
     <AlertDialog

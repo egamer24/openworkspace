@@ -17,8 +17,47 @@ function TooltipProvider({
   );
 }
 
-function Tooltip({ ...props }: TooltipPrimitive.Root.Props) {
-  return <TooltipPrimitive.Root data-slot="tooltip" {...props} />;
+/**
+ * Whether the person last used touch, not a mouse, pen or keyboard: a
+ * tooltip is for a pointer resting on a control, or keyboard focus. On
+ * touch it would only show as focus comes back to its control (a menu
+ * closing), and stay there.
+ */
+let touching = false;
+
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      touching = event.pointerType === "touch";
+    },
+    { capture: true, passive: true }
+  );
+  window.addEventListener(
+    "keydown",
+    () => {
+      touching = false;
+    },
+    { capture: true, passive: true }
+  );
+}
+
+function Tooltip({ onOpenChange, ...props }: TooltipPrimitive.Root.Props) {
+  return (
+    <TooltipPrimitive.Root
+      data-slot="tooltip"
+      onOpenChange={(open, details) => {
+        if (open && touching) {
+          details.cancel();
+
+          return;
+        }
+
+        onOpenChange?.(open, details);
+      }}
+      {...props}
+    />
+  );
 }
 
 function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {

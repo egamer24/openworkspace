@@ -71,6 +71,35 @@ beforeAll(async () => {
   adminCookie = sessionCookie(bootstrap);
 });
 
+describe("invitation and recovery links", () => {
+  it("open on the workspace's origin, where their passkey works, whatever host made them", async () => {
+    // A request that reached the Worker on another of its hosts.
+    const elsewhere = "http://workers.example.test";
+
+    const invited = await worker.fetch(
+      new Request(`${elsewhere}/api/admin/invitations`, {
+        method: "POST",
+        headers: {
+          cookie: adminCookie,
+          origin: elsewhere,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "Elsewhere",
+          email: "elsewhere@example.test",
+        }),
+      })
+    );
+
+    expect(invited.status).toBe(201);
+
+    const { url } = accessLinkResponse.parse(await invited.json()).accessLink;
+
+    // The stack's configured origin (testing/harness.ts).
+    expect(new URL(url).origin).toBe(origin);
+  });
+});
+
 describe("account recovery", () => {
   it("ends every session and every app's access, as disabling does", async () => {
     const invited = await call(adminCookie, "/api/admin/invitations", {

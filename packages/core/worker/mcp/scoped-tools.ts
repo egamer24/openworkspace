@@ -9,10 +9,7 @@ import type { ScopedToolRegistrar } from "../modules";
  * tool is neither listed nor callable. The routes the tool calls check the
  * same scopes again.
  */
-export function scopedTools(
-  server: McpServer,
-  scopes: readonly string[]
-): ScopedToolRegistrar {
+export function scopedTools(server: McpServer, scopes: readonly string[]) {
   const granted = new Set(scopes);
   const register = server.registerTool.bind(server);
   // A tool the token may not use goes to a server nobody connects to: it is
@@ -20,7 +17,10 @@ export function scopedTools(
   const unlisted = new McpServer({ name: "unlisted", version: "0" });
   const skip = unlisted.registerTool.bind(unlisted);
 
-  return (scope) => (scopeGranted(scope, granted) ? register : skip);
+  const registrar: ScopedToolRegistrar = (scope) =>
+    scopeGranted(scope, granted) ? register : skip;
+
+  return registrar;
 }
 
 function scopeGranted(

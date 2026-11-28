@@ -140,8 +140,12 @@ export function prepareLoginTransactionCommit(
   db: Database,
   requestId: string,
   userId: string
-): SessionAtomicActionFactory {
-  return ({ authenticatedAt, sessionId, sessionTokenHash }) => {
+) {
+  const commit: SessionAtomicActionFactory = ({
+    authenticatedAt,
+    sessionId,
+    sessionTokenHash,
+  }) => {
     const now = new Date();
 
     const pendingTransaction = exists(
@@ -197,4 +201,6 @@ export function prepareLoginTransactionCommit(
       },
     };
   };
+
+  return commit;
 }

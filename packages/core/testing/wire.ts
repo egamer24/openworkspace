@@ -194,6 +194,8 @@ export const fetchCall = z.object({
   method: z.string(),
   headers: headerList,
   body: z.instanceof(Uint8Array).optional(),
+  /** Settings this request sees instead of the stack's (a deployment's, say). */
+  settings: z.record(z.string(), z.string()).optional(),
 });
 
 export const fetchResult = z.object({

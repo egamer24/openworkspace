@@ -1,5 +1,6 @@
-import { sql } from "drizzle-orm";
+import { eq, notExists, sql } from "drizzle-orm";
 
+import type { Database } from "../db/client";
 import { violatesConstraintOn } from "../db/errors";
 import { samlApplications, samlPairwiseSubjects } from "../db/schema";
 
@@ -10,15 +11,13 @@ import { samlApplications, samlPairwiseSubjects } from "../db/schema";
  * the NOT NULL column fails the statement, and the batch around it, atomically.
  * `entityIdLocked` recognizes that failure.
  */
-export function lockedEntityId(entityId: string) {
-  return sql`CASE
-    WHEN ${samlApplications.entityId} = ${entityId}
-      OR NOT EXISTS (
-        SELECT 1 FROM ${samlPairwiseSubjects}
-        WHERE ${samlPairwiseSubjects.applicationId} = ${samlApplications.id}
-      )
-    THEN ${entityId}
-  END`;
+export function lockedEntityId(db: Database, entityId: string) {
+  const issued = db
+    .select({ one: sql`1` })
+    .from(samlPairwiseSubjects)
+    .where(eq(samlPairwiseSubjects.applicationId, samlApplications.id));
+
+  return sql`case when ${samlApplications.entityId} = ${entityId} or ${notExists(issued)} then ${entityId} end`;
 }
 
 /** Whether a write failed because it tried to change a locked Entity ID (`lockedEntityId`). */

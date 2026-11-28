@@ -1,5 +1,5 @@
 import { Search, UserPlus, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 
 import { avatarSrc } from "../../shared/avatar";
@@ -57,12 +57,8 @@ export function PeoplePicker({
   const [filter, setFilter] = useState("");
   const [shown, setShown] = useState(PAGE);
 
-  const byId = useMemo(
-    () => new Map(users.map((user) => [user.id, user])),
-    [users]
-  );
-
-  const chosen = useMemo(() => new Set(value), [value]);
+  const byId = new Map(users.map((user) => [user.id, user]));
+  const chosen = new Set(value);
 
   const needle = query.trim().toLocaleLowerCase();
 

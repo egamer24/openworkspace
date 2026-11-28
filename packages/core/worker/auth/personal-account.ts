@@ -1,16 +1,23 @@
 import { sql } from "drizzle-orm";
 
+import type { WorkspacePermission } from "../../shared/workspace";
 import type { Database } from "../db/client";
 import { mailboxes, passkeyCredentials, teams, users } from "../db/schema";
 import { mailboxAddressParts } from "../lib/ids";
 
-type PersonalAccountInput = {
+export type PersonalAccountInput = {
   userId: string;
   mailboxId: string;
   name: string;
   email: string;
   role: "admin" | "member";
-  status: "invited" | "active";
+  status: "invited" | "active" | "disabled";
+  /** What a member may manage; none when left out. */
+  permissions?: WorkspacePermission[];
+  /** The primary address's name; the person's when left out. */
+  displayName?: string;
+  /** The primary address is its domain's catch-all. */
+  catchAll?: boolean;
   createdByUserId: string;
   now: Date;
 };
@@ -25,6 +32,7 @@ export function personalAccountRecords(input: PersonalAccountInput) {
       name: input.name,
       role: input.role,
       status: input.status,
+      permissions: input.permissions ?? [],
       createdAt: input.now,
       updatedAt: input.now,
     },
@@ -32,8 +40,9 @@ export function personalAccountRecords(input: PersonalAccountInput) {
       id: input.mailboxId,
       localPart: address.localPart,
       domain: address.domain,
-      displayName: input.name,
+      displayName: input.displayName ?? input.name,
       ownerUserId: input.userId,
+      catchAll: input.catchAll ?? false,
       isPrimary: true,
       createdByUserId: input.createdByUserId,
       createdAt: input.now,

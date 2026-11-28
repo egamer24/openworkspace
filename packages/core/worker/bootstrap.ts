@@ -61,9 +61,7 @@ export const bootstrapRoutes = new Hono<AppEnv>().get(
       lookupSession(c, [
         installedQuery,
         brandingCompanion,
-        ...modules.map(
-          (module): SessionCompanion => module.companion ?? (() => null)
-        ),
+        ...modules.map((module) => module.companion ?? (() => null)),
       ])
     );
 

@@ -237,6 +237,97 @@ describe("apps declared in alchemy.run.ts", () => {
       )
     ).toBe(0);
 
+    // Teams listed by handle go to the app as their handles.
+    await declare([await oidcApp({ access: { teams: ["operators"] } })]);
+    await syncDeclaredSsoApps();
+    expect(
+      await env.DB.prepare(
+        "SELECT team_id, sent_as FROM oidc_client_access_teams WHERE client_id = ?"
+      )
+        .bind(clientId)
+        .all()
+    ).toMatchObject({ results: [{ team_id: teamId, sent_as: "operators" }] });
+
+    const editTeam = (body: {
+      slug?: string;
+      description?: string;
+      members?: { removed: string[] };
+    }) =>
+      worker.fetch(
+        new Request(`${origin}/api/admin/teams/${teamId}`, {
+          method: "PATCH",
+          headers: { cookie, origin, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      );
+
+    const boundTeam = () =>
+      env.DB.prepare(
+        "SELECT team_id FROM oidc_client_access_teams WHERE client_id = ?"
+      )
+        .bind(clientId)
+        .first("team_id");
+
+    const lastApplied = () =>
+      env.DB.prepare(
+        "SELECT updated_at FROM settings WHERE key = 'sso_declarations_applied'"
+      ).first<number>("updated_at");
+
+    const beforeEdit = required(
+      await lastApplied(),
+      "the declarations applied"
+    );
+
+    expect(
+      (
+        await editTeam({
+          description: "On call",
+          members: { removed: [admin] },
+        })
+      ).status
+    ).toBe(200);
+    expect(await lastApplied()).toBe(beforeEdit);
+
+    expect((await editTeam({ slug: "operations" })).status).toBe(200);
+    expect(await boundTeam()).toBeNull();
+    expect((await editTeam({ slug: "operators" })).status).toBe(200);
+    expect(await boundTeam()).toBe(teamId);
+
+    // A team it names deleted and made again (the same handle) gives access again.
+    const deleted = await worker.fetch(
+      new Request(`${origin}/api/admin/teams/${teamId}`, {
+        method: "DELETE",
+        headers: { cookie, origin },
+      })
+    );
+
+    expect(deleted.status).toBe(200);
+
+    const again = await worker.fetch(
+      new Request(`${origin}/api/admin/teams`, {
+        method: "POST",
+        headers: { cookie, origin, "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Operators",
+          slug: "operators",
+          description: null,
+          members: [{ userId: admin }],
+        }),
+      })
+    );
+
+    expect(again.status).toBe(201);
+    const { teamId: newTeamId } = createdTeamSchema.parse(await again.json());
+
+    // Applied again by that request, for every isolate: no sync needed.
+    expect(
+      await env.DB.prepare(
+        "SELECT team_id FROM oidc_client_access_teams WHERE client_id = ?"
+      )
+        .bind(clientId)
+        .all()
+    ).toMatchObject({ results: [{ team_id: newTeamId }] });
+
     // Changing a declaration updates the row; taking one out removes it.
     await declare([await oidcApp({ name: "Zero Trust", access: "everyone" })]);
     await syncDeclaredSsoApps();
@@ -270,6 +361,29 @@ describe("apps declared in alchemy.run.ts", () => {
         .first("n")
     ).toBe(0);
   });
+  it("leaves sign-ins in flight alone while a declaration waits for its team", async () => {
+    // "later" doesn't exist: the declarations are applied again and again.
+    await declare([await oidcApp()]);
+    await syncDeclaredSsoApps();
+
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO oidc_authorization_codes
+         (token_hash, client_id, user_id, redirect_uri, scopes, code_challenge, auth_time, expires_at)
+       VALUES ('code_in_flight', ?, ?, 'https://team.cloudflareaccess.com/cdn-cgi/access/callback', '["openid"]', 'x', ?, ?)`
+    )
+      .bind(clientId, await adminId(), now, now + 60_000)
+      .run();
+
+    await syncDeclaredSsoApps();
+
+    expect(
+      await env.DB.prepare(
+        "SELECT token_hash FROM oidc_authorization_codes WHERE token_hash = 'code_in_flight'"
+      ).first()
+    ).toEqual({ token_hash: "code_in_flight" });
+  });
+
   it("keeps a declared SAML app's Entity ID once it has issued persistent NameIDs", async () => {
     const admin = await adminId();
 
@@ -393,6 +507,35 @@ describe("apps declared in alchemy.run.ts", () => {
       enabled: 1,
     });
 
+    // Declarations that don't apply in full (a team still missing) are tried
+    // again, and a try that changes nothing syncs no provisioned app.
+    await declare([
+      await oidcApp({
+        access: { teams: ["not-made-yet"] },
+        provisioning: { baseUrl, token: "scim-token-1", enabled: true },
+      }),
+    ]);
+    await syncDeclaredSsoApps();
+
+    const requested = () =>
+      env.DB.prepare(
+        "SELECT sync_requested_at FROM scim_connections WHERE id = ?"
+      )
+        .bind(created.id)
+        .first("sync_requested_at");
+
+    const firstTry = await requested();
+    await syncDeclaredSsoApps();
+    expect(await requested()).toBe(firstTry);
+
+    await declare([
+      await oidcApp({
+        access: "everyone",
+        provisioning: { baseUrl, token: "scim-token-1", enabled: true },
+      }),
+    ]);
+    await syncDeclaredSsoApps();
+
     // The admin UI shows it, without the token; only "Sync now" works there.
     const state = await worker.fetch(
       new Request(`${origin}/api/admin/state`, { headers: { cookie } })
@@ -434,6 +577,51 @@ describe("apps declared in alchemy.run.ts", () => {
       token: "scim-token-2",
       enabled: 0,
     });
+
+    // Moved to a server at another origin with the same token, it syncs
+    // there from scratch.
+    const moved: string[] = [];
+
+    internet.handle(async (request) => {
+      if (request.target.hostname !== "scim.example.org") return undefined;
+      moved.push(`${request.method} ${request.target.pathname}`);
+
+      if (request.method === "GET") {
+        return Response.json({ totalResults: 0, Resources: [] });
+      }
+
+      return Response.json(
+        {
+          ...z.looseObject({}).parse(await request.json()),
+          id: `moved-${crypto.randomUUID()}`,
+        },
+        { status: 201 }
+      );
+    });
+
+    const movedUrl = "https://scim.example.org/scim/v2";
+
+    await declare([
+      await oidcApp({
+        access: "everyone",
+        provisioning: {
+          baseUrl: movedUrl,
+          token: "scim-token-2",
+          enabled: true,
+        },
+      }),
+    ]);
+    await syncDeclaredSsoApps();
+    expect(await connection()).toMatchObject({ base_url: movedUrl });
+    expect(await hooks.call("sso.syncScim", created.id, true)).toBe("done");
+    expect(moved).toContain("POST /scim/v2/Users");
+    expect(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM scim_resources WHERE connection_id = ? AND remote_id NOT LIKE 'moved-%'"
+      )
+        .bind(created.id)
+        .first("n")
+    ).toBe(0);
 
     // Taken out of the declaration, provisioning is off.
     await declare([await oidcApp({ access: "everyone" })]);

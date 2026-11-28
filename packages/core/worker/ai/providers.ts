@@ -4,7 +4,6 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createAI } from "agents/models/ai-sdk";
 import type { WorkersAIModelId } from "agents/models/ai-sdk";
-import type { LanguageModel } from "ai";
 import { z } from "zod";
 
 import type { AiProvider } from "../config/schema";
@@ -34,7 +33,7 @@ export function languageModel(
   providerName: string,
   provider: AiProvider,
   modelId: string
-): LanguageModel {
+) {
   switch (provider.type) {
     case "cloudflare": {
       // Mail is private: keep prompts and responses out of AI Gateway logs.

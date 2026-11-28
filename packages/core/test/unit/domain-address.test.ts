@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
 import {
-  completesListedDomain,
   resolveDomainAddress,
   settleAddressText,
   splitAddressText,
@@ -11,11 +10,12 @@ import type { DomainAddressState } from "../../src/lib/domain-address.ts";
 const one = ["example.com"];
 const several = ["example.com", "example.org", "example.co"];
 
-const empty = (domain = "example.com"): DomainAddressState => ({
-  text: "",
-  domain,
-  rejectedDomain: null,
-});
+const empty = (domain = "example.com") =>
+  ({
+    text: "",
+    domain,
+    rejectedDomain: null,
+  }) satisfies DomainAddressState;
 
 describe("address fields on the workspace's mail domains", () => {
   it("splits typed or pasted text at its first @", () => {
@@ -90,12 +90,5 @@ describe("address fields on the workspace's mail domains", () => {
       resolveDomainAddress({ ...empty(), text: "ada@example.org" }, several)
         .address
     ).toBe("ada@example.org");
-  });
-
-  it("settles a typed domain only once no other listed domain continues it", () => {
-    expect(completesListedDomain("ada@example.org", several)).toBe(true);
-    expect(completesListedDomain("ada@example.co", several)).toBe(false);
-    expect(completesListedDomain("ada@example.c", several)).toBe(false);
-    expect(completesListedDomain("ada", several)).toBe(false);
   });
 });

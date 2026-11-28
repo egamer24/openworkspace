@@ -5,6 +5,7 @@ import { z } from "zod";
 import { required } from "../../shared/invariant.ts";
 import { env, useFreshWorkspace, worker } from "../../testing/client.ts";
 import { internet } from "../../testing/internet.ts";
+import { pkcePair } from "../../testing/mcp-oauth.ts";
 import type { createOidcClientSchema } from "../../worker/admin/schemas.ts";
 
 useFreshWorkspace();
@@ -44,7 +45,7 @@ const sessionCookie = (response: Response) =>
     "signing in sets a session cookie"
   );
 
-function clientInput(overrides: Partial<ClientInput> = {}): ClientInput {
+function clientInput(overrides: Partial<ClientInput> = {}) {
   return {
     name: "Wiki",
     clientType: "public",
@@ -201,6 +202,34 @@ describe("what an app manager may give an app", () => {
 
     expect(renamed.status).toBe(200);
     await renamed.body?.cancel();
+
+    // Where it sends people, and its secret, are administrators' to change:
+    // otherwise an app manager could take what an administrator approves.
+    const redirected = await call(
+      appManagerCookie,
+      `/api/admin/oidc-clients/${trusted.clientId}`,
+      {
+        method: "PATCH",
+        json: clientInput({
+          name: "Renamed",
+          trusted: true,
+          allowedScopes: ["openid", "profile", "people.read"],
+          redirectUris: ["https://elsewhere.example/callback"],
+        }),
+      }
+    );
+
+    expect(redirected.status).toBe(403);
+    await redirected.body?.cancel();
+
+    const rotated = await call(
+      appManagerCookie,
+      `/api/admin/oidc-clients/${trusted.clientId}/rotate-secret`,
+      { method: "POST" }
+    );
+
+    expect(rotated.status).toBe(403);
+    await rotated.body?.cancel();
   });
 });
 
@@ -272,17 +301,169 @@ describe("consent for workspace access", () => {
   });
 });
 
+describe("an administrator's app with workspace scopes", () => {
+  it("gets a token the account API takes without naming a resource", async () => {
+    const { clientId } = await createClient(adminCookie, {
+      name: "Directory app",
+      allowedScopes: ["openid", "people.read"],
+    });
+
+    const pkce = await pkcePair();
+
+    const authorize = await worker.fetch(
+      new Request(
+        authorizeUrl(clientId, "openid people.read", {
+          code_challenge: pkce.challenge,
+        }),
+        { headers: { cookie: adminCookie } }
+      )
+    );
+
+    const consent = required(
+      authorize.headers.get("location")?.split("/").at(-1),
+      "authorize redirects to a consent page"
+    );
+
+    const approved = await call(adminCookie, `/api/oidc/consent/${consent}`, {
+      method: "POST",
+      json: { approved: true },
+    });
+
+    const code = new URL(
+      z.object({ redirectTo: z.string() }).parse(await approved.json())
+        .redirectTo
+    ).searchParams.get("code");
+
+    const token = await worker.fetch(
+      new Request(`${origin}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: required(code, "approving redirects with a code"),
+          redirect_uri: redirectUri,
+          code_verifier: pkce.verifier,
+          client_id: clientId,
+        }),
+      })
+    );
+
+    expect(token.status).toBe(200);
+
+    const { access_token: accessToken } = z
+      .object({ access_token: z.string() })
+      .parse(await token.json());
+
+    const state = await worker.fetch(
+      new Request(`${origin}/api/admin/state`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+      })
+    );
+
+    expect(state.status).toBe(200);
+    await state.body?.cancel();
+  });
+});
+
+describe("approving consent that can no longer be given", () => {
+  it("sends the person back to the app with an OAuth error", async () => {
+    const { clientId } = await createClient(adminCookie, {
+      name: "Revoked meanwhile",
+      allowedScopes: ["openid", "people.read"],
+    });
+
+    const authorize = await worker.fetch(
+      new Request(authorizeUrl(clientId, "openid people.read"), {
+        headers: { cookie: adminCookie },
+      })
+    );
+
+    const consent = required(
+      authorize.headers.get("location")?.split("/").at(-1),
+      "authorize redirects to a consent page"
+    );
+
+    // The person loses the app between the consent screen and Approve.
+    await env.DB.prepare(
+      "DELETE FROM oidc_client_access_teams WHERE client_id = ?"
+    )
+      .bind(clientId)
+      .run();
+
+    const approved = await call(adminCookie, `/api/oidc/consent/${consent}`, {
+      method: "POST",
+      json: { approved: true },
+    });
+
+    expect(approved.status).toBe(200);
+
+    const back = new URL(
+      z.object({ redirectTo: z.string() }).parse(await approved.json())
+        .redirectTo
+    );
+
+    expect(`${back.origin}${back.pathname}`).toBe(redirectUri);
+    expect(back.searchParams.get("error")).toBe("access_denied");
+    expect(back.searchParams.get("state")).toBe("s");
+    expect(back.searchParams.get("code")).toBeNull();
+  });
+});
+
+describe("denying consent for an app that was changed meanwhile", () => {
+  it("sends no one to a redirect the app no longer has", async () => {
+    for (const change of [
+      "UPDATE oidc_clients SET enabled = 0 WHERE id = ?",
+      `UPDATE oidc_clients SET redirect_uris = '["https://elsewhere.example/cb"]' WHERE id = ?`,
+    ]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one app per change
+      const { clientId } = await createClient(adminCookie, {
+        name: "Changed meanwhile",
+        allowedScopes: ["openid", "people.read"],
+      });
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      const authorize = await worker.fetch(
+        new Request(authorizeUrl(clientId, "openid people.read"), {
+          headers: { cookie: adminCookie },
+        })
+      );
+
+      const consent = required(
+        authorize.headers.get("location")?.split("/").at(-1),
+        "authorize redirects to a consent page"
+      );
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      await env.DB.prepare(change).bind(clientId).run();
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      const denied = await call(adminCookie, `/api/oidc/consent/${consent}`, {
+        method: "POST",
+        json: { approved: false },
+      });
+
+      expect(denied.status, change).toBe(400);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      expect(await denied.json()).toMatchObject({ ok: false });
+    }
+  });
+});
+
 describe("SCIM tokens", () => {
   it("are only sent to the server they were entered for", async () => {
     const { clientId } = await createClient(adminCookie, {
       name: "Provisioned app",
     });
 
-    internet.handle((request) =>
-      request.target.hostname.endsWith(".example.net")
-        ? Response.json({ Resources: [], totalResults: 0 })
-        : undefined
-    );
+    internet.handle((request) => {
+      if (!request.target.hostname.endsWith(".example.net")) return undefined;
+
+      if (request.headers.get("authorization") === "Bearer mistyped") {
+        return new Response(null, { status: 401 });
+      }
+
+      return Response.json({ Resources: [], totalResults: 0 });
+    });
 
     const saved = await call(
       adminCookie,
@@ -346,6 +527,25 @@ describe("SCIM tokens", () => {
       )
     ).toBe(false);
 
+    // Reject a mistyped replacement before it can displace the working token.
+    const rejected = await call(
+      adminCookie,
+      `/api/admin/oidc-clients/${clientId}/provisioning`,
+      {
+        method: "PUT",
+        json: {
+          enabled: true,
+          baseUrl: "https://scim.example.net/v2",
+          token: "mistyped",
+        },
+      }
+    );
+
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toMatchObject({
+      error: { message: expect.stringContaining("401") },
+    });
+
     const stored = await env.DB.prepare(
       "SELECT base_url, token FROM scim_connections"
     ).first();
@@ -370,6 +570,16 @@ describe("SCIM tokens", () => {
 
     expect(replaced.status).toBe(200);
     await replaced.body?.cancel();
+    expect(
+      internet.requests.map((request) => [
+        new URL(request.url).host,
+        request.headers.get("authorization"),
+      ])
+    ).toEqual([
+      ["scim.example.net", "Bearer mistyped"],
+      ["other.example.net", "Bearer new-secret"],
+    ]);
+    internet.requests.length = 0;
     expect(
       await env.DB.prepare(
         "SELECT base_url, token FROM scim_connections"

@@ -44,25 +44,38 @@ const webhookEventsSchema = z
     "Events must be unique"
   );
 
+const webhookFields = {
+  name: z.string().trim().min(2).max(80),
+  url: webhookUrlSchema,
+  events: webhookEventsSchema,
+  /**
+   * The mailboxes whose mail its mailbox events deliver: required with
+   * them, and only mailboxes the person saving the endpoint can open
+   * (administrators: any). Mail is delivered only while that stays so.
+   */
+  mailboxIds: z
+    .array(z.string().min(1))
+    .max(100)
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      "Mailboxes must be unique"
+    ),
+  enabled: z.boolean(),
+};
+
+export const webhookChangesSchema = z
+  .object(webhookFields)
+  .partial()
+  .strict()
+  .refine(
+    (changes) => Object.keys(changes).length > 0,
+    "Choose a setting to update"
+  );
+
 export const webhookEndpointInputSchema = z
   .object({
-    name: z.string().trim().min(2).max(80),
-    url: webhookUrlSchema,
-    events: webhookEventsSchema,
-    /**
-     * The mailboxes whose mail its mailbox events deliver: required with
-     * them, and only mailboxes the person saving the endpoint can open
-     * (administrators: any). Mail is delivered only while that stays so.
-     */
-    mailboxIds: z
-      .array(z.string().min(1))
-      .max(100)
-      .default([])
-      .refine(
-        (ids) => new Set(ids).size === ids.length,
-        "Mailboxes must be unique"
-      ),
-    enabled: z.boolean(),
+    ...webhookFields,
+    mailboxIds: webhookFields.mailboxIds.default([]),
   })
   .superRefine((input, context) => {
     const mail = input.events.some(isMailboxEvent);

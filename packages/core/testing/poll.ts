@@ -9,11 +9,11 @@ export function poll<T>(
   attempt: () => T | Promise<T>,
   done: (value: T) => boolean,
   options: PollOptions = {}
-): Promise<T> {
+) {
   const { timeout = 30_000, interval = 100 } = options;
   const deadline = Date.now() + timeout;
 
-  const next = async (): Promise<T> => {
+  const next = async () => {
     const value = await attempt();
 
     if (done(value) || Date.now() > deadline) return value;

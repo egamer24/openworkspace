@@ -95,9 +95,15 @@ export const mailboxes = sqliteTable(
      * Deleting a mailbox deletes its aliases first, each as an address of its
      * own, so nothing relies on a cascade (restrict catches a missed one).
      */
-    aliasOf: text("alias_of").references((): AnySQLiteColumn => mailboxes.id, {
-      onDelete: "restrict",
-    }),
+    aliasOf: text("alias_of").references(
+      () => {
+        // Typed, so the table's type doesn't depend on itself.
+        const target: AnySQLiteColumn = mailboxes.id;
+
+        return target;
+      },
+      { onDelete: "restrict" }
+    ),
     /** A forward's outside addresses, each an Email Routing destination. */
     forwardTo: text("forward_to", { mode: "json" }).$type<string[]>(),
     /** Gets mail for addresses on its domain that nothing else takes. */
@@ -628,7 +634,7 @@ export const scimConnections = sqliteTable(
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     /** Keeps two syncs of one connection from running at once. */
     leaseUntil: integer("lease_until", { mode: "timestamp_ms" }),
-    /** A sync that started before this runs again when it finishes. */
+    /** Latest pending request, cleared by the completed pass that claimed it. */
     syncRequestedAt: integer("sync_requested_at", { mode: "timestamp_ms" }),
     lastSyncAt: integer("last_sync_at", { mode: "timestamp_ms" }),
     lastSuccessAt: integer("last_success_at", { mode: "timestamp_ms" }),
@@ -660,6 +666,30 @@ export const scimResources = sqliteTable(
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    primaryKey({ columns: [table.connectionId, table.kind, table.localId] }),
+  ]
+);
+
+/**
+ * A change the application refused (HTTP 400, 409 or 422), kept so the same
+ * payload isn't sent again on every run, spending the run's requests before
+ * the rest (groups come last) get theirs. A different payload is tried
+ * again; so is everything after "Sync now" or a change of the connection.
+ */
+export const scimRejections = sqliteTable(
+  "scim_rejections",
+  {
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => scimConnections.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["user", "group"] }).notNull(),
+    localId: text("local_id").notNull(),
+    /** Hash of the payload refused. */
+    hash: text("hash").notNull(),
+    error: text("error").notNull(),
+    rejectedAt: integer("rejected_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.connectionId, table.kind, table.localId] }),
@@ -896,26 +926,36 @@ export type Mailbox = typeof mailboxes.$inferSelect;
  * writing, and that module's own position. With no module left it prunes
  * old snapshots and, once a week, objects no kept snapshot lists (`swept`).
  */
-export const backupRuns = sqliteTable("backup_runs", {
-  /** When it started, e.g. 2026-03-10T041700.000Z: its folder in the bucket. */
-  id: text("id").primaryKey(),
-  /** A run still running this long after it started failed (job.ts). */
-  status: text("status", {
-    enum: ["running", "completed", "failed"],
-  }).notNull(),
-  module: text("module"),
-  cursor: text("cursor"),
-  /** Numbers each batch's files, so a repeated batch overwrites its own. */
-  part: integer("part").notNull().default(0),
-  itemCount: integer("item_count").notNull().default(0),
-  newObjectCount: integer("new_object_count").notNull().default(0),
-  newObjectBytes: integer("new_object_bytes").notNull().default(0),
-  errors: text("errors", { mode: "json" })
-    .$type<string[]>()
-    .notNull()
-    .default(sql`'[]'`),
-  swept: integer("swept", { mode: "boolean" }).notNull().default(false),
-  leaseUntil: integer("lease_until", { mode: "timestamp_ms" }),
-  startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
-  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
-});
+export const backupRuns = sqliteTable(
+  "backup_runs",
+  {
+    /** When it started, e.g. 2026-03-10T041700.000Z: its folder in the bucket. */
+    id: text("id").primaryKey(),
+    status: text("status", {
+      enum: ["running", "completed", "failed"],
+    }).notNull(),
+    module: text("module"),
+    cursor: text("cursor"),
+    /** Numbers each batch's files, so a repeated batch overwrites its own. */
+    part: integer("part").notNull().default(0),
+    itemCount: integer("item_count").notNull().default(0),
+    newObjectCount: integer("new_object_count").notNull().default(0),
+    newObjectBytes: integer("new_object_bytes").notNull().default(0),
+    errors: text("errors", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    swept: integer("swept", { mode: "boolean" }).notNull().default(false),
+    leaseUntil: integer("lease_until", { mode: "timestamp_ms" }),
+    /** Null until the first batch commits. */
+    lastProgressAt: integer("last_progress_at", { mode: "timestamp_ms" }),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+    finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+  },
+  // One run at a time: a second start conflicts here.
+  (table) => [
+    uniqueIndex("backup_runs_one_running")
+      .on(table.status)
+      .where(sql`${table.status} = 'running'`),
+  ]
+);

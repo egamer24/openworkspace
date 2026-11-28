@@ -3,6 +3,14 @@ import { z } from "zod";
 import { isOidcScopeName, oidcClientTypes } from "./oidc.ts";
 import { samlNameIdFormats } from "./saml.ts";
 import { oidcClientDefaults, samlAppDefaults } from "./sso-defaults.ts";
+import {
+  acsUrlSchema,
+  originSchema,
+  oidcRedirectUriSchema,
+  samlAttributeNameSchema,
+  samlEntityIdSchema,
+  serverCallbackUrlSchema,
+} from "./sso-fields.ts";
 
 /*
  * Single sign-on apps declared in alchemy.run.ts. Alchemy turns each into a
@@ -35,32 +43,10 @@ export const declaredAccessSchema = z.union([
   }),
 ]);
 
-const httpsUrl = z
-  .string()
-  .url()
-  .max(2048)
-  .refine(
-    (value) => new URL(value).protocol === "https:",
-    "Use an https:// URL"
-  );
-
-/** Called by the Worker, never a browser: public HTTPS, no credentials or fragment. */
-const scimBaseUrl = z
-  .string()
-  .url()
-  .max(2048)
-  .refine((value) => {
-    const url = new URL(value);
-
-    return (
-      url.protocol === "https:" && !url.username && !url.password && !url.hash
-    );
-  }, "Use an HTTPS URL without credentials or a fragment");
-
 /** SCIM provisioning of the app, as its Provisioning tab stores it; null turns it off. */
 const declaredProvisioningSchema = z
   .object({
-    baseUrl: scimBaseUrl,
+    baseUrl: serverCallbackUrlSchema,
     token: z.string().trim().min(1).max(4096),
     enabled: z.boolean().default(true),
   })
@@ -74,18 +60,15 @@ export const declaredOidcClientSchema = z.object({
   clientType: z.enum(oidcClientTypes).default(oidcClientDefaults.clientType),
   /** base64url SHA-256 of the client secret, for confidential clients. */
   secretHash: z.string().min(43).max(43).nullable(),
-  redirectUris: z.array(z.string().url().max(2048)).min(1).max(20),
-  postLogoutRedirectUris: z
-    .array(z.string().url().max(2048))
-    .max(20)
-    .default([]),
-  allowedOrigins: z.array(z.string().url().max(2048)).max(20).default([]),
+  redirectUris: z.array(oidcRedirectUriSchema).min(1).max(20),
+  postLogoutRedirectUris: z.array(oidcRedirectUriSchema).max(20).default([]),
+  allowedOrigins: z.array(originSchema).max(20).default([]),
   scopes: z
     .array(z.string().refine(isOidcScopeName, "Unknown scope"))
     .min(1)
     .refine((scopes) => scopes.includes("openid"), "openid is required")
     .default(() => [...oidcClientDefaults.scopes]),
-  backchannelLogoutUri: httpsUrl.nullable().default(null),
+  backchannelLogoutUri: serverCallbackUrlSchema.nullable().default(null),
   trusted: z.boolean().default(oidcClientDefaults.trusted),
   requirePkce: z.boolean().default(oidcClientDefaults.requirePkce),
   access: declaredAccessSchema,
@@ -96,22 +79,18 @@ export const declaredSamlAppSchema = z.object({
   protocol: z.literal("saml"),
   id: z.string().regex(/^sapp_[a-f0-9]{32}$/u),
   name: z.string().trim().min(2).max(80),
-  entityId: z.string().min(1).max(2048),
-  acsUrl: httpsUrl,
+  entityId: samlEntityIdSchema,
+  acsUrl: acsUrlSchema,
   nameIdFormat: z.enum(samlNameIdFormats).default(samlAppDefaults.nameIdFormat),
-  emailAttributeName: z
-    .string()
-    .min(1)
-    .max(256)
-    .default(samlAppDefaults.emailAttributeName),
-  nameAttributeName: z
-    .string()
-    .min(1)
-    .max(256)
-    .default(samlAppDefaults.nameAttributeName),
-  firstNameAttributeName: z.string().min(1).max(256).nullable().default(null),
-  lastNameAttributeName: z.string().min(1).max(256).nullable().default(null),
-  groupsAttributeName: z.string().min(1).max(256).nullable().default(null),
+  emailAttributeName: samlAttributeNameSchema.default(
+    samlAppDefaults.emailAttributeName
+  ),
+  nameAttributeName: samlAttributeNameSchema.default(
+    samlAppDefaults.nameAttributeName
+  ),
+  firstNameAttributeName: samlAttributeNameSchema.nullable().default(null),
+  lastNameAttributeName: samlAttributeNameSchema.nullable().default(null),
+  groupsAttributeName: samlAttributeNameSchema.nullable().default(null),
   signResponse: z.boolean().default(samlAppDefaults.signResponse),
   allowIdpInitiated: z.boolean().default(samlAppDefaults.allowIdpInitiated),
   requireSignedAuthnRequests: z.boolean().default(false),

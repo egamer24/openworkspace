@@ -17,7 +17,7 @@ import { Label } from "../components/ui/label";
 import { RadioCard, RadioGroup } from "../components/ui/radio-group";
 import { Switch } from "../components/ui/switch";
 import { Textarea } from "../components/ui/textarea";
-import { adminStateQuery } from "./admin-state";
+import { adminStateQuery } from "./admin-queries";
 import { identityScopeDescriptions } from "./sso-app-model";
 import type { AccessTeamInput, OidcAppInput } from "./sso-app-model";
 import type { AdminTeam } from "./types";
@@ -521,7 +521,7 @@ export function OidcAdvancedFields({
       <UrlListField
         id="oidc-extra-redirects"
         label="Extra redirect URLs"
-        help="Other addresses the app may return to after sign-in, such as a staging site."
+        help="Other addresses the app may return to after sign-in, such as a staging site, or its mobile app's own address (app.immich:///oauth-callback)."
         placeholder="https://staging.example.com/callback"
         value={input.extraRedirectUris}
         disabled={disabled}

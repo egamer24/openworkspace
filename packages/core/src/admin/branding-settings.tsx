@@ -1,8 +1,10 @@
+import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ImageUp, LoaderCircle, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { useForm } from "react-hook-form";
 import { toast } from "sonner";
+import { z } from "zod";
 
 import { workspaceLogo, workspaceName } from "../../shared/workspace";
 import { useAuth } from "../auth/auth-context";
@@ -18,6 +20,11 @@ import {
   AdminPanelBody,
   AdminPanelFooter,
 } from "./admin-panel";
+
+/** Empty shows the product's name. */
+const workspaceNameSchema = z.object({
+  name: z.string().trim().max(workspaceName.maxLength),
+});
 
 /** Wider or taller than this and the rounded square crops too much of it. */
 const MAX_ASPECT_RATIO = 1.5;
@@ -79,28 +86,38 @@ export function BrandingSettings() {
 function WorkspaceNameSettings() {
   const { workspaceName: saved } = useAuth();
   const client = useQueryClient();
-  // Null until edited, so a name saved elsewhere shows through.
-  const [draft, setDraft] = useState<string | null>(null);
-  const value = draft ?? saved ?? "";
+
+  const {
+    formState: { isDirty },
+    getValues,
+    handleSubmit,
+    register,
+    reset,
+  } = useForm({
+    resolver: zodResolver(workspaceNameSchema),
+    defaultValues: { name: saved ?? "" },
+    // The compiler keeps register's refs, so a reset keeps them too.
+    resetOptions: { keepFieldsRef: true },
+  });
 
   const save = useMutation({
     mutationFn: async (name: string) =>
       responseJson(await api.api.admin.branding.name.$put({ json: { name } })),
-    onSuccess: async (result) => {
+    onSuccess: async (result, submitted) => {
+      reset(
+        { name: result.name ?? "" },
+        {
+          keepValues: getValues("name").trim() !== submitted,
+          keepFieldsRef: true,
+        }
+      );
       await client.invalidateQueries({ queryKey: ["auth-state"] });
-      setDraft(null);
       toast.success(result.name ? "Name saved" : "Name removed");
     },
     onError: (error) => toast.error(error.message),
   });
 
-  const changed = value.trim() !== (saved ?? "");
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-
-    if (changed) save.mutate(value.trim());
-  }
+  const submit = handleSubmit(({ name }) => save.mutate(name));
 
   return (
     <form className={adminPanelClass} onSubmit={submit}>
@@ -108,11 +125,10 @@ function WorkspaceNameSettings() {
         <Label htmlFor="workspace-name">Workspace name</Label>
         <Input
           id="workspace-name"
-          value={value}
           maxLength={workspaceName.maxLength}
           placeholder={productName}
           autoComplete="organization"
-          onChange={(event) => setDraft(event.target.value)}
+          {...register("name")}
         />
         <p className="text-muted-foreground text-xs leading-5 text-pretty">
           Shown next to the logo in the app's header and in the browser tab.
@@ -120,7 +136,7 @@ function WorkspaceNameSettings() {
         </p>
       </AdminPanelBody>
       <AdminPanelFooter>
-        <Button type="submit" disabled={!changed || save.isPending}>
+        <Button type="submit" disabled={!isDirty || save.isPending}>
           {save.isPending ? <LoaderCircle className="animate-spin" /> : null}
           Save name
         </Button>

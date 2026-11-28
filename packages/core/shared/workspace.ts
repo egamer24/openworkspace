@@ -74,6 +74,14 @@ export const MAX_FORWARD_DESTINATIONS = 5;
 
 export type MailboxDelivery = (typeof mailboxDeliveries)[number];
 
+/** What an alias may deliver into: an address that takes mail itself. */
+const ALIAS_TARGET_DELIVERIES = ["inbox", "list"] as const;
+
+/** Whether an alias may deliver into an address delivering this way. */
+export function isAliasTarget(delivery: MailboxDelivery) {
+  return ALIAS_TARGET_DELIVERIES.some((target) => target === delivery);
+}
+
 export const listPostingPolicies = ["anyone", "workspace", "members"] as const;
 
 export type ListPostingPolicy = (typeof listPostingPolicies)[number];
@@ -141,10 +149,7 @@ type Account = { role: string; permissions: readonly string[] };
  * permissions they hold themselves, so a delegate never reaches an account
  * more powerful than their own. The server passes effective permissions.
  */
-export function userTargetRefusalReason(
-  actor: Account,
-  target: Account
-): "administrator" | "permissions" | null {
+export function userTargetRefusalReason(actor: Account, target: Account) {
   if (actor.role === "admin") return null;
 
   if (target.role === "admin") return "administrator";

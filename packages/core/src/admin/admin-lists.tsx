@@ -5,8 +5,10 @@ import { avatarSrc } from "../../shared/avatar";
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { PlaceholderFrame } from "../components/ui/delayed-fallback";
 import { Input } from "../components/ui/input";
 import { Skeleton } from "../components/ui/skeleton";
+import { useDelayedPending } from "../hooks/use-delayed-pending";
 import { initials } from "../lib/utils";
 import { AdminListEmpty, adminListClass } from "./admin-panel";
 import type { AdminUser } from "./types";
@@ -27,7 +29,15 @@ export function PeopleList({
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(PEOPLE_PAGE);
 
-  if (loading) return <ListSkeleton />;
+  const skeleton = useDelayedPending(loading);
+
+  if (loading || skeleton) {
+    return (
+      <PlaceholderFrame shown={skeleton}>
+        <ListSkeleton />
+      </PlaceholderFrame>
+    );
+  }
 
   if (!users?.length) {
     return (

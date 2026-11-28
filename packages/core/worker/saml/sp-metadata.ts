@@ -8,15 +8,17 @@ import {
   samlNameIdFormatUris,
 } from "../../shared/saml";
 import type { SamlNameIdFormat } from "../../shared/saml";
-import { isSamlEntityId } from "../admin/schemas";
+import {
+  isAllowedOidcRedirectUri,
+  isSamlEntityId,
+  isValidXmlCharacters,
+} from "../../shared/sso-fields";
 import { readBounded } from "../lib/stream";
-import { isAllowedOidcRedirectUri } from "../oidc/validation";
 import { SP_METADATA_MAX_BYTES } from "./constants";
 import { isSupportedSamlRsaKey } from "./credentials";
 import { SamlError } from "./errors";
 import { childElements, parseXmlDocument } from "./xml";
 import type { XmlElement } from "./xml";
-import { isValidXmlCharacters } from "./xml-text";
 
 const FETCH_TIMEOUT_MS = 5000;
 const MAX_REDIRECTS = 3;
@@ -36,7 +38,7 @@ export type SpMetadataDraft = {
 
 type Ipv4Octets = [number, number, number, number];
 
-function ipv4Octets(hostname: string): Ipv4Octets | null {
+function ipv4Octets(hostname: string) {
   const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(hostname);
 
   if (!match) return null;
@@ -153,7 +155,7 @@ async function fetchFollowingRedirects(
   url: URL,
   deadline: AbortSignal,
   redirectsLeft: number
-): Promise<string> {
+) {
   let response: Response;
 
   try {
@@ -263,7 +265,7 @@ function pickAssertionConsumer(descriptor: XmlElement) {
     .sort((left, right) => left.index - right.index)[0]?.service;
 }
 
-function nameIdFormat(descriptor: XmlElement): SamlNameIdFormat | null {
+function nameIdFormat(descriptor: XmlElement) {
   const formats = children(
     descriptor,
     SAML_NAMESPACES.metadata,
@@ -331,7 +333,7 @@ function displayName(entity: XmlElement) {
 }
 
 /** Reads a service provider's SAML metadata into form values. */
-export function parseSpMetadata(xml: string): SpMetadataDraft {
+export function parseSpMetadata(xml: string) {
   if (new TextEncoder().encode(xml).byteLength > SP_METADATA_MAX_BYTES) {
     throw new SamlError("The metadata file is larger than 512 KB");
   }

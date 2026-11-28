@@ -23,7 +23,7 @@ export function configureWorkspace(input: WorkspaceConfigInput) {
 }
 
 /** The workspace's configuration, from createWorkspace. */
-export function workspaceConfig(): WorkspaceConfig {
+export function workspaceConfig() {
   if (!current) {
     throw new Error("createWorkspace has not configured the workspace");
   }

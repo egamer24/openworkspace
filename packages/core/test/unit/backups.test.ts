@@ -47,4 +47,20 @@ describe("backup retention", () => {
       ),
     ]).toEqual(["2026-03-10T120000.000Z", "2026-03-09T041700.000Z"]);
   });
+
+  it("keeps the last good copy beyond the retention window during a sequence of partial runs", () => {
+    const good = "2026-01-01T041700.000Z";
+    const oldPartial = "2026-02-01T041700.000Z";
+    const current = "2026-03-01T041700.000Z";
+    const partial = new Set([oldPartial, current]);
+    expect(
+      [
+        ...retainedBackupIds(
+          [good, oldPartial, current],
+          { keepDays: 2, keepWeeks: 1 },
+          partial
+        ),
+      ].toSorted()
+    ).toEqual([good, current]);
+  });
 });

@@ -3,6 +3,15 @@ import { z } from "zod";
 import { oidcClientTypes } from "../../shared/oidc";
 import { samlNameIdFormats } from "../../shared/saml";
 import {
+  acsUrlSchema,
+  isValidXmlCharacters,
+  originSchema,
+  oidcRedirectUriSchema,
+  samlEntityIdSchema,
+  serverCallbackUrlSchema,
+  XML_CHARACTERS_ERROR,
+} from "../../shared/sso-fields";
+import {
   listPostingPolicies,
   MAX_FORWARD_DESTINATIONS,
   mailboxDeliveries,
@@ -10,44 +19,6 @@ import {
 import { emailSchema, userNameSchema } from "../auth/schemas";
 import { workspacePermissions } from "../modules";
 import { isKnownScope } from "../oidc/scopes";
-import {
-  isAllowedOidcRedirectUri,
-  normalizeAllowedOidcOrigin,
-} from "../oidc/validation";
-import { isValidXmlCharacters } from "../saml/xml-text";
-
-const XML_CHARACTERS_ERROR =
-  "Value contains characters that are not allowed in XML";
-
-/**
- * SAML names a service provider by a URI: usually a URL, sometimes a URN such
- * as urn:amazon:webservices. Older Google Workspace setups use a bare name
- * like google.com or google.com/a/example.com, so that form is accepted too.
- */
-export function isSamlEntityId(value: string) {
-  if (
-    value.length > 1024 ||
-    /\s/u.test(value) ||
-    !isValidXmlCharacters(value)
-  ) {
-    return false;
-  }
-
-  if (/^https?:/iu.test(value)) {
-    try {
-      const url = new URL(value);
-
-      return Boolean(url.hostname) && !url.username && !url.password;
-    } catch {
-      return false;
-    }
-  }
-
-  return (
-    /^[a-z][a-z0-9+.-]*:[^\s]+$/iu.test(value) ||
-    /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s]*)?$/iu.test(value)
-  );
-}
 
 export const createInvitationSchema = z.object({
   name: userNameSchema,
@@ -94,8 +65,9 @@ export const createMailboxSchema = z
     path: ["delivery"],
   });
 
+/** A change to an address: what it leaves out stays as it is. */
 export const updateMailboxSchema = z.object({
-  displayName: z.string().trim().min(2).max(80),
+  displayName: z.string().trim().min(2).max(80).optional(),
   /** Team mailboxes only: the team. */
   teamId: z.string().min(1).optional(),
   delivery: z.enum(mailboxDeliveries).optional(),
@@ -165,51 +137,12 @@ export const accessTeamsSchema = z
     "A team may only be listed once"
   );
 
-const redirectUriSchema = z
-  .url()
-  .max(2048)
-  .refine(
-    isAllowedOidcRedirectUri,
-    "Redirect URI must use HTTPS, except HTTP loopback addresses, and have no fragment"
-  );
-
-/** Called by this Worker, never by a browser, so only public HTTPS is useful. */
-export const serverCallbackUrlSchema = z
-  .url()
-  .max(2048)
-  .refine((value) => {
-    const url = new URL(value);
-
-    return (
-      url.protocol === "https:" && !url.username && !url.password && !url.hash
-    );
-  }, "Use an HTTPS URL without credentials or a fragment");
-
-const originSchema = z
-  .url()
-  .max(2048)
-  .transform((value, context) => {
-    const origin = normalizeAllowedOidcOrigin(value);
-
-    if (!origin) {
-      context.addIssue({
-        code: "custom",
-        message:
-          "Origin must be HTTPS or an HTTP loopback origin without a path",
-      });
-
-      return z.NEVER;
-    }
-
-    return origin;
-  });
-
 const oidcClientSchema = z.object({
   name: z.string().trim().min(2).max(80),
   clientType: z.enum(oidcClientTypes),
   accessTeams: accessTeamsSchema,
-  redirectUris: uniqueStrings(redirectUriSchema).min(1),
-  postLogoutRedirectUris: uniqueStrings(redirectUriSchema),
+  redirectUris: uniqueStrings(oidcRedirectUriSchema).min(1),
+  postLogoutRedirectUris: uniqueStrings(oidcRedirectUriSchema),
   allowedOrigins: uniqueStrings(originSchema),
   /** Identity scopes, and workspace scopes (mail, people, administration) for administrators to allow. */
   allowedScopes: uniqueStrings(
@@ -221,13 +154,18 @@ const oidcClientSchema = z.object({
   ),
   trusted: z.boolean(),
   enabled: z.boolean(),
-  backchannelLogoutUri: serverCallbackUrlSchema.nullable().default(null),
+  backchannelLogoutUri: serverCallbackUrlSchema.nullable(),
   /** Only confidential clients may skip PKCE; public clients always use it. */
-  requirePkce: z.boolean().default(true),
+  requirePkce: z.boolean(),
 });
 
-export const createOidcClientSchema = oidcClientSchema;
-export const updateOidcClientSchema = oidcClientSchema;
+export const createOidcClientSchema = oidcClientSchema.extend({
+  backchannelLogoutUri:
+    oidcClientSchema.shape.backchannelLogoutUri.default(null),
+  requirePkce: oidcClientSchema.shape.requirePkce.default(true),
+});
+
+export const updateOidcClientSchema = oidcClientSchema.partial();
 
 const optionalAttributeName = z
   .string()
@@ -235,60 +173,48 @@ const optionalAttributeName = z
   .min(1)
   .max(256)
   .refine(isValidXmlCharacters, XML_CHARACTERS_ERROR)
-  .nullable()
-  .default(null);
+  .nullable();
 
-const samlApplicationSchema = z
-  .object({
-    name: z.string().trim().min(2).max(80),
-    entityId: z
-      .string()
-      .trim()
-      .min(1)
-      .refine(
-        isSamlEntityId,
-        "Entity ID must be a URL, a URN, or a name like google.com, without spaces"
-      ),
-    acsUrl: redirectUriSchema.refine(
-      isValidXmlCharacters,
-      XML_CHARACTERS_ERROR
-    ),
-    nameIdFormat: z.enum(samlNameIdFormats),
-    accessTeams: accessTeamsSchema,
-    emailAttributeName: z
-      .string()
-      .trim()
-      .min(1)
-      .max(256)
-      .refine(isValidXmlCharacters, XML_CHARACTERS_ERROR),
-    nameAttributeName: z
-      .string()
-      .trim()
-      .min(1)
-      .max(256)
-      .refine(isValidXmlCharacters, XML_CHARACTERS_ERROR),
-    groupsAttributeName: z
-      .string()
-      .trim()
-      .min(1)
-      .max(256)
-      .refine(isValidXmlCharacters, XML_CHARACTERS_ERROR)
-      .nullable(),
-    firstNameAttributeName: optionalAttributeName,
-    lastNameAttributeName: optionalAttributeName,
-    signResponse: z.boolean(),
-    requireSignedAuthnRequests: z.boolean(),
-    spSigningCertificate: z.string().trim().max(32_768).nullable(),
-    allowIdpInitiated: z.boolean(),
-    enabled: z.boolean(),
-  })
-  .refine(
-    (input) => !input.requireSignedAuthnRequests || input.spSigningCertificate,
-    "A service-provider certificate is required for signed AuthnRequest messages"
-  );
+const samlApplicationSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  entityId: samlEntityIdSchema,
+  acsUrl: acsUrlSchema,
+  nameIdFormat: z.enum(samlNameIdFormats),
+  accessTeams: accessTeamsSchema,
+  emailAttributeName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(256)
+    .refine(isValidXmlCharacters, XML_CHARACTERS_ERROR),
+  nameAttributeName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(256)
+    .refine(isValidXmlCharacters, XML_CHARACTERS_ERROR),
+  groupsAttributeName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(256)
+    .refine(isValidXmlCharacters, XML_CHARACTERS_ERROR)
+    .nullable(),
+  firstNameAttributeName: optionalAttributeName,
+  lastNameAttributeName: optionalAttributeName,
+  signResponse: z.boolean(),
+  requireSignedAuthnRequests: z.boolean(),
+  spSigningCertificate: z.string().trim().max(32_768).nullable(),
+  allowIdpInitiated: z.boolean(),
+  enabled: z.boolean(),
+});
 
-export const createSamlApplicationSchema = samlApplicationSchema;
-export const updateSamlApplicationSchema = samlApplicationSchema;
+export const createSamlApplicationSchema = samlApplicationSchema.extend({
+  firstNameAttributeName: optionalAttributeName.default(null),
+  lastNameAttributeName: optionalAttributeName.default(null),
+});
+
+export const updateSamlApplicationSchema = samlApplicationSchema.partial();
 
 /** A handle released to SSO applications, such as engineering. */
 const slugSchema = z
@@ -298,28 +224,71 @@ const slugSchema = z
   .max(64)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
 
-/** The complete list of teams a person is on, besides Everyone. */
-export const personTeamsSchema = z.object({
-  teamIds: uniqueStrings(z.string().min(1), 500),
-});
+/** Teams to put a person on and take them off, besides Everyone. */
+export const personTeamsChangeSchema = z
+  .object({
+    add: uniqueStrings(z.string().min(1), 500),
+    remove: uniqueStrings(z.string().min(1), 500),
+  })
+  .refine(
+    (input) => !input.add.some((teamId) => input.remove.includes(teamId)),
+    "A team can't be both added and removed"
+  );
+
+const teamNameSchema = z.string().trim().min(2).max(80);
+const teamDescriptionSchema = z.string().trim().max(240).nullable();
+
+/** People on a team, each with whether they may send from its addresses. */
+const teamMembersSchema = z
+  .array(
+    z.object({
+      userId: z.string().min(1),
+      canSend: z.boolean().default(true),
+    })
+  )
+  .max(500)
+  .refine(
+    (members) =>
+      new Set(members.map((member) => member.userId)).size === members.length,
+    "A person may only be added once"
+  );
 
 export const teamInputSchema = z.object({
-  name: z.string().trim().min(2).max(80),
+  name: teamNameSchema,
   slug: slugSchema,
-  description: z.string().trim().max(240).nullable(),
+  description: teamDescriptionSchema,
   /** Everyone active in the workspace belongs; members are then ignored. */
   everyone: z.boolean().default(false),
-  members: z
-    .array(
-      z.object({
-        userId: z.string().min(1),
-        canSend: z.boolean().default(true),
-      })
-    )
-    .max(500)
-    .refine(
-      (members) =>
-        new Set(members.map((member) => member.userId)).size === members.length,
-      "A person may only be added once"
-    ),
+  members: teamMembersSchema,
 });
+
+/**
+ * A change to a team: only the fields given change, and of its members
+ * only the people named, so a change someone else made meanwhile (a person
+ * added from their own page) stays.
+ */
+export const teamUpdateSchema = z
+  .object({
+    name: teamNameSchema.optional(),
+    slug: slugSchema.optional(),
+    description: teamDescriptionSchema.optional(),
+    /** Everyone active in the workspace belongs; members are then ignored. */
+    everyone: z.boolean().optional(),
+    members: z
+      .object({
+        /** People added, or whose send rights change. */
+        added: teamMembersSchema.default([]),
+        /** People taken off the team. */
+        removed: uniqueStrings(z.string().min(1), 500).default([]),
+      })
+      .refine(
+        ({ added, removed }) =>
+          !added.some((member) => removed.includes(member.userId)),
+        "A person is either added or removed"
+      )
+      .optional(),
+  })
+  .refine(
+    (input) => Object.values(input).some((value) => value !== undefined),
+    "Provide at least one team change"
+  );

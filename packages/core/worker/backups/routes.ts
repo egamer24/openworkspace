@@ -1,12 +1,14 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 
-import { createDb } from "../db/client";
+import { coreBackupSchema } from "../../shared/backup-schema";
+import { changesTeams } from "../admin/access-changes";
+import { holdsScope } from "../auth/permissions";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
-import { readBounded } from "../lib/stream";
 import { zValidator } from "../lib/validator";
 import { workspaceModules } from "../modules";
-import { coreBackupSchema, restoreCoreBackup } from "./core-data";
+import { restoreCoreBackup } from "./core-data";
 import { backupStatus, runBackupTick, startBackupRun } from "./job";
 
 /** How long Run now works after it answers; the hourly cron does the rest. */
@@ -44,63 +46,84 @@ export const backupAdminRoutes = new Hono<AppEnv>()
     return c.json({ ok: true as const, id }, 202);
   })
   /** `import backup`: core.json, before any module's lines. */
-  .post("/restore", zValidator("json", coreBackupSchema), async (c) => {
-    const restored = await restoreCoreBackup(
-      c.env,
-      createDb(c.env.DB),
-      c.req.valid("json"),
-      c.get("user").id
-    );
+  .post(
+    "/restore",
+    // It recreates people and teams.
+    changesTeams,
+    zValidator("json", coreBackupSchema),
+    async (c) => {
+      const result = await restoreCoreBackup(c, c.req.valid("json"));
 
-    return c.json({ ok: true as const, restored });
-  })
+      return c.json({ ok: true as const, ...result });
+    }
+  )
   /**
    * `import backup`: one line of a module's part, as JSON, then a newline
    * and the bytes of the object it names, if any.
    */
-  .post("/restore/:module", async (c) => {
-    const module = workspaceModules().find(
-      (candidate) => candidate.name === c.req.param("module")
-    );
-
-    if (!module?.backup) {
-      return apiError(c, 404, "NOT_FOUND", "No such module backs up here");
-    }
-
-    const { bytes, complete } = await readBounded(
-      c.req.raw.body,
-      MAX_RESTORE_BYTES
-    );
-
-    if (!complete) {
-      return apiError(c, 413, "TOO_LARGE", "The line and object are too large");
-    }
-
-    const newline = bytes.indexOf(10);
-    let line: unknown;
-
-    try {
-      line = JSON.parse(
-        new TextDecoder().decode(
-          newline === -1 ? bytes : bytes.subarray(0, newline)
-        )
+  .post(
+    "/restore/:module",
+    bodyLimit({
+      maxSize: MAX_RESTORE_BYTES,
+      onError: (c) =>
+        apiError(c, 413, "TOO_LARGE", "The line and object are too large"),
+    }),
+    async (c) => {
+      const module = workspaceModules().find(
+        (candidate) => candidate.name === c.req.param("module")
       );
-    } catch {
-      return apiError(
-        c,
-        400,
-        "BAD_REQUEST",
-        "The body starts with a JSON line"
-      );
+
+      // Its module isn't installed here: the line waits for a workspace that has it.
+      if (!module?.backup) {
+        return c.json({
+          ok: true as const,
+          status: "skipped" as const,
+          reason: "its module is not installed here",
+        });
+      }
+
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      const newline = bytes.indexOf(10);
+      let line: unknown;
+
+      try {
+        line = JSON.parse(
+          new TextDecoder().decode(
+            newline === -1 ? bytes : bytes.subarray(0, newline)
+          )
+        );
+      } catch {
+        return apiError(
+          c,
+          400,
+          "BAD_REQUEST",
+          "The body starts with a JSON line"
+        );
+      }
+
+      const object = newline === -1 ? null : bytes.subarray(newline + 1);
+
+      const item = {
+        folder: c.req.query("folder") ?? "",
+        line,
+        object: object?.byteLength ? object : null,
+      };
+
+      // What the module's own routes would ask of this request for the same data.
+      const missing = module.backup
+        .restoreScopes(item)
+        .filter((scope) => !holdsScope(c, scope));
+
+      if (missing.length) {
+        return c.json({
+          ok: true as const,
+          status: "skipped" as const,
+          reason: `this sign-in lacks ${missing.join(", ")}`,
+        });
+      }
+
+      const result = await module.backup.restore(c, item);
+
+      return c.json({ ok: true as const, ...result });
     }
-
-    const object = newline === -1 ? null : bytes.subarray(newline + 1);
-
-    const result = await module.backup.restore(c, {
-      folder: c.req.query("folder") ?? "",
-      line,
-      object: object?.byteLength ? object : null,
-    });
-
-    return c.json({ ok: true as const, ...result });
-  });
+  );

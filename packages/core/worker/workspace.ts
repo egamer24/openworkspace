@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { timing } from "hono/timing";
 import { z } from "zod";
 
 import { CORE_PATHS } from "../shared/paths";
@@ -15,6 +17,7 @@ import { bootstrapRoutes } from "./bootstrap";
 import { configureWorkspace } from "./config";
 import { reportUnlistedMailboxDomains } from "./config/mail-domains";
 import type { WorkspaceConfigInput } from "./config/schema";
+import { createDb } from "./db/client";
 import type { AppEnv } from "./env";
 import { consumeIdentitySync, scheduledIdentitySync } from "./identity-sync";
 import {
@@ -22,7 +25,7 @@ import {
   withBookmark,
   withD1Session,
 } from "./lib/d1-session";
-import { serverTiming } from "./lib/server-timing";
+import { apiError } from "./lib/http";
 import { mcpRoutes } from "./mcp/routes";
 import { installModules, workspaceModules } from "./modules";
 import type { QueueConsumer, WorkspaceModule } from "./modules";
@@ -33,6 +36,7 @@ import {
   oidcRoutes,
   wellKnownRoutes,
 } from "./oidc/routes";
+import { cleanupExpiredOidcArtifacts } from "./oidc/service";
 import { samlLoginRoutes, samlRoutes } from "./saml/routes";
 import { syncDeclaredSsoApps } from "./sso/declared-apps";
 import { syncDeclaredWebhooks } from "./webhooks/declared";
@@ -44,7 +48,22 @@ export type WorkspaceOptions = WorkspaceConfigInput & {
   modules?: WorkspaceModule[];
 };
 
+/**
+ * A page load of the browser app's own routes gets its index.html; anything
+ * else missing is a 404, a file under /assets/ included, so a browser never
+ * keeps index.html as a script for a year.
+ */
 function notFound(c: Context<AppEnv>) {
+  const { pathname } = new URL(c.req.url);
+
+  if (
+    (c.req.method === "GET" || c.req.method === "HEAD") &&
+    !pathname.startsWith("/assets/") &&
+    c.req.header("accept")?.includes("text/html")
+  ) {
+    return c.env.ASSETS.fetch(new Request(new URL("/", c.req.url), c.req.raw));
+  }
+
   return c.json(
     { ok: false as const, error: { code: "NOT_FOUND", message: "Not found" } },
     404
@@ -119,7 +138,9 @@ export function createWorkspace(options: WorkspaceOptions) {
   resetAccountApi();
 
   const app = new Hono<AppEnv>();
-  app.use("/api/*", serverTiming);
+  // What each /api request waited on (`d1`, `do`, `r2`, ...), for DevTools.
+  // A WebSocket upgrade's headers can't change.
+  app.use("/api/*", timing({ enabled: (c) => c.res.status !== 101 }));
 
   // Apps declared in alchemy.run.ts are in D1 before anyone signs in to them.
   for (const path of [
@@ -146,6 +167,11 @@ export function createWorkspace(options: WorkspaceOptions) {
   }
 
   app.notFound(notFound).onError((error, c) => {
+    // A body that isn't JSON, from a validator.
+    if (error instanceof HTTPException && error.status === 400) {
+      return apiError(c, 400, "BAD_REQUEST", error.message);
+    }
+
     console.error(error);
 
     return c.json(
@@ -185,6 +211,11 @@ export function createWorkspace(options: WorkspaceOptions) {
       ctx.waitUntil(scheduledIdentitySync(env));
       ctx.waitUntil(syncDeclaredSsoApps(env));
       ctx.waitUntil(syncDeclaredWebhooks(env));
+      ctx.waitUntil(
+        cleanupExpiredOidcArtifacts(createDb(env.DB)).catch((cause: unknown) =>
+          console.error("OIDC cleanup failed", cause)
+        )
+      );
       // Starts the day's backup, or continues one; nothing without `backups`.
       ctx.waitUntil(runBackupTick(env, new Date(controller.scheduledTime)));
 

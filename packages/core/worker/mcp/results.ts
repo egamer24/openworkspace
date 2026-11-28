@@ -5,20 +5,20 @@ import type { AccountApiBinary } from "./account-client";
 /** What a tool answers with: the MCP SDK's structured content, an object. */
 type StructuredContent = NonNullable<CallToolResult["structuredContent"]>;
 
-export function toolResult(value: StructuredContent): CallToolResult {
+export function toolResult(value: StructuredContent) {
   return {
     content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
     structuredContent: value,
-  };
+  } satisfies CallToolResult;
 }
 
-export function toolError(cause: unknown): CallToolResult {
+export function toolError(cause: unknown) {
   const message = cause instanceof Error ? cause.message : "Request failed";
 
   return {
     isError: true,
     content: [{ type: "text", text: message }],
-  };
+  } satisfies CallToolResult;
 }
 
 export async function runTool(action: () => Promise<StructuredContent>) {
@@ -29,24 +29,12 @@ export async function runTool(action: () => Promise<StructuredContent>) {
   }
 }
 
-function bytesToBase64(bytes: Uint8Array) {
-  const chunks: string[] = [];
-
-  for (let offset = 0; offset < bytes.byteLength; offset += 32_768) {
-    chunks.push(
-      String.fromCharCode(...bytes.subarray(offset, offset + 32_768))
-    );
-  }
-
-  return btoa(chunks.join(""));
-}
-
 export async function runBinaryResourceTool(input: {
   action: () => Promise<AccountApiBinary>;
   uri: string;
   mimeType?: string;
   fallbackFilename: string;
-}): Promise<CallToolResult> {
+}) {
   try {
     const resource = await input.action();
     const returnedBytes = resource.bytes.byteLength;
@@ -76,12 +64,12 @@ export async function runBinaryResourceTool(input: {
           resource: {
             uri: input.uri,
             mimeType: metadata.contentType,
-            blob: bytesToBase64(resource.bytes),
+            blob: resource.bytes.toBase64(),
           },
         },
       ],
       structuredContent: metadata,
-    };
+    } satisfies CallToolResult;
   } catch (error) {
     return toolError(error);
   }
@@ -97,7 +85,7 @@ export async function runResourceLinkTool(
     structuredContent: StructuredContent;
     resource: ResourceLink;
   }>
-): Promise<CallToolResult> {
+) {
   try {
     const result = await action();
 
@@ -110,7 +98,7 @@ export async function runResourceLinkTool(
         result.resource,
       ],
       structuredContent: result.structuredContent,
-    };
+    } satisfies CallToolResult;
   } catch (error) {
     return toolError(error);
   }

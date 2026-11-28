@@ -1,30 +1,24 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Check,
   ChevronRight,
-  Clipboard,
   LoaderCircle,
   Plus,
   RefreshCw,
   Webhook,
 } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
 
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../components/ui/dialog";
+import { PlaceholderFrame } from "../components/ui/delayed-fallback";
 import { Skeleton } from "../components/ui/skeleton";
-import { api, responseJson } from "../lib/api";
+import { useDelayedPending } from "../hooks/use-delayed-pending";
+import { queryErrorBlocksContent } from "../lib/api";
 import { cn } from "../lib/utils";
 import { AdminListEmpty, adminListClass, adminPanelClass } from "./admin-panel";
+import { adminWebhooksQuery } from "./admin-queries";
+import { AdminQueryError } from "./admin-query-error";
+import { OneTimeSecretDialog } from "./one-time-secret";
 import type { AdminWebhook, AdminWebhookDelivery } from "./types";
 import { WebhookEditor, webhookEventLabel } from "./webhook-editor";
 
@@ -143,35 +137,26 @@ export function WebhooksManager({
 }) {
   const queryClient = useQueryClient();
   const [secret, setSecret] = useState<string>();
-  const [copied, setCopied] = useState(false);
 
-  const settings = useQuery({
-    queryKey: ["admin-webhooks"],
-    queryFn: async () => responseJson(await api.api.admin.webhooks.$get()),
-  });
+  const settings = useQuery(adminWebhooksQuery);
+  const skeleton = useDelayedPending(settings.isLoading);
 
-  if (settings.isLoading) {
+  if (settings.isLoading || skeleton) {
     return (
-      <Skeleton
-        className={selectedId ? "h-[34rem] max-w-3xl" : "h-72 max-w-3xl"}
-      />
+      <PlaceholderFrame shown={skeleton}>
+        <Skeleton
+          className={selectedId ? "h-[34rem] max-w-3xl" : "h-72 max-w-3xl"}
+        />
+      </PlaceholderFrame>
     );
   }
 
-  if (settings.isError) {
+  if (queryErrorBlocksContent(settings)) {
     return (
-      <div className={`${adminPanelClass} p-8 text-center`}>
-        <p className="text-destructive text-sm">
-          Could not load webhook settings.
-        </p>
-        <Button
-          className="mt-4"
-          variant="outline"
-          onClick={() => void settings.refetch()}
-        >
-          <RefreshCw /> Retry
-        </Button>
-      </div>
+      <AdminQueryError
+        query={settings}
+        message="Could not load webhook settings."
+      />
     );
   }
 
@@ -186,34 +171,39 @@ export function WebhooksManager({
   const editingNew = selectedId === "new";
 
   async function refresh() {
-    await queryClient.invalidateQueries({ queryKey: ["admin-webhooks"] });
+    await queryClient.invalidateQueries({
+      queryKey: adminWebhooksQuery.queryKey,
+    });
   }
 
   return (
     <>
+      {settings.isRefetchError ? (
+        <AdminQueryError
+          query={settings}
+          message="Could not refresh webhook settings."
+        />
+      ) : null}
       {selectedId ? (
         selectedId !== "new" && !selected ? (
-          <div
-            className={`${adminPanelClass} max-w-3xl px-6 py-12 text-center`}
-          >
-            <p className="text-muted-foreground text-sm">
-              Webhook endpoint not found.
-            </p>
-          </div>
+          settings.isRefetchError ? null : (
+            <div
+              className={`${adminPanelClass} max-w-3xl px-6 py-12 text-center`}
+            >
+              <p className="text-muted-foreground text-sm">
+                Webhook endpoint not found.
+              </p>
+            </div>
+          )
         ) : (
           <div className="max-w-3xl">
             <WebhookEditor
               key={editingNew ? "new" : selected?.id}
               webhook={editingNew ? undefined : selected}
               mailboxes={settings.data?.mailboxes ?? []}
-              onSecret={(value) => {
-                setCopied(false);
-                setSecret(value);
-              }}
-              onSaved={async (id) => {
-                await refresh();
-                onSelect(id);
-              }}
+              onSecret={setSecret}
+              onSaved={refresh}
+              onCreated={onSelect}
               onDeleted={async () => {
                 await refresh();
                 onSelect();
@@ -299,57 +289,25 @@ export function WebhooksManager({
         </div>
       )}
 
-      <Dialog
-        open={Boolean(secret)}
-        onOpenChange={(open) => {
-          if (!open) setSecret(undefined);
-        }}
+      <OneTimeSecretDialog
+        secret={secret}
+        what="signing secret"
+        where="the receiving service"
+        onClose={() => setSecret(undefined)}
       >
-        <DialogContent className="sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>Copy the signing secret</DialogTitle>
-            <DialogDescription>
-              This secret will not be shown again. Store it in the receiving
-              service before closing this window.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="bg-surface-sunken ring-border p-4 font-mono text-xs leading-relaxed break-all ring-1">
-            {secret}
-          </div>
-          <p className="text-muted-foreground text-xs leading-relaxed">
-            Deliveries follow{" "}
-            <a
-              className="underline underline-offset-2"
-              href="https://www.standardwebhooks.com/"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Standard Webhooks
-            </a>
-            : verify them with its library for your language and this secret.
-          </p>
-          <DialogFooter>
-            <Button
-              type="button"
-              onClick={() => {
-                if (!secret) return;
-                void navigator.clipboard
-                  .writeText(secret)
-                  .then(() => {
-                    setCopied(true);
-                    toast.success("Signing secret copied");
-                  })
-                  .catch(() =>
-                    toast.error("Signing secret could not be copied")
-                  );
-              }}
-            >
-              {copied ? <Check /> : <Clipboard />}
-              {copied ? "Copied" : "Copy secret"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        <p className="text-muted-foreground text-xs leading-relaxed">
+          Deliveries follow{" "}
+          <a
+            className="underline underline-offset-2"
+            href="https://www.standardwebhooks.com/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Standard Webhooks
+          </a>
+          : verify them with its library for your language and this secret.
+        </p>
+      </OneTimeSecretDialog>
     </>
   );
 }

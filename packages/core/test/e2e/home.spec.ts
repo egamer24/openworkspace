@@ -22,11 +22,11 @@ test("signed-in home leads to settings and administration without modules", asyn
 
   await page.goto("/");
   await page.getByRole("link", { name: "Administration" }).click();
-  await expect(page).toHaveURL(/\/admin\/people$/u);
+  await expect(page).toHaveURL(/\/admin\/branding$/u);
   await expect(
-    page.getByRole("heading", { name: "People", exact: true })
+    page.getByRole("heading", { name: "Branding", exact: true })
   ).toBeVisible();
-  await expect(page.getByText("sam@demo.example")).toBeVisible();
+  await expect(page.getByLabel("Workspace name")).toBeVisible();
 
   // A module's route is not there: it falls back to the home.
   await page.goto("/mail");

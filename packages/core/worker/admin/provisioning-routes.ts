@@ -1,8 +1,9 @@
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 
+import { serverCallbackUrlSchema } from "../../shared/sso-fields";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
 import {
@@ -13,10 +14,15 @@ import {
 } from "../db/schema";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
-import { createId } from "../lib/ids";
 import { zValidator } from "../lib/validator";
-import { requestScimSync, testScimConnection } from "../scim/sync";
-import { serverCallbackUrlSchema } from "./schemas";
+import {
+  requestScimSync,
+  resetScimSyncState,
+  sameScimServer,
+  saveScimConnection,
+  scimApplicationEnabled,
+  testScimConnection,
+} from "../scim/sync";
 
 const provisioningInputSchema = z.object({
   enabled: z.boolean(),
@@ -56,14 +62,6 @@ async function applicationExists(db: Database, kind: AppKind, id: string) {
   return rows.length > 0;
 }
 
-/**
- * The saved token belongs to the server it was entered for: it is only ever
- * sent to that origin, and a URL on another origin needs its own token.
- */
-function sameOrigin(left: string, right: string) {
-  return new URL(left).origin === new URL(right).origin;
-}
-
 async function savedConnection(db: Database, kind: AppKind, id: string) {
   const [connection] = await db
     .select()
@@ -75,9 +73,29 @@ async function savedConnection(db: Database, kind: AppKind, id: string) {
 }
 
 /** Each application's provisioning status for the admin overview, by `oidc:` or `saml:` id. */
-export async function provisioningSummaries(db: Database) {
+export async function provisioningSummaries(
+  db: Database,
+  app?: { kind: AppKind; id: string }
+) {
+  const owner = app ? eq(connectionColumn(app.kind), app.id) : undefined;
+
   const [connections, counts] = await Promise.all([
-    db.select().from(scimConnections),
+    db
+      .select({
+        id: scimConnections.id,
+        oidcClientId: scimConnections.oidcClientId,
+        samlApplicationId: scimConnections.samlApplicationId,
+        enabled: scimConnections.enabled,
+        applicationEnabled: scimApplicationEnabled(db),
+        baseUrl: scimConnections.baseUrl,
+        lastSyncAt: scimConnections.lastSyncAt,
+        lastSuccessAt: scimConnections.lastSuccessAt,
+        lastError: scimConnections.lastError,
+        syncRequestedAt: scimConnections.syncRequestedAt,
+        leaseUntil: scimConnections.leaseUntil,
+      })
+      .from(scimConnections)
+      .where(owner),
     db
       .select({
         connectionId: scimResources.connectionId,
@@ -86,6 +104,16 @@ export async function provisioningSummaries(db: Database) {
         total: count(),
       })
       .from(scimResources)
+      .where(
+        owner &&
+          inArray(
+            scimResources.connectionId,
+            db
+              .select({ id: scimConnections.id })
+              .from(scimConnections)
+              .where(owner)
+          )
+      )
       .groupBy(
         scimResources.connectionId,
         scimResources.kind,
@@ -95,18 +123,26 @@ export async function provisioningSummaries(db: Database) {
 
   const summaries = new Map<string, ReturnType<typeof summary>>();
 
-  function summary(connection: typeof scimConnections.$inferSelect) {
+  function summary(connection: (typeof connections)[number]) {
     const own = counts.filter((row) => row.connectionId === connection.id);
 
     return {
       enabled: connection.enabled,
+      paused: connection.enabled && !connection.applicationEnabled,
       baseUrl: connection.baseUrl,
       lastSyncAt: connection.lastSyncAt,
       lastSuccessAt: connection.lastSuccessAt,
       lastError: connection.lastError,
-      syncing: Boolean(
-        connection.leaseUntil && connection.leaseUntil > new Date()
-      ),
+      syncing:
+        connection.enabled &&
+        connection.applicationEnabled &&
+        Boolean(
+          (connection.leaseUntil && connection.leaseUntil > new Date()) ||
+          (connection.syncRequestedAt &&
+            (!connection.lastError ||
+              !connection.lastSyncAt ||
+              connection.syncRequestedAt > connection.lastSyncAt))
+        ),
       users: own.find((row) => row.kind === "user" && row.active)?.total ?? 0,
       deactivatedUsers:
         own.find((row) => row.kind === "user" && !row.active)?.total ?? 0,
@@ -125,6 +161,22 @@ export async function provisioningSummaries(db: Database) {
   return summaries;
 }
 
+async function provisioningStatus(
+  c: Context<AppEnv>,
+  kind: AppKind,
+  id: string
+) {
+  const summaries = await provisioningSummaries(createDb(c.env.DB), {
+    kind,
+    id,
+  });
+
+  const key = kind === "oidc-clients" ? `oidc:${id}` : `saml:${id}`;
+  const provisioning = summaries.get(key);
+
+  return c.json({ ok: true as const, provisioning: provisioning ?? null });
+}
+
 async function saveProvisioning(
   c: Context<AppEnv>,
   kind: AppKind,
@@ -137,59 +189,19 @@ async function saveProvisioning(
     return apiError(c, 404, "NOT_FOUND", "Application not found");
   }
 
-  const existing = await savedConnection(db, kind, id);
-  const now = new Date();
+  const saved = await saveScimConnection(
+    db,
+    kind === "oidc-clients" ? { oidcClientId: id } : { samlApplicationId: id },
+    { ...input, verifyTokenChange: true }
+  );
 
-  if (
-    existing &&
-    !input.token &&
-    !sameOrigin(existing.baseUrl, input.baseUrl)
-  ) {
-    return apiError(
-      c,
-      400,
-      "BAD_REQUEST",
-      "The SCIM URL moved to another server; enter the token for it"
-    );
+  if ("refused" in saved) {
+    return apiError(c, 400, "BAD_REQUEST", saved.refused);
   }
 
-  if (existing) {
-    await db
-      .update(scimConnections)
-      .set({
-        enabled: input.enabled,
-        baseUrl: input.baseUrl,
-        // Omitted, the saved token stays: drizzle skips undefined fields.
-        token: input.token,
-        updatedAt: now,
-      })
-      .where(eq(scimConnections.id, existing.id));
-  } else {
-    if (!input.token) {
-      return apiError(
-        c,
-        400,
-        "BAD_REQUEST",
-        "Enter the application's SCIM token"
-      );
-    }
-
-    await db.insert(scimConnections).values({
-      id: createId("scim"),
-      ...(kind === "oidc-clients"
-        ? { oidcClientId: id }
-        : { samlApplicationId: id }),
-      enabled: input.enabled,
-      baseUrl: input.baseUrl,
-      token: input.token,
-      createdAt: now,
-      updatedAt: now,
-    });
+  if (saved.connection.enabled) {
+    await requestScimSync(c.env, [saved.connection.id]);
   }
-
-  const saved = await savedConnection(db, kind, id);
-
-  if (saved?.enabled) await requestScimSync(c.env, [saved.id]);
 
   return c.json({ ok: true as const });
 }
@@ -208,7 +220,16 @@ async function removeProvisioning(
 }
 
 async function syncNow(c: Context<AppEnv>, kind: AppKind, id: string) {
-  const connection = await savedConnection(createDb(c.env.DB), kind, id);
+  const db = createDb(c.env.DB);
+
+  const [connection] = await db
+    .select({
+      id: scimConnections.id,
+      enabled: scimConnections.enabled,
+      applicationEnabled: scimApplicationEnabled(db),
+    })
+    .from(scimConnections)
+    .where(eq(connectionColumn(kind), id));
 
   if (!connection) {
     return apiError(c, 404, "NOT_FOUND", "Provisioning is not set up");
@@ -218,6 +239,11 @@ async function syncNow(c: Context<AppEnv>, kind: AppKind, id: string) {
     return apiError(c, 400, "BAD_REQUEST", "Turn provisioning on first");
   }
 
+  if (!connection.applicationEnabled) {
+    return apiError(c, 400, "BAD_REQUEST", "Turn on sign-in before syncing");
+  }
+
+  await resetScimSyncState(db, connection.id);
   await requestScimSync(c.env, [connection.id]);
 
   return c.json({ ok: true as const });
@@ -235,7 +261,7 @@ async function testProvisioning(
 
   const token =
     input.token ??
-    (saved && sameOrigin(saved.baseUrl, input.baseUrl)
+    (saved && sameScimServer(saved.baseUrl, input.baseUrl)
       ? saved.token
       : undefined);
 
@@ -257,6 +283,12 @@ async function testProvisioning(
 }
 
 export const provisioningAdminRoutes = new Hono<AppEnv>()
+  .get("/oidc-clients/:id/provisioning", (c) =>
+    provisioningStatus(c, "oidc-clients", c.req.param("id"))
+  )
+  .get("/saml-applications/:id/provisioning", (c) =>
+    provisioningStatus(c, "saml-applications", c.req.param("id"))
+  )
   .put(
     "/oidc-clients/:id/provisioning",
     zValidator("json", provisioningInputSchema),

@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 
+import { ACCESS_SCOPE } from "../../shared/oidc";
 import type { WorkspacePermission } from "../../shared/workspace";
 import type { AppEnv, SessionUser } from "../env";
 import { apiError } from "../lib/http";
@@ -9,7 +10,7 @@ import { workspacePermissions } from "../modules";
 /** Everything the user may manage: all of it for administrators, otherwise what they were given. */
 export function effectivePermissions(
   user: Pick<SessionUser, "role" | "permissions">
-): WorkspacePermission[] {
+) {
   const ids = workspacePermissions().map((permission) => permission.id);
 
   if (user.role === "admin") return ids;
@@ -38,23 +39,70 @@ export function requestPermissions(c: Context<AppEnv>) {
 }
 
 /**
- * Whether this request acts with an administrator's powers for something
- * only administrators do: always in a browser session, and for an app's
- * OAuth token only with the scope that covers it.
- */
-export function actsAsAdministrator(c: Context<AppEnv>, scope: string) {
-  if (c.get("user").role !== "admin") return false;
-
-  return c.get("authKind") !== "oauth" || c.get("oauthScopes").includes(scope);
-}
-
-/**
  * Whether this request holds `permission`: an administrator's session holds
  * them all, and an app's OAuth token only those its scopes hand it, an
  * administrator's included (requestPermissions).
  */
 export function can(c: Context<AppEnv>, permission: WorkspacePermission) {
   return requestPermissions(c).includes(permission);
+}
+
+/**
+ * Whether this request may do what `scope` covers: a permission's scope
+ * needs that permission (`can`); any other scope binds only an app's OAuth
+ * token, as `oauthScope` does, and a browser session holds it.
+ */
+export function holdsScope(c: Context<AppEnv>, scope: string) {
+  const permission = workspacePermissions().find(
+    (item) => item.scope === scope
+  );
+
+  if (permission) return can(c, permission.id);
+
+  return c.get("authKind") !== "oauth" || c.get("oauthScopes").includes(scope);
+}
+
+/**
+ * The one rule for acting on someone's administrator powers: making someone
+ * an administrator, changing what they may manage, or a link that signs in as
+ * someone with powers or an account. An app's OAuth token needs admin.access
+ * for it, which only an administrator's carries; a browser session passes.
+ * Whom a request may act on is the target guard's (target-guard.ts). The
+ * refusal to send, or null.
+ */
+export function adminAccessRefusal(c: Context<AppEnv>) {
+  if (holdsScope(c, ACCESS_SCOPE)) return null;
+  c.header(
+    "www-authenticate",
+    `Bearer error="insufficient_scope", scope="${ACCESS_SCOPE}"`
+  );
+
+  return apiError(
+    c,
+    403,
+    "FORBIDDEN",
+    `This app was not given access to this (it needs ${ACCESS_SCOPE})`
+  );
+}
+
+/**
+ * Whether this request acts with an administrator's powers for something
+ * only administrators do: an administrator, and for an app's OAuth token
+ * only with admin.access (`adminAccessRefusal`).
+ */
+export function actsAsAdministrator(c: Context<AppEnv>) {
+  return c.get("user").role === "admin" && holdsScope(c, ACCESS_SCOPE);
+}
+
+/**
+ * Why this request may not do what only administrators do
+ * (`actsAsAdministrator`): an app's token without admin.access gets that
+ * refusal, anyone else who is not an administrator `message`. Null when it may.
+ */
+export function administratorRefusal(c: Context<AppEnv>, message: string) {
+  if (actsAsAdministrator(c)) return null;
+
+  return adminAccessRefusal(c) ?? apiError(c, 403, "FORBIDDEN", message);
 }
 
 /** Lets the request through only if the signed-in user holds `permission`. */

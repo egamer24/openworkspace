@@ -1,14 +1,23 @@
 import { and, asc, eq, isNull } from "drizzle-orm";
+import type { Context } from "hono";
 import { z } from "zod";
 
-import { required } from "../../shared/invariant";
+import type { CoreBackup } from "../../shared/backup-schema";
 import {
-  listPostingPolicies,
-  MAX_FORWARD_DESTINATIONS,
-  mailboxDeliveries,
-  workspaceLogo,
-} from "../../shared/workspace";
-import { announceMailboxSaved } from "../admin/mailbox-routes";
+  acsUrlSchema,
+  originSchema,
+  oidcRedirectUriSchema,
+  samlAttributeNameSchema,
+  samlEntityIdSchema,
+  serverCallbackUrlSchema,
+} from "../../shared/sso-fields";
+import { workspaceLogo } from "../../shared/workspace";
+import { createMailboxAddress } from "../admin/mailbox-routes";
+import { createPerson } from "../admin/people-routes";
+import { teamInputSchema } from "../admin/schemas";
+import { createTeam } from "../admin/team-routes";
+import { actsAsAdministrator, can } from "../auth/permissions";
+import { createDb } from "../db/client";
 import type { Database } from "../db/client";
 import { mailboxAddressSql } from "../db/mailboxes";
 import {
@@ -23,16 +32,27 @@ import {
   users,
   webhookEndpoints,
 } from "../db/schema";
-import { randomToken } from "../lib/crypto";
-import { createId, mailboxAddressParts } from "../lib/ids";
+import type { AppEnv } from "../env";
+import { mailboxAddressParts } from "../lib/ids";
+import { describeIssues } from "../lib/issues";
 import { newImageKey, sniffImageType, storeImage } from "../lib/stored-image";
 import { workspaceWebhookEvents } from "../modules";
+import { savedSamlAppStatements } from "../saml/app-statements";
+import { accessTeamStatements } from "../sso/access-team-statements";
+import { oidcScopesProblem, samlCertificate } from "../sso/app-checks";
+import { webhookEndpointInputSchema } from "../webhooks/schemas";
+import {
+  createWebhookEndpoint,
+  WebhookEndpointLimitError,
+  WebhookMailboxError,
+} from "../webhooks/service";
 import {
   loadBranding,
   LOGO_ID_KEY,
   logoObjectKey,
   NAME_KEY,
 } from "../workspace-branding";
+import { backedUpPeople } from "./people";
 
 /**
  * core.json of a snapshot: what sets the workspace up again. Sessions,
@@ -40,16 +60,6 @@ import {
  * tokens are never selected. Apps and webhooks declared in alchemy.run.ts
  * are left out: the deploy declares them again.
  */
-
-function bytesToBase64(bytes: Uint8Array) {
-  let binary = "";
-
-  for (let index = 0; index < bytes.length; index += 0x80_00) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x80_00));
-  }
-
-  return btoa(binary);
-}
 
 export async function coreBackup(env: Env, db: Database) {
   const [
@@ -169,7 +179,7 @@ export async function coreBackup(env: Env, db: Database) {
     : null;
 
   return {
-    version: 1 as const,
+    version: 4 as const,
     people,
     teams: teamRows.map((team) => ({
       ...team,
@@ -195,132 +205,70 @@ export async function coreBackup(env: Env, db: Database) {
     webhooks,
     branding: {
       name: branding.name,
-      logo: logo
-        ? bytesToBase64(new Uint8Array(await logo.arrayBuffer()))
-        : null,
+      logo: logo ? new Uint8Array(await logo.arrayBuffer()).toBase64() : null,
     },
-  };
+  } satisfies CoreBackup;
 }
 
-const id = z.string().min(1).max(100);
-const name = z.string().min(1).max(500);
-const strings = z.array(z.string().max(2000)).max(100);
+/** A backed-up team's own fields, as the team editor takes them. */
+const teamFieldsSchema = teamInputSchema.omit({ members: true });
 
-const accessTeams = z.array(
-  z.object({ teamId: id, sentAs: z.string().nullable() })
-);
-
-/** core.json as `import backup` sends it back. */
-export const coreBackupSchema = z.object({
-  version: z.literal(1),
-  people: z.array(
-    z.object({
-      id,
-      name,
-      role: z.enum(["admin", "member"]),
-      status: z.enum(["invited", "active", "disabled"]),
-      permissions: strings,
-    })
-  ),
-  teams: z.array(
-    z.object({
-      id,
-      name,
-      slug: name,
-      description: z.string().max(2000).nullable(),
-      everyone: z.boolean(),
-      members: z.array(z.object({ userId: id, canSend: z.boolean() })),
-    })
-  ),
-  addresses: z.array(
-    z.object({
-      id,
-      address: z.string().min(3).max(320),
-      displayName: name,
-      ownerUserId: id.nullable(),
-      teamId: id.nullable(),
-      delivery: z.enum(mailboxDeliveries),
-      // Absent in snapshots from before aliases and forwards.
-      aliasOf: id.nullable().default(null),
-      forwardTo: z
-        .array(z.string().max(320))
-        .max(MAX_FORWARD_DESTINATIONS)
-        .nullable()
-        .default(null),
-      catchAll: z.boolean().default(false),
-      listPosting: z.enum(listPostingPolicies),
-      isPrimary: z.boolean(),
-    })
-  ),
-  ssoApps: z.object({
-    oidc: z.array(
-      z.object({
-        id,
-        name,
-        clientType: z.enum(["public", "confidential"]),
-        redirectUris: strings,
-        postLogoutRedirectUris: strings,
-        backchannelLogoutUri: z.string().max(2000).nullable(),
-        allowedOrigins: strings,
-        allowedScopes: strings,
-        trusted: z.boolean(),
-        enabled: z.boolean(),
-        requirePkce: z.boolean(),
-        accessTeams,
-      })
-    ),
-    saml: z.array(
-      z.object({
-        id,
-        name,
-        entityId: z.string().min(1).max(2000),
-        acsUrl: z.string().min(1).max(2000),
-        nameIdFormat: z.enum(["email", "persistent"]),
-        emailAttributeName: name,
-        nameAttributeName: name,
-        groupsAttributeName: name.nullable(),
-        signResponse: z.boolean(),
-        requireSignedAuthnRequests: z.boolean(),
-        spSigningCertificate: z.string().max(20_000).nullable(),
-        allowIdpInitiated: z.boolean(),
-        firstNameAttributeName: name.nullable(),
-        lastNameAttributeName: name.nullable(),
-        enabled: z.boolean(),
-        accessTeams,
-      })
-    ),
-  }),
-  webhooks: z.array(
-    z.object({
-      id,
-      name,
-      url: z.string().min(1).max(2000),
-      events: strings,
-      mailboxIds: strings,
-    })
-  ),
-  branding: z.object({
-    name: z.string().max(200).nullable(),
-    logo: z.string().max(2_000_000).nullable(),
-  }),
+/** The fields of a backed-up OIDC app the admin API checks. */
+const restorableOidcClient = z.object({
+  redirectUris: z.array(oidcRedirectUriSchema).min(1),
+  postLogoutRedirectUris: z.array(oidcRedirectUriSchema),
+  allowedOrigins: z.array(originSchema),
+  backchannelLogoutUri: serverCallbackUrlSchema.nullable(),
 });
 
-export type CoreBackup = z.infer<typeof coreBackupSchema>;
+/** The fields of a backed-up SAML app the admin API checks. */
+const restorableSamlApp = z.object({
+  entityId: samlEntityIdSchema,
+  acsUrl: acsUrlSchema,
+  emailAttributeName: samlAttributeNameSchema,
+  nameAttributeName: samlAttributeNameSchema,
+  groupsAttributeName: samlAttributeNameSchema.nullable(),
+  firstNameAttributeName: samlAttributeNameSchema.nullable(),
+  lastNameAttributeName: samlAttributeNameSchema.nullable(),
+});
 
 /**
  * Puts core.json back: people (invited again, since passkeys can't be
  * restored), teams, addresses (with new ids), SSO apps, webhooks and
  * branding. Anything that exists, by id or by its unique name (an address,
- * a team's handle, a SAML entity id), is left as it is. Restored webhooks get a new signing
- * secret and stay off; restored confidential OIDC clients have no secret
- * until one is rotated.
+ * a team's handle, a SAML entity id), is left as it is, so running it
+ * again finishes one that stopped partway.
+ *
+ * Each row goes through what the admin API checks and writes with, as far
+ * as this request may go there: people and their addresses need
+ * `manage_people`, teams and theirs `manage_teams` (members through
+ * `changeMembership`), webhooks `manage_webhooks` (an HTTPS URL, events
+ * this workspace sends), SSO apps `manage_apps`; roles, permissions and
+ * apps also need an administrator's `admin.access`. A person comes back
+ * with their primary address through `createPerson`, as an invitation, or
+ * not at all; other addresses go through `createMailboxAddress` (the
+ * workspace's domains, one inbox catch-all a domain, forwards outside only,
+ * aliases of the same owner). A row it wouldn't take is left out; people
+ * left out are listed in `skipped`. Restored webhooks get a new signing secret and
+ * stay off; restored confidential OIDC clients have no secret until one is
+ * rotated.
  */
 export async function restoreCoreBackup(
-  env: Env,
-  db: Database,
-  backup: CoreBackup,
-  actorUserId: string
+  c: Context<AppEnv>,
+  backup: CoreBackup
 ) {
+  const { env } = c;
+  const db = createDb(env.DB);
+  const actorUserId = c.get("user").id;
+  const access = actsAsAdministrator(c);
+
+  const may = {
+    people: can(c, "manage_people"),
+    teams: can(c, "manage_teams"),
+    webhooks: can(c, "manage_webhooks"),
+    apps: can(c, "manage_apps") && access,
+  };
+
   const [userRows, teamRows, addressRows, oidcRows, samlRows, webhookRows] =
     await Promise.all([
       db.select({ id: users.id }).from(users),
@@ -331,7 +279,7 @@ export async function restoreCoreBackup(
           address: mailboxAddressSql,
           domain: mailboxes.domain,
           ownerUserId: mailboxes.ownerUserId,
-          teamId: mailboxes.teamId,
+          isPrimary: mailboxes.isPrimary,
           catchAll: mailboxes.catchAll,
         })
         .from(mailboxes),
@@ -357,209 +305,353 @@ export async function restoreCoreBackup(
   const primaryOf = new Map(
     backup.addresses.flatMap((address) =>
       address.isPrimary && address.ownerUserId
-        ? [[address.ownerUserId, address.address]]
+        ? [[address.ownerUserId, address]]
         : []
     )
-  );
-
-  // A person whose primary address is taken is someone already here.
-  const people = backup.people.filter(
-    (person) =>
-      !taken.has(person.id) && !taken.has(`address:${primaryOf.get(person.id)}`)
-  );
-
-  const newTeams = backup.teams.filter(
-    (team) => !taken.has(team.id) && !taken.has(`slug:${team.slug}`)
-  );
-
-  const restoredPeople = new Set(people.map((person) => person.id));
-
-  const userIds = new Set([
-    ...userRows.map((row) => row.id),
-    ...restoredPeople,
-  ]);
-
-  const teamIds = new Set([
-    ...teamRows.map((row) => row.id),
-    ...newTeams.map((team) => team.id),
-  ]);
-
-  const candidates = backup.addresses.filter(
-    (address) =>
-      !taken.has(address.id) &&
-      !taken.has(`address:${address.address}`) &&
-      (address.ownerUserId === null || userIds.has(address.ownerUserId)) &&
-      (address.teamId === null || teamIds.has(address.teamId))
-  );
-
-  const backupAddress = new Map(
-    backup.addresses.map((address) => [address.id, address.address])
   );
 
   const existingByAddress = new Map(
     addressRows.map((row) => [row.address, row])
   );
 
-  const candidateIds = new Set(candidates.map((address) => address.id));
+  // A person whose primary address is taken is someone already here, or
+  // was replaced at it: they don't come back.
+  const people = may.people
+    ? backup.people.filter(
+        (person) =>
+          !taken.has(person.id) &&
+          !taken.has(`address:${primaryOf.get(person.id)?.address}`)
+      )
+    : [];
 
-  // An alias comes back only with its inbox or list: restored alongside it,
-  // or already here under the same address and owner. Aliases go last, after
-  // what they point to (alias_of is a foreign key).
-  const addresses = candidates
-    .filter((address) => {
-      if (address.delivery !== "alias") return true;
+  // Who each backed-up person is here, as every module's restore decides
+  // it too; someone restored now keeps their id.
+  const here = await backedUpPeople(db);
 
-      if (address.aliasOf && candidateIds.has(address.aliasOf)) return true;
+  const personId = (backupId: string) =>
+    here({ id: backupId, address: primaryOf.get(backupId)?.address ?? null }) ??
+    backupId;
 
-      const target = existingByAddress.get(
-        backupAddress.get(address.aliasOf ?? "") ?? ""
-      );
-
-      return (
-        target !== undefined &&
-        target.ownerUserId === address.ownerUserId &&
-        target.teamId === address.teamId
-      );
-    })
-    .toSorted(
-      (a, b) => Number(a.delivery === "alias") - Number(b.delivery === "alias")
-    );
+  /** What the backup holds that this restore leaves out, and why. */
+  const skipped: string[] = [];
 
   // A new id, so a module never finds what it kept for a deleted address
   // under the restored one (mail's Durable Object, say).
-  const mailboxIds = new Map(
-    addresses.map((address) => [address.id, createId("mbx")])
-  );
+  const mailboxIds = new Map<string, string>();
 
-  const oidc = backup.ssoApps.oidc.filter((client) => !taken.has(client.id));
-
-  const saml = backup.ssoApps.saml.filter(
-    (app) => !taken.has(app.id) && !taken.has(`entity:${app.entityId}`)
-  );
-
-  const webhooks = backup.webhooks.filter((webhook) => !taken.has(webhook.id));
-
-  // One catch-all a domain: a domain that has one here keeps it.
+  // A domain that has a catch-all here keeps it: the restored one comes
+  // back as an ordinary address.
   const catchAllDomains = new Set(
     addressRows.filter((row) => row.catchAll).map((row) => row.domain)
   );
 
-  const events = new Set(Object.keys(workspaceWebhookEvents()));
-  const now = new Date();
+  const restoredPeople = new Set<string>();
 
-  // ponytail: one statement a row in one D1 batch, which fits a workspace
-  // of some hundreds of people; thousands would need several batches.
-  const statements = [
-    ...people.map((person) =>
-      db.insert(users).values({
-        id: person.id,
+  // ponytail: a person, a team, an address, a webhook at a time, as the
+  // admin API writes them, which fits a workspace of some hundreds of people.
+  for (const person of people) {
+    const primary = primaryOf.get(person.id);
+
+    if (!primary) {
+      skipped.push(`person ${person.name}: no primary address in the backup`);
+      continue;
+    }
+
+    const { domain } = mailboxAddressParts(primary.address);
+    const catchAll = primary.catchAll && !catchAllDomains.has(domain);
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one person at a time, as invitations write them
+    const created = await createPerson(
+      env,
+      db,
+      {
+        userId: person.id,
         name: person.name,
-        role: person.role,
+        email: primary.address,
+        role: access ? person.role : "member",
         status: person.status === "disabled" ? "disabled" : "invited",
-        permissions: person.permissions,
-        createdAt: now,
-        updatedAt: now,
+        permissions: access ? person.permissions : [],
+        displayName: primary.displayName,
+        catchAll,
+        createdByUserId: actorUserId,
+      },
+      []
+    );
+
+    if ("refusal" in created) {
+      skipped.push(
+        `person ${person.name} <${primary.address}>: ${created.refusal}`
+      );
+      continue;
+    }
+
+    restoredPeople.add(person.id);
+    mailboxIds.set(primary.id, created.mailboxId);
+
+    if (catchAll) catchAllDomains.add(domain);
+  }
+
+  const userIds = new Set([
+    ...userRows.map((row) => row.id),
+    ...restoredPeople,
+  ]);
+
+  const newTeams = may.teams
+    ? backup.teams.filter(
+        (team) => !taken.has(team.id) && !taken.has(`slug:${team.slug}`)
+      )
+    : [];
+
+  const restoredTeams = new Set<string>();
+
+  for (const { id: teamId, members, ...team } of newTeams) {
+    // The team's fields as the editor checks them; its members as many as
+    // it had (the editor's limit is for one change by hand), each once.
+    const fields = teamFieldsSchema.safeParse(team);
+
+    if (!fields.success) {
+      skipped.push(`team ${team.slug}: ${describeIssues(fields.error.issues)}`);
+      continue;
+    }
+
+    const memberIds = new Map(
+      members.map((member) => {
+        const userId = personId(member.userId);
+
+        return [userId, { userId, canSend: member.canSend }];
       })
-    ),
-    ...newTeams.flatMap(({ members, ...team }) => [
-      db.insert(teams).values({ ...team, createdByUserId: actorUserId }),
-      ...members
-        .filter((member) => userIds.has(member.userId))
-        .map((member) =>
-          db.insert(teamMembers).values({ teamId: team.id, ...member })
-        ),
-    ]),
-    ...addresses.map(({ id: oldId, address, aliasOf, ...mailbox }) => {
-      const parts = mailboxAddressParts(address);
-      const catchAll = mailbox.catchAll && !catchAllDomains.has(parts.domain);
+    );
 
-      if (catchAll) catchAllDomains.add(parts.domain);
+    const missing = [...memberIds.keys()].filter(
+      (userId) => !userIds.has(userId)
+    );
 
-      return db.insert(mailboxes).values({
-        ...mailbox,
-        id: required(mailboxIds.get(oldId), "every restored address has an id"),
-        ...parts,
+    // A retry preserves existing teams, so only create one with its full membership.
+    if (missing.length) {
+      skipped.push(
+        `team ${team.slug}: ${missing.length} member(s) still need to be restored`
+      );
+      continue;
+    }
+
+    // A handle taken meanwhile is a refusal too.
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one team at a time, as the admin API writes them
+    const refusal = await createTeam(c, db, teamId, {
+      ...fields.data,
+      members: [...memberIds.values()],
+    });
+
+    if (refusal) skipped.push(`team ${team.slug}: ${refusal.message}`);
+    else restoredTeams.add(teamId);
+  }
+
+  const teamIds = new Set([...teamRows.map((row) => row.id), ...restoredTeams]);
+
+  // Aliases last, after what they deliver into.
+  const order = (address: CoreBackup["addresses"][number]) =>
+    address.delivery === "alias" ? 1 : 0;
+
+  const candidates = backup.addresses
+    .map((address) => ({
+      ...address,
+      ownerUserId: address.ownerUserId && personId(address.ownerUserId),
+    }))
+    .filter(
+      (address) =>
+        // A restored person's primary came back with them.
+        !mailboxIds.has(address.id) &&
+        !taken.has(address.id) &&
+        !taken.has(`address:${address.address}`) &&
+        (address.ownerUserId
+          ? may.people && userIds.has(address.ownerUserId)
+          : may.teams && teamIds.has(address.teamId ?? ""))
+    )
+    .toSorted((a, b) => order(a) - order(b));
+
+  const backupAddress = new Map(
+    backup.addresses.map((address) => [address.id, address.address])
+  );
+
+  for (const { id: backupId, address, aliasOf, ...mailbox } of candidates) {
+    const { domain } = mailboxAddressParts(address);
+    const catchAll = mailbox.catchAll && !catchAllDomains.has(domain);
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- in order: an alias after what it delivers into
+    const created = await createMailboxAddress(
+      env,
+      db,
+      {
+        address,
+        displayName: mailbox.displayName,
+        ownerUserId: mailbox.ownerUserId,
+        teamId: mailbox.ownerUserId ? null : mailbox.teamId,
+        delivery: mailbox.delivery,
+        listPosting: mailbox.listPosting,
+        // What it delivers into: restored alongside it, or already here
+        // at that address (the writer checks it is the same owner's).
         aliasOf: aliasOf
           ? (mailboxIds.get(aliasOf) ??
             existingByAddress.get(backupAddress.get(aliasOf) ?? "")?.id ??
             null)
           : null,
+        forwardTo: mailbox.forwardTo,
         catchAll,
-        // Someone already here keeps their own primary address.
-        isPrimary:
-          mailbox.isPrimary && restoredPeople.has(mailbox.ownerUserId ?? ""),
-        createdByUserId: actorUserId,
-      });
-    }),
-    ...oidc.flatMap(({ accessTeams: access, ...client }) => [
-      db
-        .insert(oidcClients)
-        .values({ ...client, createdByUserId: actorUserId }),
-      ...access
-        .filter((row) => teamIds.has(row.teamId))
-        .map((row) =>
-          db
-            .insert(oidcClientAccessTeams)
-            .values({ clientId: client.id, ...row })
-        ),
-    ]),
-    ...saml.flatMap(({ accessTeams: access, ...app }) => [
-      db
-        .insert(samlApplications)
-        .values({ ...app, createdByUserId: actorUserId }),
-      ...access
-        .filter((row) => teamIds.has(row.teamId))
-        .map((row) =>
-          db
-            .insert(samlApplicationAccessTeams)
-            .values({ applicationId: app.id, ...row })
-        ),
-    ]),
-    ...webhooks.map((webhook) =>
-      db.insert(webhookEndpoints).values({
-        ...webhook,
-        events: webhook.events.filter((event) => events.has(event)),
-        // A restored address's new id, or the one already here at that
-        // address; an address that is in neither is left out.
-        mailboxIds: webhook.mailboxIds.flatMap((mailboxId) => {
-          const target =
-            mailboxIds.get(mailboxId) ??
-            existingByAddress.get(backupAddress.get(mailboxId) ?? "")?.id;
+      },
+      actorUserId
+    );
 
-          return target ? [target] : [];
-        }),
-        // Off until an administrator rotates the secret and turns it on.
-        enabled: false,
-        signingSecret: randomToken(),
+    if ("refusal" in created) {
+      skipped.push(`address ${address}: ${created.refusal}`);
+      continue;
+    }
+
+    mailboxIds.set(backupId, created.mailboxId);
+
+    if (catchAll) catchAllDomains.add(domain);
+  }
+
+  function skipApp(name: string, reason: string) {
+    skipped.push(`SSO app ${name}: ${reason}`);
+
+    return false;
+  }
+
+  function hasAccessTeams(app: {
+    name: string;
+    accessTeams: { teamId: string }[];
+  }) {
+    if (app.accessTeams.every((row) => teamIds.has(row.teamId))) return true;
+
+    return skipApp(app.name, "missing access team");
+  }
+
+  const oidc = (may.apps ? backup.ssoApps.oidc : []).filter((client) => {
+    if (taken.has(client.id)) return false;
+    const fields = restorableOidcClient.safeParse(client);
+
+    if (!fields.success) {
+      return skipApp(client.name, describeIssues(fields.error.issues));
+    }
+
+    const problem = oidcScopesProblem(client.allowedScopes);
+
+    return problem ? skipApp(client.name, problem) : hasAccessTeams(client);
+  });
+
+  const saml = (may.apps ? backup.ssoApps.saml : []).flatMap((app) => {
+    if (taken.has(app.id) || taken.has(`entity:${app.entityId}`)) return [];
+    const fields = restorableSamlApp.safeParse(app);
+
+    if (!fields.success) {
+      skipApp(app.name, describeIssues(fields.error.issues));
+
+      return [];
+    }
+
+    const checked = samlCertificate(app);
+
+    if ("problem" in checked) {
+      skipApp(app.name, checked.problem);
+
+      return [];
+    }
+
+    return hasAccessTeams(app)
+      ? [{ ...app, spSigningCertificate: checked.certificate }]
+      : [];
+  });
+
+  const appStatements = [
+    ...oidc.flatMap(({ accessTeams: appTeams, ...client }) => [
+      db.insert(oidcClients).values({
+        ...client,
+        enabled: client.clientType === "public" && client.enabled,
         createdByUserId: actorUserId,
-      })
+      }),
+      ...accessTeamStatements(
+        db,
+        { protocol: "oidc", id: client.id },
+        appTeams
+      ),
+    ]),
+    ...saml.flatMap(({ accessTeams: appTeams, ...app }) =>
+      savedSamlAppStatements(
+        db,
+        { ...app, createdByUserId: actorUserId },
+        appTeams
+      )
     ),
   ];
 
-  const [first, ...rest] = statements;
+  const [firstApp, ...otherApps] = appStatements;
 
-  // One batch, one transaction: all of it lands, or none.
-  if (first) await db.batch([first, ...rest]);
+  if (firstApp) await db.batch([firstApp, ...otherApps]);
 
-  // Email Routing gets a restored forward's destinations, as when it's saved.
-  await Promise.all(
-    addresses
-      .filter((address) => address.delivery === "forward")
-      .map((address) =>
-        announceMailboxSaved(
-          env,
-          required(mailboxIds.get(address.id), "a restored forward has an id")
-        )
-      )
-  );
+  const events = new Set(Object.keys(workspaceWebhookEvents()));
+  let webhooks = 0;
+
+  for (const webhook of may.webhooks ? backup.webhooks : []) {
+    if (taken.has(webhook.id)) continue;
+
+    // As the admin API takes one; off until an administrator rotates the
+    // secret and turns it on.
+    const targets = webhook.mailboxIds.flatMap((mailboxId) => {
+      const target =
+        mailboxIds.get(mailboxId) ??
+        existingByAddress.get(backupAddress.get(mailboxId) ?? "")?.id;
+
+      return target ? [target] : [];
+    });
+
+    if (targets.length !== webhook.mailboxIds.length) {
+      skipped.push(`webhook ${webhook.name}: missing mailbox`);
+      continue;
+    }
+
+    const input = webhookEndpointInputSchema.safeParse({
+      name: webhook.name,
+      url: webhook.url,
+      events: webhook.events.filter((event) => events.has(event)),
+      mailboxIds: targets,
+      enabled: false,
+    });
+
+    if (!input.success) {
+      skipped.push(
+        `webhook ${webhook.name}: ${describeIssues(input.error.issues)}`
+      );
+      continue;
+    }
+
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one at a time: the endpoint limit counts each one written before it
+      await createWebhookEndpoint(db, actorUserId, input.data, webhook.id);
+      webhooks += 1;
+    } catch (error) {
+      if (
+        !(error instanceof WebhookMailboxError) &&
+        !(error instanceof WebhookEndpointLimitError)
+      ) {
+        throw error;
+      }
+
+      skipped.push(`webhook ${webhook.name}: ${error.message}`);
+    }
+  }
 
   return {
-    people: people.length,
-    teams: newTeams.length,
-    addresses: addresses.length,
-    ssoApps: oidc.length + saml.length,
-    webhooks: webhooks.length,
-    branding: await restoreBranding(env, db, backup.branding),
+    restored: {
+      people: restoredPeople.size,
+      teams: restoredTeams.size,
+      addresses: mailboxIds.size,
+      ssoApps: oidc.length + saml.length,
+      webhooks,
+      branding: await restoreBranding(env, db, backup.branding),
+    },
+    skipped,
+    clientsNeedingSecret: oidc
+      .filter((client) => client.clientType === "confidential")
+      .map((client) => client.name),
   };
 }
 
@@ -581,9 +673,7 @@ async function restoreBranding(
   }
 
   if (backup.logo && !current.logoId) {
-    const bytes = Uint8Array.from(atob(backup.logo), (character) =>
-      character.charCodeAt(0)
-    );
+    const bytes = Uint8Array.fromBase64(backup.logo);
 
     const type = sniffImageType(bytes, workspaceLogo.types);
 

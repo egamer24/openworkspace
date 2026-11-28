@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { useMemo } from "react";
-import { Link, useSearchParams } from "react-router";
+import { parseAsString, useQueryStates } from "nuqs";
+import { Link } from "react-router";
 import { toast } from "sonner";
 
 import { Button, buttonVariants } from "../components/ui/button";
@@ -11,20 +11,24 @@ import { beforeSignOut } from "../modules";
 import { useAuth } from "./auth-context";
 import { AuthHeading, AuthShell, authAction } from "./auth-shell";
 
+/** The RP-initiated logout request's parameters (OpenID Connect RP-Initiated Logout 1.0). */
+const logoutParams = {
+  client_id: parseAsString,
+  id_token_hint: parseAsString,
+  post_logout_redirect_uri: parseAsString,
+  state: parseAsString,
+};
+
 export function OidcLogoutScreen() {
   const auth = useAuth();
-  const [params] = useSearchParams();
+  const [params] = useQueryStates(logoutParams);
 
-  const payload = useMemo(
-    () => ({
-      client_id: params.get("client_id") ?? undefined,
-      id_token_hint: params.get("id_token_hint") ?? undefined,
-      post_logout_redirect_uri:
-        params.get("post_logout_redirect_uri") ?? undefined,
-      state: params.get("state") ?? undefined,
-    }),
-    [params]
-  );
+  const payload = {
+    client_id: params.client_id ?? undefined,
+    id_token_hint: params.id_token_hint ?? undefined,
+    post_logout_redirect_uri: params.post_logout_redirect_uri ?? undefined,
+    state: params.state ?? undefined,
+  };
 
   const confirm = useMutation({
     mutationFn: async () => {
