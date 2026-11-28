@@ -11,11 +11,11 @@ import { NOTES_MODULE } from "./shared/module";
  * resources of its own; a module that needs a bucket or a queue declares it
  * in `env` and `consumers`.
  */
-export function Notes(): WorkspaceModuleInfra {
+export function Notes() {
   return {
     name: NOTES_MODULE,
     server: { entry: join(import.meta.dirname, "index.ts") },
     migrations: join(import.meta.dirname, "migrations"),
     client: { entry: join(import.meta.dirname, "src", "client.tsx") },
-  };
+  } satisfies WorkspaceModuleInfra;
 }

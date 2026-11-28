@@ -44,8 +44,8 @@ const SKIPPED_USES = new Set(["\\Drafts", "\\All", "\\Flagged", "\\Important"]);
 export function folderPlans(
   folders: Pick<ListResponse, "path" | "delimiter" | "flags" | "specialUse">[],
   options: GmailOptions
-): FolderPlan[] {
-  return folders.flatMap((folder): FolderPlan[] => {
+) {
+  return folders.flatMap<FolderPlan>((folder) => {
     if (folder.flags?.has("\\Noselect") || folder.flags?.has("\\NonExistent")) {
       return [];
     }
@@ -58,7 +58,15 @@ export function folderPlans(
 
     switch (use) {
       case "\\Inbox": {
-        return [{ path: folder.path, placement: "inbox", folder: null }];
+        // A self-addressed message also has a distinct outgoing copy in Sent.
+        return [
+          {
+            path: folder.path,
+            placement: "inbox",
+            folder: null,
+            direction: "incoming",
+          },
+        ];
       }
 
       case "\\Sent": {
@@ -117,268 +125,248 @@ function labelsOf(message: FetchMessageObject) {
   return [...(message.labels ?? [])];
 }
 
-export type ImapSource = {
-  gmail: boolean;
-  /** Messages to go through (after skipping folders), counted before any body is fetched. */
-  total: number;
-  items: AsyncIterable<ImportItem | SkippedItem>;
-};
+type PlannedMessage = Omit<ImportItem, "raw">;
 
 type Work = {
   uid: number;
-  sourceId: string;
   size?: number;
-  meta: FetchMessageObject;
+  item: PlannedMessage;
 };
 
-async function* fetchBodies(
-  client: ImapFlow,
-  work: Work[],
-  batchSize: number,
-  toItem: (
-    meta: FetchMessageObject,
-    sourceId: string,
-    raw: Uint8Array<ArrayBuffer>
-  ) => ImportItem | SkippedItem
-): AsyncGenerator<ImportItem | SkippedItem> {
-  for (let start = 0; start < work.length; start += batchSize) {
-    const batch = work.slice(start, start + batchSize);
-    const byUid = new Map(batch.map((entry) => [entry.uid, entry]));
-    const fetched: (ImportItem | SkippedItem)[] = [];
+type MailboxPlan = {
+  pending: Work[];
+  skipped: SkippedItem[];
+};
 
-    // Collected per batch: imapflow cannot run another command while a FETCH streams.
-    // oxlint-disable-next-line eslint/no-await-in-loop -- one IMAP connection runs one command at a time, and the next batch is fetched only once this one is consumed
-    const messages = await client.fetchAll(
+/** Bound a FETCH by both UID count and advertised bytes. Reserve a whole
+ * batch for a message whose size the server omitted.
+ * @yields {Work[]} Messages for one FETCH command.
+ */
+function* bodyBatches(work: Work[], maxCount: number) {
+  let batch: Work[] = [];
+  let bytes = 0;
+
+  for (const entry of work) {
+    const size = entry.size ?? MAX_IMPORT_MESSAGE_BYTES;
+
+    if (
+      batch.length &&
+      (batch.length >= maxCount || bytes + size > MAX_IMPORT_MESSAGE_BYTES)
+    ) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+
+    batch.push(entry);
+    bytes += size;
+  }
+
+  if (batch.length) yield batch;
+}
+
+async function* fetchBodies(client: ImapFlow, work: Work[], batchSize: number) {
+  for (const batch of bodyBatches(work, batchSize)) {
+    const byUid = new Map(batch.map((entry) => [entry.uid, entry]));
+
+    const messages = client.fetch(
       batch.map((entry) => entry.uid).join(","),
       { uid: true, source: true },
       { uid: true }
     );
 
-    for (const message of messages) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each FETCH must finish before the next command on this connection
+    for await (const message of messages) {
       const entry = byUid.get(message.uid);
+      const { source } = message;
 
-      if (!entry || !message.source) continue;
+      if (!entry || !source) continue;
       byUid.delete(message.uid);
-      fetched.push(
-        toItem(entry.meta, entry.sourceId, new Uint8Array(message.source))
-      );
-    }
 
-    yield* fetched;
+      const raw =
+        source.buffer instanceof ArrayBuffer
+          ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+          : new Uint8Array(source);
+
+      yield {
+        ...entry.item,
+        raw,
+        thread:
+          entry.item.thread ?? rootThreadKey(parseHeaders(headerText(raw))),
+      };
+    }
 
     // Gone since it was listed (expunged meanwhile).
     for (const entry of byUid.values()) {
-      yield { sourceId: entry.sourceId, skipped: "gone" };
+      yield { sourceId: entry.item.sourceId, skipped: "gone" };
     }
   }
 }
 
-function sortedWork(work: Work[], options: ImapSourceOptions) {
-  const pending: Work[] = [];
-  const done: SkippedItem[] = [];
-  const large: SkippedItem[] = [];
+function flaggedSkip(meta: FetchMessageObject) {
+  if (meta.flags?.has("\\Deleted")) return "deleted";
 
-  for (const entry of work) {
-    if (options.done(entry.sourceId)) {
-      done.push({ sourceId: entry.sourceId, skipped: "done" });
-    } else if ((entry.size ?? 0) > MAX_IMPORT_MESSAGE_BYTES) {
-      large.push({ sourceId: entry.sourceId, skipped: "too large" });
-    } else pending.push(entry);
-  }
+  if (meta.flags?.has("\\Draft")) return "draft";
 
-  return { pending, done, large };
+  return null;
 }
 
-/** Gmail: All Mail, its labels and threads. */
-async function gmailSource(
+function planMessage(
+  plan: MailboxPlan,
+  meta: FetchMessageObject,
+  item: PlannedMessage,
+  options: ImapSourceOptions,
+  labelSkip?: string | null
+) {
+  const reason =
+    flaggedSkip(meta) ??
+    (options.done(item.sourceId) ? "done" : null) ??
+    ((meta.size ?? 0) > MAX_IMPORT_MESSAGE_BYTES ? "too large" : null) ??
+    labelSkip ??
+    (options.skip.has(item.placement) ? item.placement : null);
+
+  if (reason) plan.skipped.push({ sourceId: item.sourceId, skipped: reason });
+  else plan.pending.push({ uid: meta.uid, size: meta.size, item });
+}
+
+// A thread can acquire its folder from a later message, including a skipped one.
+async function gmailPlan(
   client: ImapFlow,
-  allMail: string,
-  options: ImapSourceOptions
-): Promise<ImapSource> {
-  const lock = await client.getMailboxLock(allMail, { readOnly: true });
+  options: ImapSourceOptions,
+  uidValidity: bigint
+) {
+  const threads = new ThreadFolders(options.folderPriority);
+  const plan: MailboxPlan = { pending: [], skipped: [] };
 
-  try {
-    const threads = new ThreadFolders(options.folderPriority);
-    const work: Work[] = [];
+  for await (const meta of client.fetch(
+    "1:*",
+    {
+      uid: true,
+      flags: true,
+      labels: true,
+      threadId: true,
+      emailId: true,
+      internalDate: true,
+      size: true,
+    },
+    { uid: true }
+  )) {
+    const thread = meta.threadId ? `gmail:${meta.threadId}` : undefined;
+    const gmail = gmailMessage(labelsOf(meta), options);
 
-    for await (const meta of client.fetch(
-      "1:*",
-      {
-        uid: true,
-        flags: true,
-        labels: true,
-        threadId: true,
-        emailId: true,
-        internalDate: true,
-        size: true,
-      },
-      { uid: true }
-    )) {
-      const thread = meta.threadId ? `gmail:${meta.threadId}` : undefined;
+    if (thread && !flaggedSkip(meta)) threads.add(thread, gmail.userLabels);
 
-      if (thread) {
-        threads.add(thread, gmailMessage(labelsOf(meta), options).userLabels);
-      }
-
-      work.push({
-        uid: meta.uid,
-        size: meta.size,
-        sourceId: `gmail:${meta.emailId ?? `${options.account}:${meta.uid}`}`,
-        meta,
-      });
-    }
-
-    const { pending, done, large } = sortedWork(work, options);
-
-    // oxlint-disable-next-line no-inner-declarations -- the generator closes over this block's state
-    async function* items() {
-      // Report what earlier runs did, and what cannot be imported, before downloading.
-      yield* done;
-      yield* large;
-
-      const bodiesLock = await client.getMailboxLock(allMail, {
-        readOnly: true,
-      });
-
-      try {
-        yield* fetchBodies(
-          client,
-          pending,
-          options.batchSize ?? 50,
-          (meta, sourceId, raw): ImportItem | SkippedItem => {
-            const gmail = gmailMessage(labelsOf(meta), options);
-
-            if (gmail.skip) return { sourceId, skipped: gmail.skip };
-
-            if (options.skip.has(gmail.placement)) {
-              return { sourceId, skipped: gmail.placement };
-            }
-
-            const thread = meta.threadId
-              ? `gmail:${meta.threadId}`
-              : rootThreadKey(parseHeaders(headerText(raw)));
-
-            return {
-              sourceId,
-              raw,
-              placement: gmail.placement,
-              folder:
-                gmail.placement === "inbox" && thread
-                  ? threads.folder(thread, gmail.userLabels)
-                  : null,
-              seen: meta.flags?.has("\\Seen") ?? false,
-              thread,
-              receivedAt: receivedAt(meta),
-              direction: gmail.sent ? "outgoing" : "incoming",
-            };
-          }
-        );
-      } finally {
-        bodiesLock.release();
-      }
-    }
-
-    return { gmail: true, total: work.length, items: items() };
-  } finally {
-    lock.release();
-  }
-}
-
-/** A folder's messages, listed without their bodies. */
-async function folderWork(
-  client: ImapFlow,
-  plan: FolderPlan,
-  options: ImapSourceOptions
-): Promise<Work[]> {
-  const lock = await client.getMailboxLock(plan.path, { readOnly: true });
-
-  try {
-    const { mailbox } = client;
-
-    if (!mailbox || mailbox.exists === 0) return [];
-    const uidValidity = String(mailbox.uidValidity);
-
-    const messages = await client.fetchAll(
-      "1:*",
-      { uid: true, flags: true, internalDate: true, size: true },
-      { uid: true }
-    );
-
-    return messages.map((meta) => ({
-      uid: meta.uid,
-      size: meta.size,
-      sourceId: `imap:${options.account}/${plan.path}/${uidValidity}/${meta.uid}`,
+    planMessage(
+      plan,
       meta,
-    }));
-  } finally {
-    lock.release();
-  }
-}
-
-/** Any other server: folder by folder. */
-async function foldersSource(
-  client: ImapFlow,
-  options: ImapSourceOptions
-): Promise<ImapSource> {
-  const plans = folderPlans(await client.list(), options).filter(
-    (plan) => !options.skip.has(plan.placement)
-  );
-
-  const perFolder: { plan: FolderPlan; work: Work[] }[] = [];
-  let total = 0;
-
-  for (const plan of plans) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- one IMAP connection has one folder selected at a time
-    const work = await folderWork(client, plan, options);
-    total += work.length;
-    perFolder.push({ plan, work });
+      {
+        sourceId: `gmail:${meta.emailId ?? `${options.account}:${uidValidity}:${meta.uid}`}`,
+        thread,
+        placement: gmail.placement,
+        folder:
+          !thread && gmail.placement === "inbox"
+            ? threads.folder("", gmail.userLabels)
+            : null,
+        direction: gmail.sent ? "outgoing" : "incoming",
+        seen: meta.flags?.has("\\Seen") ?? false,
+        receivedAt: receivedAt(meta),
+      },
+      options,
+      gmail.skip
+    );
   }
 
-  async function* items() {
-    for (const { plan, work } of perFolder) {
-      const { pending, done, large } = sortedWork(work, options);
-      yield* done;
-      yield* large;
-
-      if (!pending.length) continue;
-      // oxlint-disable-next-line eslint/no-await-in-loop -- one IMAP connection has one folder selected at a time
-      const lock = await client.getMailboxLock(plan.path, { readOnly: true });
-
-      try {
-        yield* fetchBodies(
-          client,
-          pending,
-          options.batchSize ?? 50,
-          (meta, sourceId, raw) => {
-            const item: ImportItem = {
-              sourceId,
-              raw,
-              placement: plan.placement,
-              folder: plan.folder,
-              seen: meta.flags?.has("\\Seen") ?? false,
-              thread: rootThreadKey(parseHeaders(headerText(raw))),
-              receivedAt: receivedAt(meta),
-            };
-
-            if (plan.direction) item.direction = plan.direction;
-
-            return item;
-          }
-        );
-      } finally {
-        lock.release();
-      }
+  for (const { item } of plan.pending) {
+    if (item.placement === "inbox" && item.thread) {
+      item.folder = threads.folder(item.thread);
     }
   }
 
-  return { gmail: false, total, items: items() };
+  return plan;
+}
+
+async function folderPlan(
+  client: ImapFlow,
+  folder: FolderPlan,
+  options: ImapSourceOptions,
+  uidValidity: bigint
+) {
+  const plan: MailboxPlan = { pending: [], skipped: [] };
+
+  for await (const meta of client.fetch(
+    "1:*",
+    { uid: true, flags: true, internalDate: true, size: true },
+    { uid: true }
+  )) {
+    planMessage(
+      plan,
+      meta,
+      {
+        sourceId: `imap:${options.account}/${folder.path}/${uidValidity}/${meta.uid}`,
+        placement: folder.placement,
+        folder: folder.folder,
+        direction: folder.direction,
+        seen: meta.flags?.has("\\Seen") ?? false,
+        receivedAt: receivedAt(meta),
+      },
+      options
+    );
+  }
+
+  return plan;
+}
+
+type Selection = {
+  path: string;
+  plan: (validity: bigint) => Promise<MailboxPlan>;
+};
+
+// Keep metadata and bodies in the same selection: a UID may name a different
+// message after the mailbox is recreated.
+async function* readMailboxes<T>(
+  client: ImapFlow,
+  selections: Selection[],
+  read: (pending: Work[]) => AsyncIterable<T> | Iterable<T>
+) {
+  for (const selection of selections) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one selected mailbox per IMAP connection
+    const lock = await client.getMailboxLock(selection.path, {
+      readOnly: true,
+    });
+
+    try {
+      const { mailbox } = client;
+
+      if (!mailbox || !mailbox.exists) continue;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- UIDs belong to this selection
+      const plan = await selection.plan(mailbox.uidValidity);
+      yield* plan.skipped;
+      yield* read(plan.pending);
+    } finally {
+      lock.release();
+    }
+  }
 }
 
 /** The account's mail as import items, Gmail or not. */
-export async function imapSource(
-  client: ImapFlow,
-  options: ImapSourceOptions
-): Promise<ImapSource> {
+export async function imapSource(client: ImapFlow, options: ImapSourceOptions) {
+  const source = (
+    gmail: boolean,
+    total: number | null,
+    selections: Selection[]
+  ) => ({
+    gmail,
+    total,
+    preview: readMailboxes(client, selections, (pending) =>
+      pending.map(({ item }) => item)
+    ),
+    items: readMailboxes<ImportItem | SkippedItem>(
+      client,
+      selections,
+      (pending) => fetchBodies(client, pending, options.batchSize ?? 50)
+    ),
+  });
+
   if (client.capabilities.has("X-GM-EXT-1")) {
     const allMail = (await client.list()).find(
       (folder) => folder.specialUse === "\\All"
@@ -390,8 +378,45 @@ export async function imapSource(
       );
     }
 
-    return gmailSource(client, allMail.path, options);
+    const status = await client.status(allMail.path, { messages: true });
+
+    return source(true, status ? (status.messages ?? null) : null, [
+      {
+        path: allMail.path,
+        plan: (validity) => gmailPlan(client, options, validity),
+      },
+    ]);
   }
 
-  return foldersSource(client, options);
+  const folders = await client.list({ statusQuery: { messages: true } });
+
+  const plans = folderPlans(folders, options).filter(
+    (plan) => !options.skip.has(plan.placement)
+  );
+
+  const counts = new Map(
+    folders.map((folder) => [folder.path, folder.status?.messages])
+  );
+
+  let total: number | null = 0;
+
+  for (const plan of plans) {
+    const count = counts.get(plan.path);
+
+    if (count === undefined) {
+      total = null;
+      break;
+    }
+
+    total += count;
+  }
+
+  return source(
+    false,
+    total,
+    plans.map((folder) => ({
+      path: folder.path,
+      plan: (validity) => folderPlan(client, folder, options, validity),
+    }))
+  );
 }

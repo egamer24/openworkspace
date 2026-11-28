@@ -1,11 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { z } from "zod";
 
+import { cloudflareApi } from "../../setup/cloudflare-api.ts";
+import { readMx, restoreMx } from "../../setup/mx-recovery.ts";
 import { versions } from "../../templates.ts";
-import { create, world } from "../create-harness.ts";
+import { create, mockFetch, world } from "../create-harness.ts";
 
 const ACME = { id: "a".repeat(32), name: "Acme" };
 const LABS = { id: "b".repeat(32), name: "Acme Labs" };
@@ -16,7 +25,7 @@ const acmeZones = [
 ];
 
 const google = [
-  { name: "acme.com", content: "aspmx.l.google.com", priority: 1 },
+  { id: "mx-1", name: "acme.com", content: "aspmx.l.google.com", priority: 1 },
 ];
 
 function read(cwd: string, file: string) {
@@ -51,16 +60,15 @@ describe("bun create @open-workspace", () => {
 
     const alchemyRun = read(run.cwd, "alchemy.run.ts");
 
-    expect(alchemyRun).toContain('hostname: "mail.acme.org"');
+    expect(alchemyRun).toContain('Alchemy.Stack(\n  "ow-acme-workspace"');
+    expect(alchemyRun).toContain('hostname: "workspace.acme.org"');
     expect(alchemyRun).toContain('mailDomains: ["acme.org","acme.com"]');
     expect(alchemyRun).toContain('provider: "cloudflare"');
     expect(read(run.cwd, ".env")).not.toContain("ALCHEMY_PROFILE");
     expect(read(run.cwd, "README.md")).toContain(
       `It deploys to the Cloudflare account Acme (\`${ACME.id}\`), signed in as Alchemy\nprofile \`default\`.`
     );
-    expect(run.transcript).toContain(
-      "Open https://mail.acme.org and create the first administrator"
-    );
+    expect(run.transcript).toContain("https://workspace.acme.org");
   });
 
   test("signs in when there's no login, and asks for the account, domains and hostname", async () => {
@@ -85,6 +93,7 @@ describe("bun create @open-workspace", () => {
         { prompt: "AI for spam filtering", answer: "OpenAI" },
         { prompt: "OPENAI_API_KEY", answer: "sk-test" },
         { prompt: "Deploy to Acme Labs now?", answer: true },
+        { prompt: "Bring people", answer: "Skip for now" },
       ],
       state
     );
@@ -102,6 +111,153 @@ describe("bun create @open-workspace", () => {
       'hostname: "app.acme.org"'
     );
     expect(read(run.cwd, ".env")).toContain("OPENAI_API_KEY=sk-test");
+    // It holds the key: its owner's only.
+    expect(statSync(join(run.cwd, "acme-workspace", ".env")).mode & 0o777).toBe(
+      0o600
+    );
+  });
+
+  test.each([
+    { deploy: false, remove: false },
+    { deploy: true, remove: false },
+    { deploy: true, remove: true },
+  ])(
+    "removes only confirmed apex MX before deployment (deploy=$deploy, remove=$remove)",
+    async ({ deploy, remove }) => {
+      const keep = [
+        {
+          id: "sub",
+          name: "sub.acme.com",
+          content: "mx.old.test",
+          priority: 20,
+        },
+        {
+          id: "cf",
+          name: "acme.com",
+          content: "route1.mx.cloudflare.net.",
+          priority: 10,
+        },
+      ];
+
+      const state = world({
+        environment: { token: "ci", accountId: ACME.id },
+        zones: { [ACME.id]: acmeZones },
+        mx: { "zone-com": [...google, ...keep] },
+      });
+
+      const run = await create(
+        [
+          "acme-workspace",
+          "--mail-domains",
+          "acme.com",
+          "--hostname",
+          "workspace.acme.com",
+          "--ai",
+          "none",
+        ],
+        [
+          { prompt: "Project name", answer: true },
+          {
+            prompt: "What next?",
+            answer: "Remove these MX records when deploying",
+          },
+          { prompt: "Deploy to Acme now?", answer: deploy },
+          ...(deploy
+            ? [{ prompt: "Delete these MX records now?", answer: remove }]
+            : []),
+          ...(remove
+            ? [
+                { prompt: "Bring people", answer: "CSV directory" },
+                {
+                  prompt: "Path to the directory CSV",
+                  answer: "/tmp/Acme's people.csv",
+                },
+              ]
+            : []),
+        ],
+        state
+      );
+
+      expect(run.exitCode).toBe(0);
+      expect(state.calls).toEqual(
+        remove
+          ? ["bun install", "delete MX mx-1", "deploy default"]
+          : ["bun install"]
+      );
+      expect(state.mx["zone-com"]).toEqual(
+        remove ? keep : [...google, ...keep]
+      );
+
+      expect(
+        existsSync(join(run.cwd, "acme-workspace", "previous-mx.json"))
+      ).toBe(remove);
+
+      if (remove) {
+        const command = `bunx @open-workspace/create import idp csv --file '/tmp/Acme'"'"'s people.csv' --workspace https://workspace.acme.com`;
+        expect(run.transcript).toContain(`${command} --dry-run`);
+        expect(run.transcript.split("\n")).toContain(command);
+      }
+    }
+  );
+
+  test("can restore the old provider after a failed deploy and retry without duplicate MX", async () => {
+    const record = {
+      id: "mx-1",
+      name: "acme.com",
+      content: "aspmx.l.google.com",
+      priority: 1,
+      ttl: 3600,
+    };
+
+    const state = world({
+      environment: { token: "ci", accountId: ACME.id },
+      zones: { [ACME.id]: acmeZones },
+      mx: { "zone-com": [record] },
+      deployResult: false,
+    });
+
+    const run = await create(
+      [
+        "acme-workspace",
+        "--mail-domains",
+        "acme.com",
+        "--hostname",
+        "workspace.acme.com",
+        "--ai",
+        "none",
+      ],
+      [
+        { prompt: "Project name", answer: true },
+        {
+          prompt: "What next?",
+          answer: "Remove these MX records when deploying",
+        },
+        { prompt: "Deploy to Acme now?", answer: true },
+        { prompt: "Delete these MX records now?", answer: true },
+      ],
+      state
+    );
+
+    expect(run.exitCode).toBe(1);
+    expect(state.mx["zone-com"]).toEqual([]);
+    expect(run.transcript).toContain(
+      "cd acme-workspace && bunx @open-workspace/create restore-mx"
+    );
+    const snapshot = readMx(join(run.cwd, "acme-workspace"));
+    const api = cloudflareApi({ type: "token", token: "ci" }, mockFetch(state));
+    await restoreMx(api, snapshot.zones);
+    await restoreMx(api, snapshot.zones);
+    expect(state.mx["zone-com"]).toMatchObject([
+      {
+        name: "acme.com",
+        content: "aspmx.l.google.com",
+        priority: 1,
+        ttl: 3600,
+      },
+    ]);
+    expect(
+      state.calls.filter((call) => call.startsWith("add MX"))
+    ).toHaveLength(1);
   });
 
   test("keeps a saved profile on its account and signs in to the chosen one in a new profile", async () => {
@@ -137,11 +293,34 @@ describe("bun create @open-workspace", () => {
     expect(state.profiles.get("default")?.accountId).toBe(ACME.id);
     expect(read(run.cwd, ".env")).toContain("ALCHEMY_PROFILE=acme-workspace");
     expect(read(run.cwd, "alchemy.run.ts")).toContain(
-      'hostname: "mail.acme.com"'
+      'hostname: "workspace.acme.com"'
     );
     expect(run.transcript).toContain(
       "◇  Deploy when you're ready\n│  cd acme-workspace\n│  bun run deploy"
     );
+  });
+
+  test("declining a new profile for --account exits without deploying", async () => {
+    const state = world({
+      profiles: new Map([
+        ["default", { token: "old", accountId: ACME.id, method: "oauth" }],
+      ]),
+      accounts: [ACME, LABS],
+    });
+
+    const run = await create(
+      ["acme-workspace", "--account", LABS.id],
+      [
+        { prompt: "Project name", answer: "acme-workspace" },
+        { prompt: "in a new profile", answer: false },
+      ],
+      state
+    );
+
+    expect(run.exitCode).toBe(1);
+    expect(run.transcript).toContain("Nothing was created.");
+    expect(readdirSync(run.cwd)).toEqual([]);
+    expect(state.calls).toEqual(["bun install"]);
   });
 
   test("uses another saved profile that already deploys to the chosen account", async () => {
@@ -265,7 +444,7 @@ describe("bun create @open-workspace", () => {
       state
     );
 
-    expect(run.exitCode).toBe(0);
+    expect(run.exitCode).toBe(1);
     expect(state.calls).toEqual(["bun install"]);
     expect(run.transcript).toContain(
       "◇  Before deploying\n│  Remove the other mail provider's MX records from the mail domains."
@@ -274,6 +453,37 @@ describe("bun create @open-workspace", () => {
       true
     );
   });
+
+  test.each([
+    [[], 1],
+    [["--no-deploy"], 0],
+  ] as const)(
+    "missing AI key with flags %j returns %i",
+    async (flags, expected) => {
+      const state = world({
+        environment: { token: "ci", accountId: ACME.id },
+        zones: { [ACME.id]: acmeZones },
+      });
+
+      const run = await create(
+        [
+          "acme-workspace",
+          "--yes",
+          "--mail-domains",
+          "acme.com",
+          "--ai",
+          "openai",
+          ...flags,
+        ],
+        [],
+        state
+      );
+
+      expect(run.exitCode).toBe(expected);
+      expect(state.calls).toEqual(["bun install"]);
+      expect(run.transcript).toContain("Add OPENAI_API_KEY to .env.");
+    }
+  );
 
   test("rejects a hostname outside the account's zones, and domains that aren't zones", async () => {
     const state = world({
@@ -331,6 +541,31 @@ describe("bun create @open-workspace", () => {
     expect(existsSync(join(run.cwd, "acme-workspace", "alchemy.run.ts"))).toBe(
       true
     );
+  });
+
+  test("preserves files added to the destination while setup is running", async () => {
+    const state = world({
+      environment: { token: "ci", accountId: ACME.id },
+      zones: { [ACME.id]: acmeZones },
+    });
+
+    const run = await create(
+      ["acme-workspace", "--yes", "--mail-domains", "acme.com"],
+      [],
+      state,
+      {
+        duringInstall(cwd) {
+          const directory = join(cwd, "acme-workspace");
+          mkdirSync(directory);
+          writeFileSync(join(directory, "migration.csv"), "kept");
+        },
+      }
+    );
+
+    expect(run.exitCode).toBe(1);
+    expect(read(run.cwd, "migration.csv")).toBe("kept");
+    expect(readdirSync(run.cwd)).toEqual(["acme-workspace"]);
+    expect(state.calls).toEqual(["bun install"]);
   });
 
   test("cancelling a prompt removes the project", async () => {
@@ -397,7 +632,17 @@ describe("the generated project", () => {
       .parse(JSON.parse(read(run.cwd, "package.json")));
 
     expect(manifest.name).toBe("acme-workspace");
-    expect(manifest.scripts.deploy).toBe("alchemy deploy");
+    // One stage for everyone who deploys it, not Alchemy's live_$USER.
+    expect(manifest.scripts).toEqual({
+      deploy: "alchemy deploy --stage production",
+      plan: "alchemy plan --stage production",
+      dev: "alchemy dev",
+      destroy: "alchemy destroy --stage production",
+      logs: "alchemy logs --tail --stage production",
+    });
+    expect(read(run.cwd, "README.md")).toContain(
+      "The workspace is Alchemy stage `production`, fixed in the `deploy`, `plan`,"
+    );
     expect(manifest.devDependencies.alchemy).toBe(versions.alchemy);
     expect(manifest.devDependencies["@alchemy.run/cloudflare"]).toBe(
       versions.alchemy
@@ -420,8 +665,8 @@ describe("the generated project", () => {
     ]);
     expect(() => transpiler.transformSync(source)).not.toThrow();
     // The deploy prints the stack's result: only the URL, not every endpoint.
-    expect(source).toContain("return { url: workspace.url };");
-    expect(source).toContain('hostname: "mail.acme.com"');
+    expect(source).toContain("return workspace.url;");
+    expect(source).toContain('hostname: "workspace.acme.com"');
     expect(source).toContain('mailDomains: ["acme.com","acme.org"]');
     expect(source).toContain('apiKeyEnv: "ANTHROPIC_API_KEY"');
     expect(source).toContain("state: Cloudflare.state()");

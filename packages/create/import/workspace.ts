@@ -1,8 +1,9 @@
 import { z } from "zod";
 
+import { SignInError } from "./oauth.ts";
 import type { Fetch, TokenSource } from "./oauth.ts";
 import { importTargetSchema } from "./protocol.ts";
-import type { ImportItem } from "./protocol.ts";
+import type { ImportItem, ImportTarget } from "./protocol.ts";
 
 export class WorkspaceError extends Error {
   constructor(
@@ -12,6 +13,53 @@ export class WorkspaceError extends Error {
   ) {
     super(message);
     this.name = "WorkspaceError";
+  }
+}
+
+export function isSignInFailure(cause: unknown) {
+  return (
+    cause instanceof SignInError ||
+    (cause instanceof WorkspaceError && cause.status === 401)
+  );
+}
+
+/**
+ * What a failed request means for an import, the same for every source:
+ * `fatal` ends the run (every item would fail the same way: the sign-in,
+ * the permission, the mailbox gone), `retry` may pass (the network, rate
+ * limits, a bad moment), `item` is this one item's.
+ */
+export function failureKind(cause: unknown) {
+  if (isSignInFailure(cause)) return "fatal";
+
+  if (!(cause instanceof WorkspaceError)) return "retry";
+
+  if ([403, 404].includes(cause.status)) return "fatal";
+
+  return cause.status === 429 || cause.status >= 500 ? "retry" : "item";
+}
+
+/**
+ * Runs `attempt` until it succeeds, trying again a failure that may pass
+ * up to `retries` times with growing waits; any other failure, or the last
+ * one, is thrown (`failureKind` says which ends the run).
+ */
+export async function sendWithRetry<T>(
+  attempt: () => Promise<T>,
+  {
+    retries = 6,
+    backoff = (tried: number) => Math.min(30_000, 1000 * 2 ** (tried - 1)),
+  }: { retries?: number; backoff?: (attempt: number) => number } = {}
+) {
+  for (let tried = 1; ; tried += 1) {
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a retry waits for the attempt before it
+      return await attempt();
+    } catch (error) {
+      if (failureKind(error) !== "retry" || tried > retries) throw error;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      await Bun.sleep(backoff(tried));
+    }
   }
 }
 
@@ -27,6 +75,7 @@ export type ImportResult =
 /** The workspace's HTTP API, signed in with an OAuth token. */
 export class Workspace {
   readonly origin: string;
+  private importMailboxes?: ImportTarget[];
 
   constructor(
     workspace: string,
@@ -37,7 +86,7 @@ export class Workspace {
   }
 
   /** A request with the token; a refused token is refreshed once. */
-  async request(path: string, init: RequestInit = {}): Promise<Response> {
+  async request(path: string, init: RequestInit = {}) {
     const send = (token: string) => {
       const headers = new Headers(init.headers);
       headers.set("authorization", `Bearer ${token}`);
@@ -45,12 +94,13 @@ export class Workspace {
       return this.fetchImpl(`${this.origin}${path}`, { ...init, headers });
     };
 
-    const response = await send(await this.auth.token());
+    const token = await this.auth.token();
+    const response = await send(token);
 
     if (response.status !== 401) return response;
     await response.body?.cancel();
 
-    return send(await this.auth.refresh());
+    return send(await this.auth.refresh(token));
   }
 
   /** The API's JSON answer parsed with `schema`, or a WorkspaceError with its message. */
@@ -58,12 +108,12 @@ export class Workspace {
     path: string,
     schema: Schema,
     init: JsonRequest = {}
-  ): Promise<z.output<Schema>> {
+  ) {
     return parse(await this.send(path, init), schema);
   }
 
   /** A request whose answer only needs to be a success; else a WorkspaceError. */
-  async call(path: string, init: JsonRequest = {}): Promise<void> {
+  async call(path: string, init: JsonRequest = {}) {
     await parse(await this.send(path, init), z.unknown());
   }
 
@@ -94,7 +144,8 @@ export class Workspace {
   /** A mailbox this sign-in may import into, by id or address. */
   async importTarget(idOrAddress: string) {
     const wanted = idOrAddress.trim().toLowerCase();
-    const targets = await this.importTargets();
+    this.importMailboxes ??= await this.importTargets();
+    const targets = this.importMailboxes;
 
     const target = targets.find(
       (item) =>
@@ -113,10 +164,7 @@ export class Workspace {
     return target;
   }
 
-  async importMessage(
-    mailboxId: string,
-    item: ImportItem
-  ): Promise<ImportResult> {
+  async importMessage(mailboxId: string, item: ImportItem) {
     const query = new URLSearchParams({
       sourceId: item.sourceId,
       placement: item.placement,
@@ -191,9 +239,11 @@ const errorSchema = z.object({
 
 type JsonValue = z.core.util.JSONType;
 
-function parseJson(text: string): JsonValue | undefined {
+function parseJson(text: string) {
   try {
-    return JSON.parse(text);
+    const value: JsonValue = JSON.parse(text);
+
+    return value;
   } catch {
     // Not JSON: a proxy's or the platform's error page.
     return undefined;
@@ -203,7 +253,7 @@ function parseJson(text: string): JsonValue | undefined {
 async function parse<Schema extends z.ZodType>(
   response: Response,
   schema: Schema
-): Promise<z.output<Schema>> {
+) {
   const text = await response.text();
   const json = parseJson(text);
 

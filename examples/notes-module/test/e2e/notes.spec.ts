@@ -120,7 +120,7 @@ async function mcp<Schema extends z.ZodType>(
   method: string,
   schema: Schema,
   params: McpParams = {}
-): Promise<z.output<Schema>> {
+) {
   const headers: McpHeaders = {
     accept: "application/json",
     authorization: `Bearer ${token}`,

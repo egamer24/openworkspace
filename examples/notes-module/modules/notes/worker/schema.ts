@@ -1,4 +1,4 @@
-import { users } from "@open-workspace/core/module";
+import { users } from "@open-workspace/core/schema";
 import { sql } from "drizzle-orm";
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 

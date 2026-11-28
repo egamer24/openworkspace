@@ -25,7 +25,7 @@ describe("Gmail labels", () => {
     );
   });
 
-  it("place a message by precedence: Trash, Spam, Inbox, labels, Sent, Archive", () => {
+  it("place a message by precedence: Trash, Spam, Inbox, Sent, labels, Archive", () => {
     expect(gmailMessage(["Inbox", "Trash", "Work"], archive).placement).toBe(
       "trash"
     );
@@ -51,6 +51,18 @@ describe("Gmail labels", () => {
       placement: "archive",
       userLabels: [],
     });
+  });
+
+  it("keeps labeled sent mail in Sent when archived labels become folders", () => {
+    for (const label of ["Sent", "\\Sent"]) {
+      expect(
+        gmailMessage([label, "Clients"], { archivedLabels: "folder" })
+      ).toMatchObject({
+        placement: "sent",
+        sent: true,
+        userLabels: ["Clients"],
+      });
+    }
   });
 
   it("read IMAP's spelling of system labels", () => {

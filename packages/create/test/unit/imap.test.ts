@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -88,8 +88,8 @@ async function client(port: number, auth: Auth) {
   return imap;
 }
 
-async function all(items: AsyncIterable<ImportItem | SkippedItem>) {
-  const out: (ImportItem | SkippedItem)[] = [];
+async function all<T>(items: AsyncIterable<T>) {
+  const out: T[] = [];
 
   for await (const item of items) out.push(item);
 
@@ -97,7 +97,7 @@ async function all(items: AsyncIterable<ImportItem | SkippedItem>) {
 }
 
 /** An item the test expects to be imported, not skipped. */
-function imported(item: ImportItem | SkippedItem | undefined): ImportItem {
+function imported(item: ImportItem | SkippedItem | undefined) {
   const value = required(item, "expected another item");
   invariant(!("skipped" in value), `${value.sourceId} was skipped`);
 
@@ -182,7 +182,11 @@ describe("IMAP source", () => {
 
         expect(source).toMatchObject({ gmail: true, total: 4 });
 
-        const items = await all(source.items);
+        const allItems = await all(source.items);
+
+        const items = allItems.filter(
+          (item): item is ImportItem => "raw" in item
+        );
 
         expect(items.map((item) => item.sourceId)).toEqual(
           items.map(() => expect.stringMatching(/^gmail:\d+$/u))
@@ -208,18 +212,63 @@ describe("IMAP source", () => {
           folder: null,
           seen: false,
         });
-        expect(items[3]).toMatchObject({ skipped: "draft" });
+        expect(allItems.filter((item) => "skipped" in item)).toEqual([
+          expect.objectContaining({ skipped: "draft" }),
+        ]);
       } finally {
         await imap.logout();
       }
     });
   }
 
+  it("previews Gmail from metadata and downloads only included UIDs", async () => {
+    const port = await serve({
+      plugins: ["SPECIAL-USE", "X-GM-EXT-1"],
+      storage: gmailStorage,
+    });
+
+    const imap = await client(port, PASSWORD);
+    const fetch = spyOn(imap, "fetch");
+
+    const bodyFetches = () =>
+      fetch.mock.calls
+        .filter(([, query]) => query.source)
+        .map(([range]) => range);
+
+    try {
+      const source = await imapSource(imap, {
+        account: "mail.example/ada",
+        archivedLabels: "archive",
+        folderPriority: [],
+        skip: new Set(["sent", "archive"]),
+        done: () => false,
+      });
+
+      const preview = await all(source.preview);
+      expect(preview.filter((item) => !("skipped" in item))).toMatchObject([
+        { placement: "inbox", folder: "Clients" },
+      ]);
+      expect(bodyFetches()).toEqual([]);
+      const items = await all(source.items);
+      expect(items.filter((item) => "raw" in item)).toHaveLength(1);
+      expect(bodyFetches()).toEqual(["1"]);
+    } finally {
+      fetch.mockRestore();
+      await imap.logout();
+    }
+  });
+
   it("walks other servers' folders by special use, and resumes without downloading again", async () => {
     const port = await serve({
       plugins: ["SPECIAL-USE"],
       storage: {
-        INBOX: { messages: [{ raw: message("a", "In the inbox"), flags: [] }] },
+        INBOX: {
+          messages: [
+            { raw: message("a", "In the inbox"), flags: [] },
+            { raw: message("f", "Discarded"), flags: ["\\Deleted"] },
+            { raw: message("g", "Work in progress"), flags: ["\\Draft"] },
+          ],
+        },
         "": {
           separator: ".",
           folders: {
@@ -275,8 +324,16 @@ describe("IMAP source", () => {
         options(() => false)
       );
 
-      expect(source).toMatchObject({ gmail: false, total: 3 });
-      const items = (await all(source.items)).map(imported);
+      expect(source).toMatchObject({ gmail: false, total: 5 });
+      const allItems = await all(source.items);
+      expect(
+        allItems.flatMap((item) => ("skipped" in item ? [item.skipped] : []))
+      ).toEqual(["deleted", "draft"]);
+
+      const items = allItems.filter(
+        (item): item is ImportItem => "raw" in item
+      );
+
       expect(
         items.map((item) => [
           item.placement,
@@ -286,7 +343,7 @@ describe("IMAP source", () => {
           item.direction,
         ])
       ).toEqual([
-        ["inbox", null, false, "mid:a@tidewell.example", undefined],
+        ["inbox", null, false, "mid:a@tidewell.example", "incoming"],
         ["sent", null, true, "mid:a@tidewell.example", "outgoing"],
         ["inbox", "Projects/Kilns", true, "mid:e@tidewell.example", undefined],
       ]);
@@ -330,8 +387,62 @@ describe("IMAP source", () => {
 
       const second = await all(again.items);
       expect(
-        second.every((item) => "skipped" in item && item.skipped === "done")
-      ).toBe(true);
+        second.map((item) => "skipped" in item && item.skipped).sort()
+      ).toEqual(["deleted", "done", "done", "done", "draft"]);
+    } finally {
+      await imap.logout();
+    }
+  });
+
+  it("reads the new UID and flags when a counted folder is recreated", async () => {
+    const port = await serve({
+      plugins: ["SPECIAL-USE"],
+      storage: {
+        INBOX: {},
+        "": {
+          separator: "/",
+          folders: {
+            Orders: {
+              messages: [
+                { raw: message("old", "Old order"), flags: ["\\Seen"] },
+              ],
+            },
+          },
+        },
+      },
+    });
+
+    const imap = await client(port, PASSWORD);
+
+    try {
+      const source = await imapSource(imap, {
+        account: "mail.example/ada",
+        archivedLabels: "folder",
+        folderPriority: [],
+        skip: new Set(),
+        done: () => false,
+      });
+
+      expect(source.total).toBe(1);
+      await imap.mailboxOpen("INBOX");
+      await imap.mailboxDelete("Orders");
+      await imap.mailboxCreate("Orders");
+      await imap.append("Orders", message("new", "New order"));
+      const status = await imap.status("Orders", { uidValidity: true });
+      invariant(
+        status !== false && status.uidValidity !== undefined,
+        "the replacement folder has a UIDVALIDITY"
+      );
+      const items = await all(source.items);
+      expect(items).toHaveLength(1);
+      const item = imported(items[0]);
+      expect(item.sourceId).toBe(
+        `imap:mail.example/ada/Orders/${status.uidValidity}/1`
+      );
+      expect(item.seen).toBe(false);
+      expect(new TextDecoder().decode(item.raw)).toContain(
+        "Subject: New order"
+      );
     } finally {
       await imap.logout();
     }
@@ -375,6 +486,47 @@ describe("IMAP source", () => {
     ]);
   });
 
+  it("continues an IMAP map after rejected credentials and reports failure", async () => {
+    const port = await serve({
+      plugins: ["SPECIAL-USE", "X-GM-EXT-1"],
+      storage: gmailStorage,
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), "ow-imap-map-"));
+
+    try {
+      const map = join(dir, "accounts.csv");
+      writeFileSync(
+        map,
+        "former,former@example.test,expired\ntestuser,ada@example.test,testpass\n"
+      );
+      const log: string[] = [];
+
+      const code = await main(
+        [
+          "imap",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(port),
+          "--plain",
+          "--map",
+          map,
+          "--dry-run",
+        ],
+        { log: (line) => log.push(line) }
+      );
+
+      expect(code).toBe(1);
+      expect(log).toContain(
+        "former → former@example.test: IMAP authentication failed"
+      );
+      expect(log).toContain("testuser → ada@example.test: 4 messages");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("plans folders by special use", () => {
     const flags = (...values: string[]) => new Set(values);
     expect(
@@ -400,7 +552,12 @@ describe("IMAP source", () => {
         { archivedLabels: "archive" }
       )
     ).toEqual([
-      { path: "INBOX", placement: "inbox", folder: null },
+      {
+        path: "INBOX",
+        placement: "inbox",
+        folder: null,
+        direction: "incoming",
+      },
       { path: "Archive", placement: "archive", folder: null },
       { path: "Trash", placement: "trash", folder: null },
       { path: "INBOX.Work", placement: "archive", folder: null },

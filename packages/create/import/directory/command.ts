@@ -1,36 +1,46 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { z } from "zod";
 
 import { parseCliArgs } from "../args.ts";
 import { commonOptions, connect, UsageError } from "../cli.ts";
 import type { CliDeps } from "../cli.ts";
-import { toCsv } from "../csv.ts";
 import { openInBrowser } from "../oauth.ts";
 import { DIRECTORY_SCOPES } from "../protocol.ts";
+import {
+  failureKind,
+  isSignInFailure,
+  sendWithRetry,
+  WorkspaceError,
+} from "../workspace.ts";
 import type { Workspace } from "../workspace.ts";
 import { googleAccessToken, readGoogleDirectory } from "./google.ts";
+import { invitationFile } from "./invitation-file.ts";
 import {
   describePlan,
   directorySchema,
   planDirectory,
   workspaceStateSchema,
 } from "./plan.ts";
-import type { Action, Directory, Plan } from "./plan.ts";
+import type { Action, Directory, Plan, WorkspaceState } from "./plan.ts";
 
 const HELP = `bunx @open-workspace/create import people --google-credentials <file.json> [--admin admin@acme.com] --workspace https://mail.acme.com
 
 Reads users, aliases and groups from Google Workspace (Admin SDK Directory API)
-and creates members with personal mailboxes (aliases as more mailboxes), and
+and creates members with personal mailboxes (aliases deliver to the primary mailbox), and
 teams with their group addresses as mailing lists or shared inboxes. Writes
 each new member's invitation link to a CSV.
+
+A one-time migration, not a sync: running it again only finishes an
+interrupted run. What exists is left alone; people a team it made is missing
+are added (never anyone disabled here). Later changes in Google don't carry over.
 
   --google-credentials <file>  Your service account key (domain-wide delegation; pass --admin)
                                or your own Desktop app OAuth client (you sign in as an administrator)
   --admin <email>              The super administrator a service account acts as
   --customer <id>              The Google Workspace customer ID to read (default my_customer:
                                the administrator's own organization)
-  --group-settings             Also read who may post to each group and which are collaborative inboxes
+  --group-settings             Read group posting, moderation, send-as and collaborative inbox settings
                                (needs the apps.groups.settings scope)
   --groups <list|inbox>        What groups that are not collaborative inboxes become (default list)
   --include-suspended          Also import suspended users
@@ -39,8 +49,7 @@ each new member's invitation link to a CSV.
   --invites <file.csv>         Where invitation links go (default openworkspace-invitations.csv)
   --dry-run                    Print the plan and change nothing`;
 
-export type ApplyResult = {
-  invitations: string[][];
+type ApplyResult = {
   done: number;
   failed: { action: string; error: string }[];
 };
@@ -59,39 +68,164 @@ const createdTeamSchema = z.object({ teamId: z.string() });
 type ApplyContext = {
   workspace: Workspace;
   userIds: Map<string, string>;
-  teamIds: Map<string, string>;
-  invitations: string[][];
+  failedTeams: Set<string>;
+  aliasTargets?: Map<string, WorkspaceState["mailboxes"][number]>;
+  invites?: ReturnType<typeof invitationFile>;
 };
 
+function mailboxesByAddress(mailboxes: WorkspaceState["mailboxes"]) {
+  return new Map(mailboxes.map((box) => [box.address.toLowerCase(), box]));
+}
+
+/** The most members the admin API takes in one team request. */
+const TEAM_MEMBERS_PER_REQUEST = 500;
+
+/** A group's members in slices the admin API takes, the first one never empty. */
+function memberSlices<T>(members: T[]) {
+  const slices: T[][] = [];
+
+  for (
+    let start = 0;
+    start < members.length;
+    start += TEAM_MEMBERS_PER_REQUEST
+  ) {
+    slices.push(members.slice(start, start + TEAM_MEMBERS_PER_REQUEST));
+  }
+
+  return slices;
+}
+
+/** Resolve the planned memberships after invitations have supplied their user IDs. */
+function teamMembers(
+  action: Extract<Action, { memberEmails: string[] }>,
+  userIds: Map<string, string>
+) {
+  return action.memberEmails.map((email) => {
+    const userId = userIds.get(email);
+
+    if (!userId) throw new Error(`Team member ${email} was not imported`);
+
+    return { userId, canSend: action.canSend };
+  });
+}
+
+/**
+ * Adds members to a team a slice at a time, each request tried again while
+ * it may pass; a slice that still fails leaves the team short, and the next
+ * run's plan adds who is missing.
+ */
+async function addTeamMembers(
+  workspace: Workspace,
+  teamId: string,
+  slices: { userId: string; canSend: boolean }[][]
+) {
+  for (const added of slices) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one request at a time adds a big group's members in order, each within the API's limit
+    await sendWithRetry(() =>
+      workspace.call(`/api/admin/teams/${teamId}`, {
+        method: "PATCH",
+        body: { members: { added, removed: [] } },
+      })
+    );
+  }
+}
+
+/**
+ * A new invitation link for the person under `email`, if they are here and
+ * still invited (their invitation was saved, its answer lost), else null.
+ */
+async function savedInvitationLink(workspace: Workspace, email: string) {
+  const state = await workspace.json("/api/admin/state", workspaceStateSchema);
+
+  const person = state.users.find(
+    (user) => user.personalEmail?.toLowerCase() === email
+  );
+
+  if (person?.status !== "invited") return null;
+
+  const { accessLink } = await sendWithRetry(() =>
+    workspace.json(
+      `/api/admin/users/${encodeURIComponent(person.id)}/access-link`,
+      invitationSchema,
+      { method: "POST" }
+    )
+  );
+
+  return accessLink;
+}
+
 async function applyAction(action: Action, context: ApplyContext) {
-  const { workspace, userIds, teamIds } = context;
+  const { workspace, userIds } = context;
+
+  if (
+    "teamId" in action &&
+    action.teamId &&
+    context.failedTeams.has(action.teamId)
+  ) {
+    throw new Error("Team import is incomplete");
+  }
 
   switch (action.kind) {
     case "invite": {
-      const { accessLink } = await workspace.json(
-        "/api/admin/invitations",
-        invitationSchema,
-        {
-          method: "POST",
-          body: { name: action.name, email: action.email },
+      const { invites } = context;
+
+      if (!invites) throw new Error("Invitation file was not opened");
+      context.aliasTargets = undefined;
+      invites.begin(action.name, action.email);
+      let accessLink: z.infer<typeof invitationSchema>["accessLink"];
+
+      try {
+        ({ accessLink } = await sendWithRetry(() =>
+          workspace.json("/api/admin/invitations", invitationSchema, {
+            method: "POST",
+            body: { name: action.name, email: action.email },
+          })
+        ));
+      } catch (error) {
+        if (failureKind(error) === "fatal") {
+          invites.clear();
+          throw error;
         }
-      );
+
+        // The invitation may be saved with its answer lost (the request
+        // tried again then finds the address taken): someone here under
+        // the address, still invited, gets a new link in its place.
+        const saved = await savedInvitationLink(workspace, action.email);
+
+        if (!saved) {
+          invites.clear();
+          throw error;
+        }
+
+        accessLink = saved;
+      }
 
       userIds.set(action.email, accessLink.userId);
-      context.invitations.push([
-        action.name,
-        action.email,
-        accessLink.url,
-        accessLink.expiresAt,
-      ]);
+      invites.finish(action.name, action.email, accessLink);
       break;
     }
 
     case "alias": {
-      const ownerUserId = userIds.get(action.ownerEmail);
+      if (!context.aliasTargets) {
+        const state = await workspace.json(
+          "/api/admin/state",
+          workspaceStateSchema
+        );
 
-      if (!ownerUserId) {
-        throw new Error(`${action.ownerEmail} is not in the workspace`);
+        context.aliasTargets = mailboxesByAddress(state.mailboxes);
+      }
+
+      const target = context.aliasTargets.get(action.target);
+      const ownerUserId = action.teamId ? null : userIds.get(action.target);
+
+      if (
+        !target ||
+        target.ownerUserId !== ownerUserId ||
+        target.teamId !== action.teamId
+      ) {
+        throw new Error(
+          `Alias target ${action.target} was not imported for this owner`
+        );
       }
 
       await workspace.call("/api/admin/mailboxes", {
@@ -100,52 +234,77 @@ async function applyAction(action: Action, context: ApplyContext) {
           address: action.address,
           displayName: action.displayName,
           ownerUserId,
-          teamId: null,
+          teamId: action.teamId,
+          delivery: "alias",
+          aliasOf: target.id,
         },
       });
       break;
     }
 
     case "team": {
-      const members = action.memberEmails.flatMap((email) => {
-        const userId = userIds.get(email);
+      const slices = memberSlices(teamMembers(action, userIds));
+      const [first = [], ...rest] = slices;
 
-        return userId ? [{ userId, canSend: true }] : [];
-      });
+      let teamId: string;
+      let unsent = rest;
 
-      const { teamId } = await workspace.json(
-        "/api/admin/teams",
-        createdTeamSchema,
-        {
-          method: "POST",
-          body: {
-            name: action.name,
-            slug: action.slug,
-            description: action.description,
-            everyone: action.everyone,
-            members,
-          },
+      try {
+        ({ teamId } = await sendWithRetry(() =>
+          workspace.json("/api/admin/teams", createdTeamSchema, {
+            method: "POST",
+            body: {
+              importId: action.teamId,
+              name: action.name,
+              slug: action.slug,
+              description: action.description,
+              everyone: action.everyone,
+              members: first,
+            },
+          })
+        ));
+      } catch (error) {
+        if (!(error instanceof WorkspaceError) || error.status !== 409) {
+          throw error;
         }
-      );
 
-      teamIds.set(action.slug, teamId);
+        // Only our reproducible ID proves that a lost response created this team.
+        const state = await workspace.json(
+          "/api/admin/state",
+          workspaceStateSchema
+        );
+
+        if (!state.teams.some((team) => team.id === action.teamId)) throw error;
+        teamId = action.teamId;
+        unsent = slices;
+      }
+
+      if (teamId !== action.teamId) {
+        throw new Error("Update the workspace before importing teams");
+      }
+
+      await addTeamMembers(workspace, teamId, unsent);
+      break;
+    }
+
+    case "team-members": {
+      await addTeamMembers(
+        workspace,
+        action.teamId,
+        memberSlices(teamMembers(action, userIds))
+      );
       break;
     }
 
     case "team-mailbox": {
-      const teamId = teamIds.get(action.teamSlug);
-
-      if (!teamId) {
-        throw new Error(`team ${action.teamSlug} is not in the workspace`);
-      }
-
+      context.aliasTargets = undefined;
       await workspace.call("/api/admin/mailboxes", {
         method: "POST",
         body: {
           address: action.address,
           displayName: action.displayName,
           ownerUserId: null,
-          teamId,
+          teamId: action.teamId,
           delivery: action.delivery,
           listPosting: action.listPosting,
         },
@@ -161,13 +320,13 @@ async function applyAction(action: Action, context: ApplyContext) {
 }
 
 /** Carries a plan out through the admin API. Each action stands alone, so a failure skips only it. */
-export async function applyPlan(
+async function applyPlan(
   workspace: Workspace,
   plan: Plan,
+  state: WorkspaceState,
+  invites: ReturnType<typeof invitationFile> | undefined,
   log: (line: string) => void
-): Promise<ApplyResult> {
-  const state = await workspace.json("/api/admin/state", workspaceStateSchema);
-
+) {
   const context: ApplyContext = {
     workspace,
     userIds: new Map(
@@ -175,12 +334,20 @@ export async function applyPlan(
         user.personalEmail ? [[user.personalEmail.toLowerCase(), user.id]] : []
       )
     ),
-    teamIds: new Map(state.teams.map((team) => [team.slug, team.id])),
-    invitations: [["name", "email", "invitation_url", "expires_at"]],
+    failedTeams: new Set(),
+    aliasTargets: mailboxesByAddress(state.mailboxes),
+    invites,
   };
 
+  // Everyone teams have no explicit membership rows to catch a missing invitation.
+  const everyoneTeams = new Set([
+    ...state.teams.filter((team) => team.everyone).map((team) => team.id),
+    ...plan.actions.flatMap((action) =>
+      action.kind === "team" && action.everyone ? [action.teamId] : []
+    ),
+  ]);
+
   const result: ApplyResult = {
-    invitations: context.invitations,
     done: 0,
     failed: [],
   };
@@ -199,6 +366,16 @@ export async function applyPlan(
       result.done += 1;
       log(`done     ${action.kind} ${label}`);
     } catch (error) {
+      if (isSignInFailure(error)) throw error;
+
+      if (action.kind === "invite") {
+        for (const id of everyoneTeams) context.failedTeams.add(id);
+      }
+
+      if (action.kind === "team" || action.kind === "team-members") {
+        context.failedTeams.add(action.teamId);
+      }
+
       const message = error instanceof Error ? error.message : String(error);
       result.failed.push({ action: `${action.kind} ${label}`, error: message });
       log(`failed   ${action.kind} ${label}: ${message}`);
@@ -247,7 +424,7 @@ export async function peopleCommand(args: string[], deps: CliDeps) {
 
     if (!saved.success) {
       throw new UsageError(
-        `${values["from-directory"]} is not a directory saved with --save-directory: ${z.prettifyError(saved.error)}`
+        `${values["from-directory"]} is invalid or outdated. Export it again with --save-directory: ${z.prettifyError(saved.error)}`
       );
     }
 
@@ -289,11 +466,27 @@ export async function peopleCommand(args: string[], deps: CliDeps) {
   }
 
   const workspace = await connect(values, DIRECTORY_SCOPES, deps);
+
   const state = await workspace.json("/api/admin/state", workspaceStateSchema);
 
+  return importDirectory(directory, workspace, state, values, log);
+}
+
+export async function importDirectory(
+  directory: Directory,
+  workspace: Workspace,
+  state: WorkspaceState,
+  values: {
+    "include-suspended"?: boolean;
+    groups?: string;
+    "dry-run"?: boolean;
+    invites?: string;
+  },
+  log: (line: string) => void
+) {
   const plan = planDirectory(directory, state, {
     includeSuspended: Boolean(values["include-suspended"]),
-    groupDelivery,
+    groupDelivery: values.groups === "inbox" ? "inbox" : "list",
   });
 
   for (const line of describePlan(plan)) log(line);
@@ -301,20 +494,48 @@ export async function peopleCommand(args: string[], deps: CliDeps) {
   if (values["dry-run"]) {
     log(`Dry run: ${plan.actions.length} changes planned, none made.`);
 
-    return 0;
+    reportSourceErrors(plan, log);
+
+    return plan.sourceErrors.length ? 1 : 0;
   }
 
-  const result = await applyPlan(workspace, plan, log);
-  const invites = values.invites ?? "openworkspace-invitations.csv";
+  const path = values.invites ?? "openworkspace-invitations.csv";
 
-  if (result.invitations.length > 1) {
-    writeFileSync(invites, toCsv(result.invitations), { mode: 0o600 });
-    log(
-      `${result.invitations.length - 1} invitation links written to ${invites}. Each works once; send each to its person (before you move MX, their old mailbox still works).`
-    );
+  const invites =
+    plan.actions.some((action) => action.kind === "invite") ||
+    existsSync(`${path}.pending`)
+      ? invitationFile(path, workspace.origin)
+      : undefined;
+
+  const pending = invites?.pending();
+
+  if (pending && invites) {
+    const link = await savedInvitationLink(workspace, pending.email);
+
+    if (link) invites.finish(pending.name, pending.email, link);
+    else invites.clear();
   }
 
-  log(`${result.done} changes made, ${result.failed.length} failed.`);
+  const result = await applyPlan(workspace, plan, state, invites, log);
 
-  return result.failed.length ? 1 : 0;
+  if (invites) {
+    log(`Invitation links: ${path}. Send each person their one-time link.`);
+  }
+
+  const failed = result.failed.length + plan.sourceErrors.length;
+  log(`${result.done} changes made, ${failed} failed.`);
+  reportSourceErrors(plan, log);
+
+  return failed ? 1 : 0;
+}
+
+/** These addresses can only be retried by reading current settings from Google. */
+function reportSourceErrors(plan: Plan, log: (line: string) => void) {
+  if (!plan.sourceErrors.length) return;
+
+  log(
+    "Incomplete directory. Read the affected groups from Google again to retry:"
+  );
+
+  for (const { what, reason } of plan.sourceErrors) log(`  ${what}: ${reason}`);
 }

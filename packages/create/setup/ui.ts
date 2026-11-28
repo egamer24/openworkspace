@@ -39,6 +39,7 @@ export type Ui = {
   error(message: string): void;
   step(message: string): void;
   note(message: string, title: string): void;
+  commands(text: string): void;
   /** Shows `message` while `work` runs, then `done(result)`. */
   progress<T>(
     message: string,
@@ -54,7 +55,7 @@ export class Cancelled extends Error {
   }
 }
 
-function answered<T>(value: T | symbol): T {
+function answered<T>(value: T | symbol) {
   if (p.isCancel(value)) throw new Cancelled();
 
   // SAFETY: clack resolves a prompt with its answer or its cancel symbol, ruled out above.
@@ -118,6 +119,8 @@ export const clackUi: Ui = {
   error: (message) => p.log.error(message),
   step: (message) => p.log.step(message),
   note: (message, title) => p.note(message, title),
+  // Unadorned shell commands can be copied even if the terminal wraps a line.
+  commands: (text) => console.log(text),
   async progress(message, work, done) {
     // A spinner's frames are noise in a log: without a terminal, only the outcome is printed.
     if (!process.stdout.isTTY) {

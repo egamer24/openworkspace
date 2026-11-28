@@ -9,7 +9,7 @@ import {
 import { notesAccountApi } from "./routes";
 
 /** Notes' Worker half: `Notes()` points the generated Worker entry at the factory (../index.ts). */
-export function notes(): WorkspaceModule {
+export function notes() {
   return {
     name: NOTES_MODULE,
     accountApi: notesAccountApi,
@@ -18,5 +18,5 @@ export function notes(): WorkspaceModule {
     webhookEvents: notesWebhookEvents,
     // Loaded with the first MCP request only.
     mcpTools: () => import("./mcp").then((tools) => tools.registerNotesTools),
-  };
+  } satisfies WorkspaceModule;
 }

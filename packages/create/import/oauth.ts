@@ -1,8 +1,19 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { z } from "zod";
+
+import { loopbackSignIn } from "./loopback.ts";
 
 /**
  * Signing in to a workspace the way an MCP client does: self-registration
@@ -19,6 +30,7 @@ const metadataSchema = z.object({
   authorization_endpoint: z.string(),
   token_endpoint: z.string(),
   registration_endpoint: z.string().optional(),
+  scopes_supported: z.array(z.string()).optional(),
 });
 
 type Metadata = z.infer<typeof metadataSchema>;
@@ -80,11 +92,22 @@ async function tokenResponse(response: Response, what: string) {
   return body.data;
 }
 
+/** The sign-in can't go on (a refused token that can't be refreshed): every request would fail, so the run ends. */
+export class SignInError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SignInError";
+  }
+}
+
 export type TokenSource = {
   /** A current access token. */
   token(): Promise<string>;
-  /** A new access token after the workspace refused the last one. */
-  refresh(): Promise<string>;
+  /**
+   * A new access token after the workspace refused `rejected`; when
+   * another request refreshed it since, the newer one.
+   */
+  refresh(rejected?: string): Promise<string>;
   /** The scopes the workspace granted. */
   readonly scopes: string[];
 };
@@ -98,29 +121,61 @@ export class StaticToken implements TokenSource {
   token() {
     return Promise.resolve(this.value);
   }
-  refresh(): Promise<string> {
+  refresh() {
     return Promise.reject(
-      new Error(
+      new SignInError(
         "The access token was refused; pass a new --token or sign in without one"
       )
     );
   }
 }
 
-function base64Url(bytes: Uint8Array) {
-  return Buffer.from(bytes).toString("base64url");
-}
+/** Where a session keeps its token, read again before each refresh. */
+type TokenStore = {
+  load(): StoredToken | undefined;
+  save(token: StoredToken): void;
+  /** Runs `task` while no other process refreshes from this store. */
+  locked<T>(task: () => Promise<T>): Promise<T>;
+};
 
-async function pkce() {
-  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+/** A lock older than this was left by a process that ended mid-refresh. */
+const STALE_LOCK_MS = 60_000;
 
-  const challenge = base64Url(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
-    )
-  );
+const existsError = z.object({ code: z.literal("EEXIST") });
 
-  return { verifier, challenge };
+/**
+ * Runs `task` holding `<path>.lock`, which only one process can create
+ * (O_EXCL): two imports refreshing at once would both send the same
+ * refresh token, and the workspace takes the second use as theft.
+ */
+async function withFileLock<T>(path: string, task: () => Promise<T>) {
+  const lock = `${path}.lock`;
+  mkdirSync(dirname(path), { recursive: true });
+
+  for (;;) {
+    try {
+      closeSync(openSync(lock, "wx", 0o600));
+      break;
+    } catch (error) {
+      if (!existsError.safeParse(error).success) throw error;
+    }
+
+    const heldSince = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+
+    if (heldSince !== undefined && Date.now() - heldSince > STALE_LOCK_MS) {
+      rmSync(lock, { force: true });
+      continue;
+    }
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- waits for the other process's refresh
+    await Bun.sleep(25);
+  }
+
+  try {
+    return await task();
+  } finally {
+    rmSync(lock, { force: true });
+  }
 }
 
 export function defaultCredentialsPath() {
@@ -132,7 +187,7 @@ export function defaultCredentialsPath() {
 }
 
 /** The stored tokens; a missing, unreadable or malformed file is an empty store (tokens are only a cache). */
-function readStore(path: string): Record<string, StoredToken> {
+function readStore(path: string) {
   try {
     const store = storeSchema.safeParse(
       JSON.parse(readFileSync(path, "utf-8"))
@@ -156,7 +211,8 @@ export function openInBrowser(url: string) {
     process.platform === "darwin"
       ? ["open", url]
       : process.platform === "win32"
-        ? ["cmd", "/c", "start", "", url]
+        ? // Not through cmd: its parser splits the URL at "&".
+          ["rundll32", "url.dll,FileProtocolHandler", url]
         : ["xdg-open", url];
 
   try {
@@ -170,6 +226,8 @@ export type LoginOptions = {
   /** The workspace's origin, e.g. https://mail.acme.com. */
   workspace: string;
   scopes: string[];
+  /** Module permissions to request only when the destination advertises them. */
+  optionalScopes?: string[];
   fetch?: Fetch;
   /** Shows the sign-in page; defaults to printing the URL and opening the browser. */
   openBrowser?: (url: string) => void | Promise<void>;
@@ -186,12 +244,15 @@ export class OAuthSession implements TokenSource {
     private readonly metadata: Metadata,
     private readonly resource: string,
     private readonly fetchImpl: Fetch,
-    private readonly save: (token: StoredToken) => void
+    private readonly store: TokenStore
   ) {}
 
   get scopes() {
     return this.stored.scope.split(/\s+/u).filter(Boolean);
   }
+
+  /** The refresh in flight, which every request that needs one shares. */
+  private refreshing: Promise<string> | null = null;
 
   token() {
     if (Date.now() < this.stored.expiresAt - 30_000) {
@@ -201,9 +262,48 @@ export class OAuthSession implements TokenSource {
     return this.refresh();
   }
 
-  async refresh() {
+  /**
+   * One refresh at a time: the workspace rotates the refresh token and
+   * takes a second use of the old one as theft, ending the whole sign-in.
+   */
+  refresh(rejected?: string) {
+    if (rejected !== undefined && rejected !== this.stored.accessToken) {
+      return Promise.resolve(this.stored.accessToken);
+    }
+
+    // Another process refreshing from the same store waits for the lock,
+    // then reads what this one saved.
+    this.refreshing ??= this.store
+      .locked(() => this.exchange(rejected))
+      .finally(() => {
+        this.refreshing = null;
+      });
+
+    return this.refreshing;
+  }
+
+  private async exchange(rejected?: string) {
+    // Another import signed in with the same stored sign-in may have
+    // refreshed it since: its refresh token is the one that works now (the
+    // old one, used again, would end the sign-in for both), and its access
+    // token may still do.
+    const latest = this.store.load();
+
+    if (latest && latest.refreshToken !== this.stored.refreshToken) {
+      this.stored = latest;
+
+      if (
+        latest.accessToken !== rejected &&
+        Date.now() < latest.expiresAt - 30_000
+      ) {
+        return latest.accessToken;
+      }
+    }
+
     if (!this.stored.refreshToken) {
-      throw new Error("The sign-in expired; run the command again to sign in");
+      throw new SignInError(
+        "The sign-in expired; run the command again to sign in"
+      );
     }
 
     const response = await this.fetchImpl(this.metadata.token_endpoint, {
@@ -217,15 +317,23 @@ export class OAuthSession implements TokenSource {
       }),
     });
 
+    // The workspace's own refusal ends the sign-in; a bad moment (a 5xx,
+    // the network) may pass, and the request that needed it is retried.
+    if (response.status >= 400 && response.status < 500) {
+      throw new SignInError(
+        `Could not refresh the sign-in: ${await refusal(response)}; run the command again to sign in`
+      );
+    }
+
     const body = await tokenResponse(response, "Could not refresh the sign-in");
     this.stored = tokenFrom(this.stored.clientId, body, this.stored);
-    this.save(this.stored);
+    this.store.save(this.stored);
 
     return this.stored.accessToken;
   }
 
   /** A signed-in session: a stored one that still refreshes, else a browser sign-in. */
-  static async login(options: LoginOptions): Promise<OAuthSession> {
+  static async login(options: LoginOptions) {
     const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     const log = options.log ?? ((message) => console.error(message));
     const { origin } = new URL(options.workspace);
@@ -249,19 +357,46 @@ export class OAuthSession implements TokenSource {
     }
 
     const metadata = parsedMetadata.data;
+
+    // Its endpoints are the workspace's own: the browser opens one, and a
+    // URL elsewhere (another host, file:) is never followed.
+    const elsewhere = [
+      metadata.authorization_endpoint,
+      metadata.token_endpoint,
+      metadata.registration_endpoint,
+    ].find((endpoint) => endpoint && URL.parse(endpoint)?.origin !== origin);
+
+    if (elsewhere) {
+      throw new Error(
+        `${origin} published an OAuth endpoint elsewhere (${elsewhere})`
+      );
+    }
+
     const resource = `${origin}/mcp`;
-    const key = `${origin} ${[...options.scopes].sort().join(" ")}`;
+
+    const scopes = [
+      ...options.scopes,
+      ...(options.optionalScopes ?? []).filter((scope) =>
+        metadata.scopes_supported?.includes(scope)
+      ),
+    ];
+
+    const key = `${origin} ${scopes.toSorted().join(" ")}`;
 
     const path =
       options.credentialsPath === undefined
         ? defaultCredentialsPath()
         : options.credentialsPath;
 
-    const save = (token: StoredToken) => {
-      if (path) writeStore(path, { ...readStore(path), [key]: token });
+    const store: TokenStore = {
+      load: () => (path ? readStore(path)[key] : undefined),
+      save: (token) => {
+        if (path) writeStore(path, { ...readStore(path), [key]: token });
+      },
+      locked: (task) => (path ? withFileLock(path, task) : task()),
     };
 
-    const stored = path && !options.fresh ? readStore(path)[key] : undefined;
+    const stored = options.fresh ? undefined : store.load();
 
     if (stored) {
       const session = new OAuthSession(
@@ -269,7 +404,7 @@ export class OAuthSession implements TokenSource {
         metadata,
         resource,
         fetchImpl,
-        save
+        store
       );
 
       try {
@@ -281,138 +416,99 @@ export class OAuthSession implements TokenSource {
       }
     }
 
-    if (!metadata.registration_endpoint) {
+    const registrationEndpoint = metadata.registration_endpoint;
+
+    if (!registrationEndpoint) {
       throw new Error(`${origin} does not let apps register themselves`);
     }
 
-    const { verifier, challenge } = await pkce();
-    const state = base64Url(crypto.getRandomValues(new Uint8Array(16)));
-    let resolveCode!: (value: URLSearchParams) => void;
+    let clientId = "";
 
-    const callback = new Promise<URLSearchParams>((resolve) => {
-      resolveCode = resolve;
-    });
-
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(request) {
-        const url = new URL(request.url);
-
-        if (url.pathname !== "/callback") {
-          return new Response("Not found", { status: 404 });
-        }
-
-        resolveCode(url.searchParams);
-        const failed = url.searchParams.has("error");
-
-        return new Response(
-          failed
-            ? "Sign-in was not completed. You can close this tab."
-            : "Signed in. You can close this tab and return to the terminal.",
-          { headers: { "content-type": "text/plain; charset=utf-8" } }
+    const { code, redirectUri, verifier } = await loopbackSignIn({
+      what: "Sign-in",
+      path: "/callback",
+      issuer: metadata.issuer,
+      prompt: `Sign in to ${origin} in your browser:`,
+      openBrowser: options.openBrowser ?? openInBrowser,
+      log,
+      // The importer registers itself for this redirect, then asks.
+      authorizeUrl: async (redirect) => {
+        clientId = await registerImporter(
+          fetchImpl,
+          registrationEndpoint,
+          redirect,
+          scopes
         );
+
+        const url = new URL(metadata.authorization_endpoint);
+        url.searchParams.set("client_id", clientId);
+        url.searchParams.set("scope", scopes.join(" "));
+        url.searchParams.set("resource", resource);
+
+        return url;
       },
     });
 
-    try {
-      const redirectUri = `http://127.0.0.1:${server.port}/callback`;
-
-      const registration = await fetchImpl(metadata.registration_endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          client_name: "OpenWorkspace import",
-          redirect_uris: [redirectUri],
-          scope: options.scopes.join(" "),
-        }),
-      });
-
-      if (!registration.ok) {
-        throw new Error(
-          `Could not register the importer: ${await refusal(registration)}`
-        );
-      }
-
-      const registered = registrationSchema.safeParse(
-        await registration.json()
-      );
-
-      if (!registered.success) {
-        throw new Error(
-          `Could not register the importer: ${registration.status} without a client_id`
-        );
-      }
-
-      const client = registered.data;
-
-      const authorize = new URL(metadata.authorization_endpoint);
-
-      for (const [name, value] of Object.entries({
-        response_type: "code",
-        client_id: client.client_id,
+    const exchanged = await fetchImpl(metadata.token_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
         redirect_uri: redirectUri,
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-        scope: options.scopes.join(" "),
+        code_verifier: verifier,
+        client_id: clientId,
         resource,
-        state,
-      })) {
-        authorize.searchParams.set(name, value);
-      }
+      }),
+    });
 
-      log(`Sign in to ${origin} in your browser:\n  ${authorize}`);
-      await (options.openBrowser ?? openInBrowser)(authorize.toString());
+    const body = await tokenResponse(exchanged, "Sign-in failed");
+    const token = tokenFrom(clientId, body);
+    store.save(token);
 
-      const params = await callback;
-
-      if (params.get("error")) {
-        throw new Error(
-          `Sign-in failed: ${params.get("error_description") ?? params.get("error")}`
-        );
-      }
-
-      if (params.get("state") !== state) {
-        throw new Error(
-          "Sign-in failed: the response does not match this request"
-        );
-      }
-
-      if (params.get("iss") && params.get("iss") !== metadata.issuer) {
-        throw new Error(
-          "Sign-in failed: the response came from another issuer"
-        );
-      }
-
-      const exchanged = await fetchImpl(metadata.token_endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code: params.get("code") ?? "",
-          redirect_uri: redirectUri,
-          code_verifier: verifier,
-          client_id: client.client_id,
-          resource,
-        }),
-      });
-
-      const body = await tokenResponse(exchanged, "Sign-in failed");
-      const token = tokenFrom(client.client_id, body);
-      save(token);
-
-      return new OAuthSession(token, metadata, resource, fetchImpl, save);
-    } finally {
-      server.stop(true);
-    }
+    return new OAuthSession(token, metadata, resource, fetchImpl, store);
   }
+}
+
+/** Registers the importer (RFC 7591) for `redirectUri`; its client id. */
+async function registerImporter(
+  fetchImpl: Fetch,
+  endpoint: string,
+  redirectUri: string,
+  scopes: string[]
+) {
+  const registration = await fetchImpl(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "OpenWorkspace import",
+      redirect_uris: [redirectUri],
+      scope: scopes.join(" "),
+    }),
+  });
+
+  if (!registration.ok) {
+    throw new Error(
+      `Could not register the importer: ${await refusal(registration)}`
+    );
+  }
+
+  const registered = registrationSchema.safeParse(await registration.json());
+
+  if (!registered.success) {
+    throw new Error(
+      `Could not register the importer: ${registration.status} without a client_id`
+    );
+  }
+
+  return registered.data.client_id;
 }
 
 function tokenFrom(
   clientId: string,
   body: TokenResponse,
   previous?: StoredToken
-): StoredToken {
+) {
   return {
     clientId,
     accessToken: body.access_token,

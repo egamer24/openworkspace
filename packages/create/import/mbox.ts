@@ -50,7 +50,7 @@ function concat(parts: Uint8Array[], size: number) {
 export async function* readMbox(
   stream: AsyncIterable<Uint8Array>,
   options: { maxBytes: number }
-): AsyncGenerator<MboxMessage> {
+) {
   let pending: Uint8Array = new Uint8Array(0);
   let lines: Uint8Array[] = [];
   let size = 0;

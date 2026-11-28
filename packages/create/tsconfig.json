@@ -8,6 +8,9 @@
     "skipLibCheck": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
+    "paths": {
+      "#backup-schema": ["../core/shared/backup-schema.ts"]
+    },
     "types": ["bun"]
   },
   "include": ["*.ts", "import/**/*.ts", "setup/**/*.ts", "test/**/*.ts"]

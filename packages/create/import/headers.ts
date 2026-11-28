@@ -32,7 +32,7 @@ function decodeHeader(bytes: Uint8Array) {
 export type HeaderFields = Map<string, string[]>;
 
 /** Unfolded header fields by lowercased name, in order. */
-export function parseHeaders(text: string): HeaderFields {
+export function parseHeaders(text: string) {
   const fields: HeaderFields = new Map();
 
   for (const line of text.replaceAll(/\r?\n[\t ]+/gu, " ").split(/\r?\n/u)) {

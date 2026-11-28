@@ -85,7 +85,7 @@ export function projectAlchemy(
     interactive: boolean;
     env?: Readonly<Record<string, string | undefined>>;
   }
-): ProjectAlchemy {
+) {
   const env = childEnv(options.env ?? process.env, options);
 
   async function helper<T extends { status: string }>(
@@ -159,5 +159,5 @@ export function projectAlchemy(
         "Cloudflare",
       ]),
     deploy: () => onTerminal([process.execPath, "run", "deploy", "--yes"]),
-  };
+  } satisfies ProjectAlchemy;
 }

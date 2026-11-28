@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 import { forEachConcurrent } from "../concurrency.ts";
+import { loopbackSignIn } from "../loopback.ts";
 import type { Fetch } from "../oauth.ts";
 import type { Directory, DirectoryGroup, DirectoryUser } from "./plan.ts";
+import { readDirectoryPage } from "./read.ts";
 
 /**
  * Reading a Google Workspace directory with the Admin SDK Directory API,
@@ -26,6 +28,9 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const DIRECTORY = "https://admin.googleapis.com/admin/directory/v1";
 const GROUP_SETTINGS = "https://www.googleapis.com/groups/v1/groups";
+
+/** What Google names itself in an authorization response (RFC 9207). */
+const GOOGLE_ISSUER = "https://accounts.google.com";
 
 const serviceAccountKeySchema = z.object({
   type: z.literal("service_account"),
@@ -139,90 +144,39 @@ async function installedClientToken(
   openBrowser: (url: string) => void | Promise<void>,
   log: (message: string) => void
 ) {
-  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const { code, redirectUri, verifier } = await loopbackSignIn({
+    what: "Google sign-in",
+    path: "/",
+    issuer: GOOGLE_ISSUER,
+    prompt: "Sign in to Google as an administrator:",
+    openBrowser,
+    log,
+    authorizeUrl: () => {
+      const url = new URL(AUTH_URL);
+      url.searchParams.set("client_id", client.client_id);
+      url.searchParams.set("scope", scopes.join(" "));
 
-  const challenge = base64Url(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
-    )
-  );
-
-  const state = base64Url(crypto.getRandomValues(new Uint8Array(16)));
-  let receive!: (params: URLSearchParams) => void;
-
-  const callback = new Promise<URLSearchParams>((resolve) => {
-    receive = resolve;
-  });
-
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      const url = new URL(request.url);
-
-      if (url.pathname !== "/") {
-        return new Response("Not found", { status: 404 });
-      }
-
-      receive(url.searchParams);
-
-      return new Response("Signed in to Google. You can close this tab.", {
-        headers: { "content-type": "text/plain" },
-      });
+      return Promise.resolve(url);
     },
   });
 
-  try {
-    const redirectUri = `http://127.0.0.1:${server.port}/`;
-    const url = new URL(AUTH_URL);
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: redirectUri,
+    client_id: client.client_id,
+    code_verifier: verifier,
+  });
 
-    for (const [name, value] of Object.entries({
-      client_id: client.client_id,
-      redirect_uri: redirectUri,
-      response_type: "code",
-      scope: scopes.join(" "),
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      state,
-    })) {
-      url.searchParams.set(name, value);
-    }
+  if (client.client_secret) form.set("client_secret", client.client_secret);
 
-    log(`Sign in to Google as an administrator:\n  ${url}`);
-    await openBrowser(url.toString());
-    const params = await callback;
+  const response = await fetchImpl(TOKEN_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
 
-    const code = params.get("code");
-
-    if (params.get("state") !== state || !code) {
-      throw new Error(
-        `Google sign-in failed: ${params.get("error") ?? "no code"}`
-      );
-    }
-
-    const form = new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: redirectUri,
-      client_id: client.client_id,
-    });
-
-    if (client.client_secret) form.set("client_secret", client.client_secret);
-    form.set("code_verifier", verifier);
-
-    const response = await fetchImpl(TOKEN_URL, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: form,
-    });
-
-    return accessToken(
-      response,
-      (reason) => `Google sign-in failed: ${reason}`
-    );
-  } finally {
-    server.stop(true);
-  }
+  return accessToken(response, (reason) => `Google sign-in failed: ${reason}`);
 }
 
 export type GoogleCredentialsOptions = {
@@ -236,9 +190,7 @@ export type GoogleCredentialsOptions = {
   log: (message: string) => void;
 };
 
-export function googleAccessToken(
-  options: GoogleCredentialsOptions
-): Promise<string> {
+export function googleAccessToken(options: GoogleCredentialsOptions) {
   const scopes = [
     ...DIRECTORY_READ_SCOPES,
     ...(options.groupSettings ? [GROUP_SETTINGS_SCOPE] : []),
@@ -282,6 +234,39 @@ export function googleAccessToken(
   );
 }
 
+const quotaErrorSchema = z.object({
+  error: z.object({ errors: z.array(z.object({ reason: z.string() })) }),
+});
+
+async function googleQuotaExceeded(response: Response) {
+  // Keep the original body for the caller when Google actually denied access.
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => null);
+
+  const parsed = quotaErrorSchema.safeParse(body);
+
+  return (
+    parsed.success &&
+    parsed.data.error.errors.some(
+      ({ reason }) =>
+        reason === "userRateLimitExceeded" || reason === "quotaExceeded"
+    )
+  );
+}
+
+function readGooglePage(fetchImpl: Fetch, url: string, token: string) {
+  return readDirectoryPage(
+    fetchImpl,
+    url,
+    {
+      headers: { authorization: `Bearer ${token}` },
+    },
+    googleQuotaExceeded
+  );
+}
+
 /** Every page of a Directory API list: `schema` reads one page, `itemsOf` its items. */
 async function pages<Schema extends z.ZodType, Item>(
   token: string,
@@ -290,12 +275,10 @@ async function pages<Schema extends z.ZodType, Item>(
   itemsOf: (page: z.output<Schema>) => Item[] | undefined,
   fetchImpl: Fetch,
   pageToken?: string
-): Promise<Item[]> {
+) {
   if (pageToken) url.searchParams.set("pageToken", pageToken);
 
-  const response = await fetchImpl(url.toString(), {
-    headers: { authorization: `Bearer ${token}` },
-  });
+  const response = await readGooglePage(fetchImpl, url.toString(), token);
 
   const json = await response.json();
 
@@ -321,10 +304,16 @@ async function pages<Schema extends z.ZodType, Item>(
   if (!nextPageToken) return items;
 
   // Each page names the next one, so they are read one after another.
-  return [
-    ...items,
-    ...(await pages(token, url, schema, itemsOf, fetchImpl, nextPageToken)),
-  ];
+  const rest: Item[] = await pages(
+    token,
+    url,
+    schema,
+    itemsOf,
+    fetchImpl,
+    nextPageToken
+  );
+
+  return [...items, ...rest];
 }
 
 function unexpectedAnswer(url: URL, error: z.ZodError) {
@@ -339,10 +328,28 @@ const directoryErrorSchema = z.object({
 
 const nextPageSchema = z.object({ nextPageToken: z.string().optional() });
 
+const aliasFields = {
+  aliases: z.array(z.string()).optional(),
+  nonEditableAliases: z.array(z.string()).optional(),
+};
+
+function googleAliases(row: {
+  aliases?: string[];
+  nonEditableAliases?: string[];
+}) {
+  return [
+    ...new Set(
+      [...(row.aliases ?? []), ...(row.nonEditableAliases ?? [])].map(
+        (address) => address.toLowerCase()
+      )
+    ),
+  ];
+}
+
 const googleUserSchema = z.object({
   primaryEmail: z.string(),
   name: z.object({ fullName: z.string().optional() }).optional(),
-  aliases: z.array(z.string()).optional(),
+  ...aliasFields,
   suspended: z.boolean().optional(),
   archived: z.boolean().optional(),
   isAdmin: z.boolean().optional(),
@@ -353,10 +360,11 @@ const usersPageSchema = z.object({
 });
 
 const googleGroupSchema = z.object({
+  id: z.string().optional(),
   email: z.string(),
   name: z.string().optional(),
   description: z.string().optional(),
-  aliases: z.array(z.string()).optional(),
+  ...aliasFields,
 });
 
 const groupsPageSchema = z.object({
@@ -375,19 +383,26 @@ const membersPageSchema = z.object({
 
 /** The Groups Settings API's answer, the parts read here (its booleans are strings). */
 const groupSettingsSchema = z.object({
-  whoCanPostMessage: z.string().optional(),
-  enableCollaborativeInbox: z.string().optional(),
+  whoCanPostMessage: z.string(),
+  messageModerationLevel: z.string().min(1),
+  membersCanPostAsTheGroup: z.enum(["true", "false"]),
+  enableCollaborativeInbox: z.enum(["true", "false"]),
 });
 
-type GroupSettings = z.infer<typeof groupSettingsSchema>;
+type GroupSettings = Pick<
+  DirectoryGroup,
+  | "sharedInbox"
+  | "posting"
+  | "membersCanSend"
+  | "mailboxSkipReason"
+  | "mailboxReadError"
+>;
 
 /** Directory API requests in flight while reading groups; well under Google's per-user quota. */
 const GROUP_CONCURRENCY = 4;
 
 /** What a group's whoCanPostMessage becomes. */
-export function postingPolicy(
-  whoCanPostMessage: string | undefined
-): DirectoryGroup["posting"] {
+export function postingPolicy(whoCanPostMessage: string | undefined) {
   switch (whoCanPostMessage) {
     case "ANYONE_CAN_POST": {
       return "anyone";
@@ -397,10 +412,7 @@ export function postingPolicy(
       return "workspace";
     }
 
-    case "ALL_MEMBERS_CAN_POST":
-    case "ALL_MANAGERS_CAN_POST":
-    case "ALL_OWNERS_CAN_POST":
-    case "NONE_CAN_POST": {
+    case "ALL_MEMBERS_CAN_POST": {
       return "members";
     }
 
@@ -414,14 +426,14 @@ export function postingPolicy(
 export async function readGoogleDirectory(
   token: string,
   options: { customer?: string; groupSettings: boolean; fetch: Fetch }
-): Promise<Directory> {
+) {
   const customer = options.customer ?? "my_customer";
   const usersUrl = new URL(`${DIRECTORY}/users`);
   usersUrl.searchParams.set("customer", customer);
   usersUrl.searchParams.set("maxResults", "500");
   usersUrl.searchParams.set("projection", "basic");
 
-  const users = (
+  const users: DirectoryUser[] = (
     await pages(
       token,
       usersUrl,
@@ -429,10 +441,10 @@ export async function readGoogleDirectory(
       (page) => page.users,
       options.fetch
     )
-  ).map((user): DirectoryUser => ({
+  ).map((user) => ({
     email: user.primaryEmail,
     name: user.name?.fullName ?? user.primaryEmail,
-    aliases: user.aliases ?? [],
+    aliases: googleAliases(user),
     suspended: Boolean(user.suspended || user.archived),
     isAdmin: Boolean(user.isAdmin),
   }));
@@ -449,20 +461,46 @@ export async function readGoogleDirectory(
     options.fetch
   );
 
-  const groupSettings = async (email: string): Promise<GroupSettings> => {
-    if (!options.groupSettings) return {};
+  const defaults: GroupSettings = {
+    sharedInbox: false,
+    posting: null,
+    membersCanSend: null,
+  };
 
-    const response = await options.fetch(
-      `${GROUP_SETTINGS}/${encodeURIComponent(email)}?alt=json`,
-      {
-        headers: { authorization: `Bearer ${token}` },
+  const groupSettings = async (email: string) => {
+    if (!options.groupSettings) return defaults;
+
+    try {
+      const response = await readGooglePage(
+        options.fetch,
+        `${GROUP_SETTINGS}/${encodeURIComponent(email)}?alt=json`,
+        token
+      );
+
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const settings = groupSettingsSchema.parse(await response.json());
+      const posting = postingPolicy(settings.whoCanPostMessage);
+
+      let mailboxSkipReason: string | undefined;
+
+      if (!posting) {
+        mailboxSkipReason = `unsupported Google posting policy: ${settings.whoCanPostMessage}`;
+      } else if (settings.messageModerationLevel !== "MODERATE_NONE") {
+        mailboxSkipReason = `Google requires message moderation (${settings.messageModerationLevel})`;
       }
-    );
 
-    if (!response.ok) return {};
-    const settings = groupSettingsSchema.safeParse(await response.json());
-
-    return settings.success ? settings.data : {};
+      return {
+        sharedInbox: settings.enableCollaborativeInbox === "true",
+        posting,
+        membersCanSend: settings.membersCanPostAsTheGroup === "true",
+        mailboxSkipReason,
+      } satisfies GroupSettings;
+    } catch (error) {
+      return {
+        ...defaults,
+        mailboxReadError: `could not read Google group settings: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
   };
 
   // Groups are independent of each other: read a few at a time, kept in Google's order.
@@ -490,21 +528,21 @@ export async function readGoogleDirectory(
       ]);
 
       groups[index] = {
+        sourceId: group.id ? `google:${group.id}` : undefined,
         email: group.email,
         name: group.name ?? group.email,
         description: group.description ?? null,
-        aliases: group.aliases ?? [],
+        aliases: googleAliases(group),
         members: members.flatMap((member) => {
           if (member.status === "SUSPENDED") return [];
           const address = member.type === "CUSTOMER" ? "*" : member.email;
 
           return address ? [address] : [];
         }),
-        sharedInbox: settings.enableCollaborativeInbox === "true",
-        posting: postingPolicy(settings.whoCanPostMessage),
+        ...settings,
       };
     }
   );
 
-  return { users, groups };
+  return { users, groups } satisfies Directory;
 }

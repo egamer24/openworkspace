@@ -7,46 +7,43 @@
 export async function forEachConcurrent<Item>(
   items: AsyncIterable<Item> | Iterable<Item>,
   limit: number,
-  task: (item: Item, index: number) => Promise<void>
-): Promise<void> {
-  // An async generator queues concurrent next() calls, so workers can share it.
-  const source = (async function* () {
-    yield* items;
-  })();
+  task: (item: Item, index: number) => Promise<void>,
+  exclusive?: (item: Item) => boolean
+) {
+  const active = new Set<Promise<void>>();
+  let failure: { cause: unknown } | undefined;
 
-  let taken = 0;
-  let stopped = false;
-  const failures: Promise<void>[] = [];
-
-  const work = async () => {
-    /* oxlint-disable eslint/no-await-in-loop -- a worker takes its next item only when its last task is done: that is the concurrency bound */
-    for (;;) {
-      // Set by another worker's failure while this one waited.
-      if (stopped) return;
-      const next = await source.next();
-
-      if (next.done) return;
-      const index = taken;
-      taken += 1;
-      await task(next.value, index);
-    }
-    /* oxlint-enable eslint/no-await-in-loop */
+  const rememberFailure = (cause: unknown) => {
+    failure ??= { cause };
   };
 
-  const worker = async () => {
-    const running = work();
+  let index = 0;
 
-    try {
-      await running;
-    } catch {
-      stopped = true;
-      failures.push(running);
+  try {
+    for await (const item of items) {
+      // An ordered restore line needs the preceding messages and draft owners.
+      const alone = exclusive?.(item);
+
+      if (alone) await Promise.all(active);
+
+      if (failure) break;
+
+      const running = task(item, index++)
+        .catch(rememberFailure)
+        .finally(() => {
+          active.delete(running);
+        });
+
+      active.add(running);
+
+      if (alone) await running;
+      else if (active.size >= Math.max(1, limit)) await Promise.race(active);
+
+      if (failure) break;
     }
-  };
+  } finally {
+    await Promise.all(active);
+  }
 
-  await Promise.all(Array.from({ length: Math.max(1, limit) }, worker));
-  await source.return(undefined);
-
-  // Rethrows the first failure, as it was thrown.
-  if (failures.length > 0) await failures[0];
+  if (failure) throw failure.cause;
 }

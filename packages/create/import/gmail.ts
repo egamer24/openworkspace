@@ -102,14 +102,11 @@ export type GmailOptions = {
 };
 
 /**
- * A message's place from its labels: Trash, then Spam, then the Inbox, then
- * (for labelled mail outside the Inbox) Archive or its folder, then Sent
- * alone (no say over the conversation), then Archive.
+ * A message's place from its labels: Trash, then Spam, then the Inbox, then Sent.
+ * A sent message can contribute a thread label, but only received mail
+ * appears in an Inbox folder.
  */
-export function gmailMessage(
-  labels: string[],
-  options: GmailOptions
-): GmailMessage {
+export function gmailMessage(labels: string[], options: GmailOptions) {
   const names = new Set(labels.map(systemName));
 
   const userLabels = [
@@ -133,10 +130,10 @@ export function gmailMessage(
       ? "spam"
       : names.has("inbox")
         ? "inbox"
-        : userLabels.length && options.archivedLabels === "folder"
-          ? "inbox"
-          : sent
-            ? "sent"
+        : sent
+          ? "sent"
+          : userLabels.length && options.archivedLabels === "folder"
+            ? "inbox"
             : "archive";
 
   const seen = names.has("unread") ? false : names.has("opened") ? true : null;
@@ -170,7 +167,7 @@ export class ThreadFolders {
    * The thread's folder: the first of `priority` it carries, else the label
    * on most of its messages, else (ties) the first alphabetically.
    */
-  folder(thread: string, fallback: string[] = []): string | null {
+  folder(thread: string, fallback: string[] = []) {
     const tally =
       this.counts.get(thread) ?? new Map(fallback.map((label) => [label, 1]));
 

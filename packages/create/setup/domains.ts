@@ -5,7 +5,15 @@ export type Account = { id: string; name: string };
 
 export type Zone = { id: string; name: string; status: string };
 
-export type MxRecord = { name: string; content: string; priority: number };
+export type MxRecord = {
+  id: string;
+  name: string;
+  content: string;
+  priority: number;
+  ttl?: number;
+  comment?: string | null;
+  tags?: string[];
+};
 
 const HOSTNAME =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u;
@@ -49,7 +57,7 @@ export function zoneOf(hostname: string, zones: readonly Zone[]) {
 export function hostnameProblem(hostname: string, zones: readonly Zone[]) {
   const host = normalizeDomain(hostname);
 
-  if (!HOSTNAME.test(host)) return "Use a hostname such as mail.acme.com";
+  if (!HOSTNAME.test(host)) return "Use a hostname such as workspace.acme.com";
 
   if (!zoneOf(host, zones)) {
     return `${host} isn't in a zone of this account (${zones.map((zone) => zone.name).join(", ")})`;
@@ -58,9 +66,9 @@ export function hostnameProblem(hostname: string, zones: readonly Zone[]) {
   return undefined;
 }
 
-/** The suggested hostname: mail.<primary domain>. */
+/** The suggested hostname: workspace.<primary domain>. */
 export function suggestedHostname(primary: string) {
-  return `mail.${primary}`;
+  return `workspace.${primary}`;
 }
 
 /**
@@ -90,8 +98,12 @@ export function primaryFirst(domains: readonly string[], primary: string) {
 }
 
 /** MX records that send a zone's mail somewhere other than Cloudflare Email Routing. */
-export function foreignMx(records: readonly MxRecord[]) {
-  return records.filter((record) => !CLOUDFLARE_MX.test(record.content));
+export function foreignMx(records: readonly MxRecord[], domain: string) {
+  return records.filter(
+    (record) =>
+      normalizeDomain(record.name) === normalizeDomain(domain) &&
+      !CLOUDFLARE_MX.test(record.content)
+  );
 }
 
 /** "acme.com  MX 10 aspmx.l.google.com", one line per record. */

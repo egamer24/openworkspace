@@ -42,6 +42,7 @@
         "guest@visitor.example"
       ],
       "sharedInbox": false,
+      "membersCanSend": null,
       "posting": "members"
     },
     {
@@ -51,6 +52,7 @@
       "aliases": [],
       "members": ["rowan@example.test", "juniper@example.test"],
       "sharedInbox": false,
+      "membersCanSend": null,
       "posting": null
     },
     {
@@ -60,6 +62,7 @@
       "aliases": [],
       "members": ["*"],
       "sharedInbox": true,
+      "membersCanSend": null,
       "posting": "anyone"
     }
   ]

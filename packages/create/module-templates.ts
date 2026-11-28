@@ -40,7 +40,7 @@ export type ModuleNames = {
   label: string;
 };
 
-export function moduleNames(name: string): ModuleNames {
+export function moduleNames(name: string) {
   if (!MODULE_NAME.test(name)) {
     throw new Error(
       `"${name}" is not a module name: use lowercase letters, words joined by dashes (e.g. time-off)`
@@ -104,7 +104,7 @@ export const ${camel}WebhookEvents: Record<string, WebhookEventDeclaration> = {
 `,
     [`${dir}/worker/schema.ts`]: `import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { users } from "@open-workspace/core/module";
+import { users } from "@open-workspace/core/schema";
 
 /**
  * The module's D1 tables, next to core's in the workspace's database. After
@@ -150,7 +150,7 @@ const items = new Hono<AppEnv>()
     const user = c.get("user");
     const item = { id: createId("${snake.slice(0, 8)}"), title: c.req.valid("json").title };
     await createDb(c.env.DB).insert(${camel}Items).values({ ...item, authorUserId: user.id });
-    deferWebhookTask((task) => c.executionCtx.waitUntil(task), (eventId) => queueWebhookEvent(c.env, {
+    deferWebhookTask((eventId) => queueWebhookEvent(c.env, {
       eventId,
       eventType: "${snake}.item_created",
       occurredAt: Date.now(),
@@ -187,14 +187,14 @@ import { ${constant}_MODULE, ${camel}OauthScopes, ${camel}WebhookEvents } from "
 import { ${camel}AccountApi } from "./routes";
 
 /** The module's Worker half; the generated Worker entry calls this factory (../index.ts). */
-export function ${camel}(): WorkspaceModule {
+export function ${camel}() {
   return {
     name: ${constant}_MODULE,
     accountApi: ${camel}AccountApi,
     oauthScopes: ${camel}OauthScopes,
     webhookEvents: ${camel}WebhookEvents,
     mcpTools: () => import("./mcp").then((tools) => tools.register${pascal}Tools),
-  };
+  } satisfies WorkspaceModule;
 }
 `,
     [`${dir}/index.ts`]: `// The module's server entry: its default export is the factory of its WorkspaceModule.
@@ -205,13 +205,13 @@ import type { WorkspaceModuleInfra } from "@open-workspace/core/alchemy";
 import { ${constant}_MODULE } from "./shared/module";
 
 /** The module's Alchemy half: \`OpenWorkspace({ modules: [${pascal}()] })\`. */
-export function ${pascal}(): WorkspaceModuleInfra {
+export function ${pascal}() {
   return {
     name: ${constant}_MODULE,
     server: { entry: join(import.meta.dirname, "index.ts") },
     migrations: join(import.meta.dirname, "migrations"),
     client: { entry: join(import.meta.dirname, "src", "client.tsx") },
-  };
+  } satisfies WorkspaceModuleInfra;
 }
 `,
     [`${dir}/src/client.tsx`]: `import { Boxes } from "lucide-react";
@@ -303,7 +303,7 @@ export default defineConfig({
       {
         compilerOptions: {
           target: "ES2023",
-          lib: ["ES2023", "DOM", "DOM.Iterable"],
+          lib: ["ES2023", "ESNext.TypedArrays", "DOM", "DOM.Iterable"],
           module: "ESNext",
           moduleResolution: "Bundler",
           jsx: "react-jsx",
@@ -336,10 +336,7 @@ export function wiringLines(names: ModuleNames) {
  * when that cannot be done safely: no single `modules: [...]` on one line.
  * An already wired file comes back unchanged.
  */
-export function wireAlchemyRun(
-  source: string,
-  names: ModuleNames
-): string | null {
+export function wireAlchemyRun(source: string, names: ModuleNames) {
   const { importLine, entry } = wiringLines(names);
 
   if (source.includes(importLine)) return source;

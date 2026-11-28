@@ -63,8 +63,18 @@ const state = world({
   },
   mx: {
     "zone-org": [
-      { name: "acme.org", content: "aspmx.l.google.com", priority: 1 },
-      { name: "acme.org", content: "alt1.aspmx.l.google.com", priority: 5 },
+      {
+        id: "mx-1",
+        name: "acme.org",
+        content: "aspmx.l.google.com",
+        priority: 1,
+      },
+      {
+        id: "mx-2",
+        name: "acme.org",
+        content: "alt1.aspmx.l.google.com",
+        priority: 5,
+      },
     ],
   },
 });

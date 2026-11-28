@@ -1,7 +1,7 @@
 export type ProjectAnswers = {
   /** Directory and package name, e.g. "acme-workspace"; the Alchemy stack is named after it. */
   name: string;
-  /** Hostname the app is served on, e.g. "mail.acme.com". */
+  /** Hostname the app is served on, e.g. "workspace.acme.com". */
   hostname: string;
   /** Mail domains, primary first. */
   mailDomains: string[];
@@ -14,7 +14,7 @@ export type ProjectAnswers = {
 };
 
 export const versions = {
-  openWorkspace: "0.4.2",
+  openWorkspace: "0.5.0",
   alchemy: "2.0.0-beta.85",
   effect: "4.1.3",
   typescript: "7.0.2",
@@ -22,15 +22,14 @@ export const versions = {
   bun: "1.4.4",
 };
 
-function stackName(name: string) {
-  return (
-    name
-      .split(/[^a-zA-Z0-9]+/u)
-      .filter(Boolean)
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join("") || "Workspace"
-  );
-}
+/**
+ * The one Alchemy stage of a deployment project, named by every script but
+ * `dev`. Alchemy's default, `live_$USER`, would give each person or CI
+ * runner that deploys the project a second, empty workspace on the same
+ * hostname and mail domains. (Not ALCHEMY_STAGE in `.env`: git ignores the
+ * file, and `alchemy dev` reads it too.)
+ */
+export const DEPLOY_STAGE = "production";
 
 export function packageJson(answers: ProjectAnswers) {
   return `${JSON.stringify(
@@ -40,10 +39,11 @@ export function packageJson(answers: ProjectAnswers) {
       type: "module",
       packageManager: `bun@${versions.bun}`,
       scripts: {
-        deploy: "alchemy deploy",
+        deploy: `alchemy deploy --stage ${DEPLOY_STAGE}`,
+        plan: `alchemy plan --stage ${DEPLOY_STAGE}`,
         dev: "alchemy dev",
-        destroy: "alchemy destroy",
-        logs: "alchemy logs --tail",
+        destroy: `alchemy destroy --stage ${DEPLOY_STAGE}`,
+        logs: `alchemy logs --tail --stage ${DEPLOY_STAGE}`,
       },
       dependencies: {
         "@open-workspace/core": versions.openWorkspace,
@@ -117,6 +117,7 @@ export function alchemyRunTs(answers: ProjectAnswers) {
   // The options sit one level deeper here, inside Effect.gen.
   const ai = aiOption(answers.ai).replaceAll("\n", "\n  ");
 
+  // The dash also keeps new stacks distinct from the old alphanumeric names.
   return `import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
@@ -124,7 +125,7 @@ import { OpenWorkspace, providers } from "@open-workspace/core/alchemy";
 import { Email } from "@open-workspace/email/alchemy";
 
 export default Alchemy.Stack(
-  ${JSON.stringify(stackName(answers.name))},
+  ${JSON.stringify(`ow-${answers.name}`)},
   { providers: providers(), state: Cloudflare.state() },
   Effect.gen(function* () {
     // Single sign-on apps can be declared here instead of in the admin UI,
@@ -156,7 +157,7 @@ export default Alchemy.Stack(
     // \`workspace\` also holds the OIDC and SAML endpoints and certificate, for
     // wiring up other resources such as a Cloudflare Access login method
     // (https://openworkspace.dev/docs/sso). The deploy prints only the URL.
-    return { url: workspace.url };
+    return workspace.url;
   }),
 );
 `;
@@ -166,7 +167,7 @@ export const tsconfigJson = `${JSON.stringify(
   {
     compilerOptions: {
       target: "ES2023",
-      lib: ["ES2023"],
+      lib: ["ES2023", "ESNext.TypedArrays"],
       module: "ESNext",
       moduleResolution: "Bundler",
       strict: true,
@@ -184,6 +185,8 @@ export const tsconfigJson = `${JSON.stringify(
 export const gitignore = `node_modules
 .alchemy
 .env
+openworkspace-invitations.csv
+openworkspace-invitations.csv.pending
 `;
 
 function deployTarget(answers: ProjectAnswers) {
@@ -225,6 +228,11 @@ An [OpenWorkspace](https://openworkspace.dev) deployment on your Cloudflare acco
 bun run deploy
 \`\`\`
 ${deployTarget(answers)}
+The workspace is Alchemy stage \`${DEPLOY_STAGE}\`, fixed in the \`deploy\`, \`plan\`,
+\`destroy\` and \`logs\` scripts: whoever runs them, on any machine or in CI,
+changes this one workspace. Use the scripts, not a bare \`alchemy deploy\`: that
+deploys stage \`live_<your user>\`, a second, empty workspace on the same domains.
+
 Open https://${answers.hostname} and create the first administrator with a passkey,
 using an address on ${answers.mailDomains[0]}.
 
@@ -248,7 +256,7 @@ passkey, as on the deployed app. Mail from outside doesn't reach it.
 ## Update
 
 \`\`\`sh
-bun update @open-workspace/core @open-workspace/email
+bun update --latest @open-workspace/core @open-workspace/email
 bun run deploy
 \`\`\`
 `;

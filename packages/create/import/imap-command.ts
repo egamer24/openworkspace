@@ -5,18 +5,18 @@ import { parseCliArgs } from "./args.ts";
 import {
   commonOptions,
   connect,
-  describeItems,
   jobs,
   placementList,
+  prepareImportJob,
   runJob,
   UsageError,
 } from "./cli.ts";
 import type { CliDeps, Job } from "./cli.ts";
 import { imapSource } from "./imap-source.ts";
 import type { ImapSourceOptions } from "./imap-source.ts";
+import { ImportPreview } from "./preview.ts";
 import { MAIL_IMPORT_SCOPES } from "./protocol.ts";
-import { ResumeState } from "./uploader.ts";
-import type { UploadStats } from "./uploader.ts";
+import type { RunStats } from "./uploader.ts";
 
 /**
  * `import imap`: one account (--user, --into) or many (--map rows of
@@ -79,7 +79,8 @@ export async function imapCommand(args: string[], deps: CliDeps) {
     ? null
     : await connect(values, MAIL_IMPORT_SCOPES, deps);
 
-  const results: UploadStats[] = [];
+  const results: RunStats[] = [];
+  let rejectedAccounts = 0;
 
   const importAccount = async ({
     source: user,
@@ -111,16 +112,32 @@ export async function imapCommand(args: string[], deps: CliDeps) {
       disableAutoIdle: true,
     });
 
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !("authenticationFailed" in error) ||
+        error.authenticationFailed !== true
+      ) {
+        throw error;
+      }
+
+      rejectedAccounts += 1;
+      log(`${user} → ${target}: IMAP authentication failed`);
+
+      return;
+    }
 
     try {
       const account = `${host}/${user}`;
-      const job = `imap-${account}`;
 
-      const state = workspace
-        ? new ResumeState(
-            values["state-dir"] ?? ".openworkspace-import",
-            `${new URL(workspace.origin).host}-${(await workspace.importTarget(target)).id}-${job}`
+      const destination = workspace
+        ? await prepareImportJob(
+            workspace,
+            target,
+            `imap-${account}`,
+            values["state-dir"]
           )
         : null;
 
@@ -132,26 +149,27 @@ export async function imapCommand(args: string[], deps: CliDeps) {
           .filter(Boolean),
         skip,
         account,
-        done: (sourceId) => state?.has(sourceId) ?? false,
+        done: (sourceId) => destination?.state.has(sourceId) ?? false,
       };
 
       const source = await imapSource(client, options);
       log(
-        `${user}: ${source.total} messages${source.gmail ? " in All Mail (Gmail)" : ""}`
+        `${user}: ${source.total === null ? "reading" : source.total} messages${source.gmail ? " in All Mail (Gmail)" : ""}`
       );
 
-      if (!workspace) {
-        await describeItems(source.items, log, `${user} → ${target}`);
+      if (!destination) {
+        const preview = new ImportPreview();
+
+        for await (const item of source.preview) preview.add(item);
+        preview.print(log, `${user} → ${target}`);
 
         return;
       }
 
       results.push(
         await runJob({
-          workspace,
-          target,
+          ...destination,
           label: user,
-          job,
           items: source.items,
           total: source.total,
           values,
@@ -168,7 +186,13 @@ export async function imapCommand(args: string[], deps: CliDeps) {
     await importAccount(job);
   }
 
-  return results.some((stats) => stats.failed) ? 1 : 0;
+  if (values.map && rejectedAccounts) {
+    log(
+      `IMAP authentication failed for ${rejectedAccounts} of ${pairs.length} accounts.`
+    );
+  }
+
+  return rejectedAccounts > 0 || results.some((stats) => stats.failed) ? 1 : 0;
 }
 
 async function askPassword(user: string) {

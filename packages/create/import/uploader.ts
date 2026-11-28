@@ -1,16 +1,24 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { forEachConcurrent } from "./concurrency.ts";
 import { MAX_IMPORT_MESSAGE_BYTES } from "./protocol.ts";
 import type { ImportItem, SkippedItem } from "./protocol.ts";
-import { WorkspaceError } from "./workspace.ts";
+import { failureKind, sendWithRetry } from "./workspace.ts";
 import type { Workspace } from "./workspace.ts";
 
 /**
- * What a run already did, so it can resume: one file of imported source
- * ids (appended as each message lands) and one of failures, per import job.
- * Failed messages are tried again on the next run.
+ * What a run already did, so it can resume: one file of the source ids
+ * the workspace has (appended as each lands: stored now or before) and
+ * one of failures, per import job. Only those are done; anything else
+ * (failed, or skipped by the source or the workspace) is tried again on
+ * the next run.
  */
 export class ResumeState {
   private readonly done = new Set<string>();
@@ -51,40 +59,141 @@ export class ResumeState {
     );
   }
 
+  clearProgress() {
+    rmSync(this.donePath, { force: true });
+    this.done.clear();
+  }
+
   get failuresPath() {
     return this.failedPath;
   }
 }
 
-export type UploadStats = {
-  /** Messages the source has, when it was counted first. */
+/** What a resumable run did; `progressLine` reports it. */
+export type RunStats = {
+  /** Items the source has, when it was counted first. */
   total: number | null;
   seen: number;
-  imported: number;
-  duplicate: number;
-  /** Already imported by an earlier run. */
+  /** Items that landed, by kind (imported, duplicate; restored, exists). */
+  done: Record<string, number>;
+  /** Done by an earlier run. */
   resumed: number;
-  skipped: number;
+  /** Skipped by the source or the workspace, by reason; tried again next run. */
+  skipped: Map<string, number>;
   failed: number;
   bytes: number;
-  /** Labels that could not become folders (the folder limit, or a system folder's name). */
-  folderSkipped: number;
 };
 
-/** Errors worth trying again: the network, rate limits, the server having a bad moment. */
-function retryable(cause: unknown) {
-  if (cause instanceof WorkspaceError) {
-    return cause.status === 429 || cause.status >= 500;
-  }
+/** What sending one item came to: landed as a kind, skipped, or failed for this item alone. */
+export type SendOutcome =
+  | { done: string }
+  | { skipped: string }
+  | { failed: string };
 
-  return true;
-}
+export type RunOptions<T extends { sourceId: string }> = {
+  items: AsyncIterable<T | SkippedItem> | Iterable<T | SkippedItem>;
+  state: ResumeState;
+  /** Requests in flight. */
+  concurrency: number;
+  exclusive?: (item: T | SkippedItem) => boolean;
+  total?: number | null;
+  /** Sends one item; a failure that may pass is tried again (`sendWithRetry`). */
+  send: (item: T) => Promise<SendOutcome>;
+  /** The bytes an item sends, for the progress line. */
+  size?: (item: T) => number;
+  retries?: number;
+  /** Delay before retry `attempt` (from 1); tests make it short. */
+  backoff?: (attempt: number) => number;
+  onProgress?: (stats: RunStats) => void;
+};
 
-/** Errors that end the run: every message would fail the same way. */
-function fatal(cause: unknown) {
-  return (
-    cause instanceof WorkspaceError && [401, 403, 404].includes(cause.status)
+/**
+ * The one resumable run every import and restore makes: each item not done
+ * before is sent with bounded concurrency, failures that may pass are
+ * retried, and only what landed is recorded as done. A fatal failure ends
+ * the run.
+ */
+export async function runResumable<T extends { sourceId: string }>(
+  options: RunOptions<T>
+) {
+  const stats: RunStats = {
+    total: options.total ?? null,
+    seen: 0,
+    done: {},
+    resumed: 0,
+    skipped: new Map(),
+    failed: 0,
+    bytes: 0,
+  };
+
+  const skip = (reason: string) =>
+    stats.skipped.set(reason, (stats.skipped.get(reason) ?? 0) + 1);
+
+  const fail = (sourceId: string, reason: string) => {
+    stats.failed += 1;
+    options.state.fail(sourceId, reason);
+  };
+
+  const handle = async (item: T | SkippedItem) => {
+    stats.seen += 1;
+
+    if (options.state.has(item.sourceId)) {
+      stats.resumed += 1;
+
+      return;
+    }
+
+    if ("skipped" in item) {
+      skip(item.skipped);
+
+      return;
+    }
+
+    try {
+      const outcome = await sendWithRetry(() => options.send(item), {
+        retries: options.retries,
+        backoff: options.backoff,
+      });
+
+      if ("skipped" in outcome) {
+        skip(outcome.skipped);
+
+        return;
+      }
+
+      if ("failed" in outcome) {
+        fail(item.sourceId, outcome.failed);
+
+        return;
+      }
+
+      stats.done[outcome.done] = (stats.done[outcome.done] ?? 0) + 1;
+      stats.bytes += options.size?.(item) ?? 0;
+      options.state.add(item.sourceId);
+    } catch (error) {
+      if (failureKind(error) === "fatal") throw error;
+
+      fail(
+        item.sourceId,
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  };
+
+  await forEachConcurrent(
+    options.items,
+    options.concurrency,
+    async (item) => {
+      try {
+        await handle(item);
+      } finally {
+        options.onProgress?.(stats);
+      }
+    },
+    options.exclusive
   );
+
+  return stats;
 }
 
 /** What the uploader needs from the workspace; tests give a stand-in. */
@@ -93,141 +202,86 @@ export type ImportDestination = Pick<
   "importMessage" | "finishImport"
 >;
 
-export type UploadOptions = {
+export type UploadOptions = Omit<RunOptions<ImportItem>, "send" | "size"> & {
   workspace: ImportDestination;
   mailboxId: string;
-  items:
-    | AsyncIterable<ImportItem | SkippedItem>
-    | Iterable<ImportItem | SkippedItem>;
-  state: ResumeState;
-  /** Requests in flight; a mailbox stores one message at a time, so 2–4 is plenty. */
-  concurrency: number;
-  total?: number | null;
-  retries?: number;
-  /** Delay before retry `attempt` (from 1); tests make it short. */
-  backoff?: (attempt: number) => number;
-  onProgress?: (stats: UploadStats) => void;
+};
+
+/** How the progress line names what an upload did. */
+export const UPLOAD_OUTCOMES = {
+  imported: "imported",
+  // Its label could not become a folder (the folder limit, or a system
+  // folder's name).
+  importedWithoutFolder: "imported without their folder",
+  duplicate: "already there",
 };
 
 /**
- * Uploads every item with bounded concurrency, retrying transient failures
- * and recording each result, then announces the batch to the mailbox.
+ * Uploads every message into one mailbox (`runResumable`), then announces
+ * the batch to the mailbox.
  */
-export async function upload(options: UploadOptions): Promise<UploadStats> {
-  const stats: UploadStats = {
-    total: options.total ?? null,
-    seen: 0,
-    imported: 0,
-    duplicate: 0,
-    resumed: 0,
-    skipped: 0,
-    failed: 0,
-    bytes: 0,
-    folderSkipped: 0,
-  };
+export async function upload(options: UploadOptions) {
+  const stats = await runResumable({
+    ...options,
+    size: (item) => item.raw.byteLength,
+    send: async (item) => {
+      if (item.raw.byteLength > MAX_IMPORT_MESSAGE_BYTES) {
+        return {
+          failed: `Larger than ${MAX_IMPORT_MESSAGE_BYTES / 1024 / 1024} MiB`,
+        };
+      }
 
-  const retries = options.retries ?? 6;
-
-  const backoff =
-    options.backoff ??
-    ((attempt) => Math.min(30_000, 1000 * 2 ** (attempt - 1)));
-
-  const progress = () => options.onProgress?.(stats);
-
-  /** Sends one message, retrying transient failures; a fatal one rejects and ends the run. */
-  const send = async (item: ImportItem, attempt = 1): Promise<void> => {
-    try {
       const result = await options.workspace.importMessage(
         options.mailboxId,
         item
       );
 
-      if (result.status === "duplicate") stats.duplicate += 1;
-      else {
-        stats.imported += 1;
+      if (result.status === "duplicate") return { done: "duplicate" };
 
-        if (result.folderSkipped) stats.folderSkipped += 1;
-      }
+      return {
+        done: result.folderSkipped ? "importedWithoutFolder" : "imported",
+      };
+    },
+  });
 
-      stats.bytes += item.raw.byteLength;
-      options.state.add(item.sourceId);
-    } catch (error) {
-      if (fatal(error)) throw error;
-
-      if (!retryable(error) || attempt > retries) {
-        stats.failed += 1;
-        options.state.fail(
-          item.sourceId,
-          error instanceof Error ? error.message : String(error)
-        );
-
-        return;
-      }
-
-      await Bun.sleep(backoff(attempt));
-
-      return send(item, attempt + 1);
-    }
-  };
-
-  const handle = async (item: ImportItem | SkippedItem) => {
-    stats.seen += 1;
-
-    if (options.state.has(item.sourceId)) {
-      stats.resumed += 1;
-      progress();
-
-      return;
-    }
-
-    if ("skipped" in item) {
-      stats.skipped += 1;
-      progress();
-
-      return;
-    }
-
-    if (item.raw.byteLength > MAX_IMPORT_MESSAGE_BYTES) {
-      stats.failed += 1;
-      options.state.fail(
-        item.sourceId,
-        `Larger than ${MAX_IMPORT_MESSAGE_BYTES / 1024 / 1024} MiB`
-      );
-      progress();
-
-      return;
-    }
-
-    try {
-      await send(item);
-    } finally {
-      progress();
-    }
-  };
-
-  await forEachConcurrent(options.items, options.concurrency, handle);
   await options.workspace.finishImport(options.mailboxId);
 
   return stats;
 }
 
-/** A one-line progress report for a terminal. */
-export function progressLine(label: string, stats: UploadStats) {
+function sum(values: Iterable<number>) {
+  let total = 0;
+
+  for (const value of values) total += value;
+
+  return total;
+}
+
+/**
+ * A one-line progress report for a terminal; `outcomes` names each kind
+ * of item that landed, the first always shown.
+ */
+export function progressLine(
+  label: string,
+  stats: RunStats,
+  outcomes: Record<string, string>
+) {
+  const skipped = sum(stats.skipped.values());
+
   const done =
-    stats.imported +
-    stats.duplicate +
-    stats.resumed +
-    stats.skipped +
-    stats.failed;
+    sum(Object.values(stats.done)) + stats.resumed + skipped + stats.failed;
 
   const of = stats.total === null ? "" : `/${stats.total}`;
-  const parts = [`${stats.imported} imported`];
 
-  if (stats.duplicate) parts.push(`${stats.duplicate} already there`);
+  const parts = Object.entries(outcomes).flatMap(([kind, name], index) => {
+    const count = stats.done[kind] ?? 0;
+
+    return count || index === 0 ? [`${count} ${name}`] : [];
+  });
 
   if (stats.resumed) parts.push(`${stats.resumed} done before`);
 
-  if (stats.skipped) parts.push(`${stats.skipped} skipped`);
+  if (skipped) parts.push(`${skipped} skipped`);
 
   if (stats.failed) parts.push(`${stats.failed} failed`);
 

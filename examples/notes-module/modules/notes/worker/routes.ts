@@ -7,10 +7,10 @@ import {
   queueWebhookEvent,
   requireAuth,
   requirePermission,
-  users,
   zValidator,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { users } from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
@@ -92,18 +92,16 @@ const ownNotes = new Hono<AppEnv>()
       );
 
       // Webhooks go out from the queue; a failure to queue never fails the request.
-      deferWebhookTask(
-        (task) => c.executionCtx.waitUntil(task),
-        (eventId) =>
-          queueWebhookEvent(c.env, {
-            eventId,
-            eventType: NOTE_CREATED_EVENT,
-            occurredAt: Date.now(),
-            source: {
-              kind: "data",
-              data: { note: created, author: { id: user.id, name: user.name } },
-            },
-          })
+      deferWebhookTask((eventId) =>
+        queueWebhookEvent(c.env, {
+          eventId,
+          eventType: NOTE_CREATED_EVENT,
+          occurredAt: Date.now(),
+          source: {
+            kind: "data",
+            data: { note: created, author: { id: user.id, name: user.name } },
+          },
+        })
       );
 
       return c.json({ ok: true as const, note: created }, 201);

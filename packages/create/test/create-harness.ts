@@ -5,11 +5,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { z } from "zod";
+
 import type { CredentialsReply } from "../setup/alchemy-protocol.ts";
 import type { ProjectAlchemy } from "../setup/alchemy.ts";
 import { parseCreateArgs } from "../setup/args.ts";
 import type { CreateOptions } from "../setup/args.ts";
-import { cloudflareApi } from "../setup/cloudflare-api.ts";
+import { cloudflareApi, mxSchema } from "../setup/cloudflare-api.ts";
 import type { Account, MxRecord, Zone } from "../setup/domains.ts";
 import { runCreate } from "../setup/flow.ts";
 import { Cancelled } from "../setup/ui.ts";
@@ -165,6 +167,10 @@ export class ScriptedUi implements Ui {
     this.log("◇", message);
   }
 
+  commands(text: string) {
+    this.transcript.push(text);
+  }
+
   note(message: string, title: string) {
     this.transcript.push(
       `◇  ${title}`,
@@ -214,8 +220,8 @@ export type World = {
   calls: string[];
 };
 
-export function world(overrides: Partial<World> = {}): World {
-  return {
+export function world(overrides: Partial<World> = {}) {
+  const state: World = {
     profiles: new Map([["default", undefined]]),
     activeProfile: "default",
     accounts: [{ id: "a".repeat(32), name: "Acme" }],
@@ -225,15 +231,14 @@ export function world(overrides: Partial<World> = {}): World {
     calls: [],
     ...overrides,
   };
+
+  return state;
 }
 
-function fakeAlchemy(
-  state: World,
-  profile: string | undefined
-): ProjectAlchemy {
+function fakeAlchemy(state: World, profile: string | undefined) {
   const name = profile ?? state.activeProfile;
 
-  const credentials = (): CredentialsReply => {
+  const credentials = () => {
     if (state.environment) {
       return {
         status: "ok",
@@ -242,14 +247,14 @@ function fakeAlchemy(
         method: "environment",
         accountId: state.environment.accountId,
         auth: { type: "token", token: state.environment.token },
-      };
+      } satisfies CredentialsReply;
     }
 
     if (!state.profiles.has(name)) {
       return {
         status: "invalid",
         message: `Profile '${name}' does not exist.`,
-      };
+      } satisfies CredentialsReply;
     }
 
     const login = state.profiles.get(name);
@@ -258,7 +263,7 @@ function fakeAlchemy(
       return {
         status: "missing",
         message: `Provider 'Cloudflare' is not configured in profile '${name}'.`,
-      };
+      } satisfies CredentialsReply;
     }
 
     return {
@@ -268,7 +273,7 @@ function fakeAlchemy(
       method: login.method,
       accountId: login.accountId,
       auth: { type: "token", token: login.token },
-    };
+    } satisfies CredentialsReply;
   };
 
   return {
@@ -317,7 +322,7 @@ function fakeAlchemy(
 
       return Promise.resolve(state.deployResult);
     },
-  };
+  } satisfies ProjectAlchemy;
 }
 
 type Envelope = {
@@ -377,6 +382,37 @@ export function mockFetch(state: World) {
       );
     }
 
+    const batch = /^\/client\/v4\/zones\/([^/]+)\/dns_records\/batch$/u.exec(
+      pathname
+    );
+
+    if (batch?.[1] && init.method === "POST") {
+      const { deletes, posts } = z
+        .object({
+          deletes: z.array(z.object({ id: z.string() })).default([]),
+          posts: z
+            .array(
+              mxSchema.omit({ id: true }).extend({ type: z.literal("MX") })
+            )
+            .default([]),
+        })
+        .parse(JSON.parse(String(init.body)));
+
+      const ids = new Set(deletes.map((r) => r.id));
+      state.mx[batch[1]] = (state.mx[batch[1]] ?? []).filter(
+        (r) => !ids.has(r.id)
+      );
+
+      if (ids.size) state.calls.push(`delete MX ${[...ids].join(",")}`);
+
+      for (const record of posts) {
+        state.mx[batch[1]].push({ ...record, id: crypto.randomUUID() });
+        state.calls.push(`add MX ${record.content}`);
+      }
+
+      return ok([]);
+    }
+
     const records = /\/zones\/([^/]+)\/dns_records$/u.exec(pathname);
 
     if (records?.[1]) {
@@ -423,7 +459,11 @@ export async function create(
   args: string[],
   answers: Answer[],
   state: World,
-  options: { interactive?: boolean; env?: Record<string, string> } = {}
+  options: {
+    interactive?: boolean;
+    env?: Record<string, string>;
+    duringInstall?: (cwd: string) => void;
+  } = {}
 ) {
   const parsed = parseCreateArgs(args);
 
@@ -441,6 +481,7 @@ export async function create(
     interactive: options.interactive ?? !createOptions.yes,
     install: () => {
       state.calls.push("bun install");
+      options.duringInstall?.(cwd);
 
       return Promise.resolve({ ok: true, output: "" });
     },

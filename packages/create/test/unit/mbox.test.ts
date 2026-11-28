@@ -2,7 +2,12 @@ import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 
 import { invariant, required } from "../../import/invariant.ts";
-import { mboxFiles, mboxItems, scanMbox } from "../../import/mbox-source.ts";
+import {
+  mboxFiles,
+  mboxItem,
+  mboxItems,
+  scanMbox,
+} from "../../import/mbox-source.ts";
 import type { MboxSourceOptions } from "../../import/mbox-source.ts";
 import { fromLineDate, readMbox } from "../../import/mbox.ts";
 import type { ImportItem, SkippedItem } from "../../import/protocol.ts";
@@ -31,7 +36,7 @@ async function all<T>(items: AsyncIterable<T>) {
 }
 
 /** An item the test expects to be imported, not skipped. */
-function imported(item: ImportItem | SkippedItem | undefined): ImportItem {
+function imported(item: ImportItem | SkippedItem | undefined) {
   const value = required(item, "expected another item");
   invariant(!("skipped" in value), `${value.sourceId} was skipped`);
 
@@ -160,6 +165,31 @@ describe("Takeout mbox", () => {
     expect(again[4]).toMatchObject({ skipped: "trash" });
     // The same bytes, the same source id: a re-run is recognized.
     expect(imported(again[0]).sourceId).toBe(kiln.sourceId);
+  });
+
+  it("uses Thunderbird flags even when another header disagrees, and skips expunged mail", async () => {
+    const headers = [
+      "X-Mozilla-Status: 0000\nStatus: RO",
+      "X-Mozilla-Status: 0011",
+      "X-Mozilla-Status: 0008",
+      "X-Mozilla-Status: 0009\nX-Gmail-Labels: Inbox",
+      "X-Mozilla-Status: 1xyz\nStatus: O",
+    ];
+
+    const input = headers
+      .map(
+        (line) =>
+          `From a@example.test Mon Mar  2 10:00:00 2026\n${line}\n\nbody\n`
+      )
+      .join("\n");
+
+    const { threads } = await scanMbox([], options);
+
+    const items = (await all(readMbox(chunked(input, 256), { maxBytes: 4096 })))
+      .map((message) => mboxItem(message, options, threads))
+      .map((item) => ("skipped" in item ? item.skipped : item.seen));
+
+    expect(items).toEqual([false, true, "deleted", "deleted", false]);
   });
 
   it("gives plain mbox mail one place, Status read state and header threads", async () => {

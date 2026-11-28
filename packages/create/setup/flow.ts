@@ -2,9 +2,12 @@
 // Cloudflare with the project's Alchemy, picks the account, the mail domains
 // and the hostname from what that login can see, and deploys.
 import {
+  chmodSync,
   existsSync,
-  mkdirSync,
+  mkdtempSync,
   readdirSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -34,6 +37,8 @@ import {
   zonesNamed,
 } from "./domains.ts";
 import type { Account, MxRecord, Zone } from "./domains.ts";
+import { migrationGuide } from "./migration-guide.ts";
+import { saveMx } from "./mx-recovery.ts";
 import { Cancelled } from "./ui.ts";
 import type { Ui } from "./ui.ts";
 
@@ -83,9 +88,8 @@ type Connection = {
 export async function runCreate(options: CreateOptions, deps: CreateDeps) {
   const { ui } = deps;
 
-  let project:
-    | { directory: string; created: boolean; written: boolean }
-    | undefined;
+  let staging: string | undefined;
+  let written = false;
 
   ui.intro("OpenWorkspace");
 
@@ -97,16 +101,17 @@ export async function runCreate(options: CreateOptions, deps: CreateDeps) {
       throw new Stop(`${directory} is not empty.`);
     }
 
-    project = { directory, created: !existsSync(directory), written: false };
+    // Work in a private sibling so cancellation can only remove our own files.
+    staging = mkdtempSync(join(deps.cwd, `.${name}-`));
 
-    await install(name, directory, deps);
+    await install(name, staging, deps);
 
-    const connection = await connect(directory, options, deps);
+    const connection = await connect(staging, options, deps);
 
-    const { account, alchemy, credentials } = await bindAccount(
+    const { account, credentials } = await bindAccount(
       connection,
       name,
-      directory,
+      staging,
       options,
       deps
     );
@@ -135,6 +140,7 @@ export async function runCreate(options: CreateOptions, deps: CreateDeps) {
       api,
       options.mailDomains,
       [],
+      options.deploy,
       deps
     );
 
@@ -165,8 +171,19 @@ export async function runCreate(options: CreateOptions, deps: CreateDeps) {
       },
     };
 
-    writeProject(directory, answers, ai.key, pinnedProfile);
-    project.written = true;
+    writeProject(staging, answers, ai.key, pinnedProfile);
+
+    if (existsSync(directory)) {
+      if (readdirSync(directory).length) {
+        throw new Stop(`${directory} is not empty.`);
+      }
+
+      rmdirSync(directory);
+    }
+
+    renameSync(staging, directory);
+    staging = undefined;
+    written = true;
     ui.success(`Wrote ${name}/alchemy.run.ts and ${name}/.env`);
 
     if (options.git) {
@@ -183,20 +200,28 @@ export async function runCreate(options: CreateOptions, deps: CreateDeps) {
       }
     }
 
+    const alchemy = deps.alchemy(directory, credentials.profile);
+
     return await deploy(
-      { name, hostname, account, primary: mail.domains[0] ?? "", alchemy },
+      {
+        name,
+        hostname,
+        account,
+        primary: mail.domains[0] ?? "",
+        alchemy,
+        profile: credentials.profile,
+      },
       {
         mxBlocked: mail.mxBlocked,
+        removeMx: mail.removeMx,
         missingKey: ai.key && !ai.key.value ? ai.key.name : undefined,
       },
       options,
       deps
     );
   } catch (failure) {
-    if (project && !project.written) discard(project);
-
     if (failure instanceof Cancelled) {
-      ui.cancel(project?.written ? "Stopped." : "Nothing was created.");
+      ui.cancel(written ? "Stopped." : "Nothing was created.");
 
       return 1;
     }
@@ -206,25 +231,14 @@ export async function runCreate(options: CreateOptions, deps: CreateDeps) {
 
       if (failure.next) ui.info(failure.next);
 
-      ui.cancel(project?.written ? "Stopped." : "Nothing was created.");
+      ui.cancel(written ? "Stopped." : "Nothing was created.");
 
       return 1;
     }
 
     throw failure;
-  }
-}
-
-/** Removes what this run put in the project's directory, before the project was complete. */
-function discard(project: { directory: string; created: boolean }) {
-  if (project.created) {
-    rmSync(project.directory, { recursive: true, force: true });
-
-    return;
-  }
-
-  for (const entry of readdirSync(project.directory)) {
-    rmSync(join(project.directory, entry), { recursive: true, force: true });
+  } finally {
+    if (staging) rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -261,7 +275,6 @@ function projectName(options: CreateOptions, deps: CreateDeps) {
 async function install(name: string, directory: string, deps: CreateDeps) {
   const answers = { name, hostname: "", mailDomains: [], ai: "none" as const };
 
-  mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "package.json"), packageJson(answers));
   writeFileSync(join(directory, "tsconfig.json"), tsconfigJson);
   writeFileSync(join(directory, ".gitignore"), gitignore);
@@ -292,7 +305,7 @@ async function connect(
   directory: string,
   options: CreateOptions,
   deps: CreateDeps
-): Promise<Connection> {
+) {
   const { ui } = deps;
   const alchemy = deps.alchemy(directory, options.profile);
 
@@ -497,11 +510,7 @@ async function bindAccount(
   directory: string,
   options: CreateOptions,
   deps: CreateDeps
-): Promise<{
-  account: Account;
-  alchemy: ProjectAlchemy;
-  credentials: SignedIn;
-}> {
+) {
   const { ui } = deps;
   const account = await chooseAccount(connection, options, deps);
   const { alchemy, credentials } = connection;
@@ -548,8 +557,13 @@ async function bindAccount(
     initialValue: true,
   });
 
-  // Declined: choose the account again.
-  if (!proceed) return bindAccount(connection, name, directory, options, deps);
+  if (!proceed) {
+    if (options.account || connection.accounts.length === 1) {
+      throw new Cancelled();
+    }
+
+    return bindAccount(connection, name, directory, options, deps);
+  }
 
   const alchemyForProject = deps.alchemy(directory, fresh);
   const signedIn = await signIn(alchemyForProject, fresh, deps);
@@ -642,10 +656,18 @@ async function chooseMailDomains(
   api: CloudflareApi,
   requested: string[] | undefined,
   previous: string[],
+  deploying: boolean,
   deps: CreateDeps
-): Promise<{ domains: string[]; mxBlocked: boolean }> {
+) {
   const chosen = await pickMailZones(zones, requested, previous, deps);
-  const outcome = await settleMx(chosen, zones.length > 1, api, deps);
+
+  const outcome = await settleMx(
+    chosen,
+    zones.length > 1,
+    deploying,
+    api,
+    deps
+  );
 
   if (outcome === "back") {
     return chooseMailDomains(
@@ -653,6 +675,7 @@ async function chooseMailDomains(
       api,
       undefined,
       chosen.map((zone) => zone.name),
+      deploying,
       deps
     );
   }
@@ -660,6 +683,11 @@ async function chooseMailDomains(
   return {
     domains: chosen.map((zone) => zone.name),
     mxBlocked: outcome === "blocked",
+    removeMx:
+      outcome === "remove"
+        ? (backup: BeforeMxDelete) =>
+            removeConflictingMx(chosen, api, deps.ui, backup)
+        : undefined,
   };
 }
 
@@ -667,9 +695,10 @@ async function chooseMailDomains(
 async function settleMx(
   chosen: Zone[],
   canGoBack: boolean,
+  deploying: boolean,
   api: CloudflareApi,
   deps: CreateDeps
-): Promise<"clear" | "blocked" | "back"> {
+) {
   const { ui } = deps;
   const verdict = await checkMx(chosen, api, deps);
 
@@ -680,10 +709,8 @@ async function settleMx(
       "Another mail provider's MX records are in:",
       ...verdict.flatMap((entry) => describeMx(entry.records)),
       "",
-      "Email Routing adds Cloudflare's own MX records and can't start while these",
-      "are there, so the deploy would fail. Remove them under DNS → Records in the",
-      "Cloudflare dashboard (mail stops reaching the old provider), or leave the",
-      "domain out for now.",
+      "Cloudflare Email Routing needs these records removed before deployment.",
+      "Removing them stops mail delivery to the old provider.",
     ].join("\n")
   );
 
@@ -692,6 +719,9 @@ async function settleMx(
   const next = await ui.select({
     message: "What next?",
     options: [
+      ...(deploying
+        ? [{ value: "remove", label: "Remove these MX records when deploying" }]
+        : []),
       { value: "recheck", label: "I removed them: check again" },
       ...(canGoBack
         ? [{ value: "back", label: "Choose other mail domains" }]
@@ -704,9 +734,65 @@ async function settleMx(
     ],
   });
 
-  if (next === "recheck") return settleMx(chosen, canGoBack, api, deps);
+  if (next === "recheck") {
+    return settleMx(chosen, canGoBack, deploying, api, deps);
+  }
+
+  if (next === "remove") return "remove";
 
   return next === "back" ? "back" : "blocked";
+}
+
+type BeforeMxDelete = (pending: { zone: Zone; records: MxRecord[] }[]) => void;
+
+/** Re-read immediately before asking: the displayed record IDs are the only ones we delete. */
+async function removeConflictingMx(
+  zones: Zone[],
+  api: CloudflareApi,
+  ui: Ui,
+  beforeDelete: BeforeMxDelete
+) {
+  const read = () =>
+    Promise.all(
+      zones.map(async (zone) => ({
+        zone,
+        records: foreignMx(await api.mxRecords(zone.id), zone.name),
+      }))
+    );
+
+  const pending = await read();
+  const lines = pending.flatMap((entry) => describeMx(entry.records));
+
+  if (!lines.length) return true;
+  ui.note(lines.join("\n"), "MX records to remove");
+
+  if (
+    !(await ui.confirm({
+      message:
+        "Delete these MX records now? Mail will stop reaching the old provider.",
+      initialValue: false,
+    }))
+  ) {
+    return false;
+  }
+
+  beforeDelete(pending);
+
+  for (const { zone, records } of pending) {
+    if (records.length) {
+      // oxlint-disable-next-line no-await-in-loop -- report completed zones and stop on the first failed deletion
+      await api.deleteMx(zone.id, records);
+      ui.success(`Removed ${records.length} MX record(s) from ${zone.name}`);
+    }
+  }
+
+  if ((await read()).some((entry) => entry.records.length)) {
+    throw new Error(
+      "Conflicting MX records are still present. Check DNS before retrying."
+    );
+  }
+
+  return true;
 }
 
 async function pickMailZones(
@@ -783,7 +869,10 @@ async function checkMx(zones: Zone[], api: CloudflareApi, deps: CreateDeps) {
       Promise.all(
         zones.map(async (zone) => {
           try {
-            return { zone, records: foreignMx(await api.mxRecords(zone.id)) };
+            return {
+              zone,
+              records: foreignMx(await api.mxRecords(zone.id), zone.name),
+            };
           } catch (failure) {
             return {
               zone,
@@ -797,7 +886,9 @@ async function checkMx(zones: Zone[], api: CloudflareApi, deps: CreateDeps) {
     (checked) =>
       checked.some((entry) => entry.records.length > 0)
         ? "Found another mail provider's MX records"
-        : "No other mail provider's MX records"
+        : checked.some((entry) => entry.unreadable)
+          ? "Could not verify all MX records"
+          : "No other mail provider's MX records"
   );
 
   for (const entry of results) {
@@ -903,12 +994,17 @@ function writeProject(
     "tsconfig.json": tsconfigJson,
     ".gitignore": gitignore,
     "README.md": readme(answers),
-    ".env": envFile({ aiKey, alchemyProfile }),
   } satisfies Record<string, string>;
 
   for (const [file, content] of Object.entries(files)) {
     writeFileSync(join(directory, file), content);
   }
+
+  // It may hold the AI provider's key: for its owner only, like every
+  // secret the CLI writes (one already there keeps no wider mode).
+  const env = join(directory, ".env");
+  writeFileSync(env, envFile({ aiKey, alchemyProfile }), { mode: 0o600 });
+  chmodSync(env, 0o600);
 }
 
 async function deploy(
@@ -917,9 +1013,14 @@ async function deploy(
     hostname: string;
     account: Account;
     primary: string;
+    profile: string;
     alchemy: ProjectAlchemy;
   },
-  blockers: { mxBlocked: boolean; missingKey: string | undefined },
+  blockers: {
+    mxBlocked: boolean;
+    removeMx?: (backup: BeforeMxDelete) => Promise<boolean>;
+    missingKey: string | undefined;
+  },
   options: CreateOptions,
   deps: CreateDeps
 ) {
@@ -929,7 +1030,7 @@ async function deploy(
   const firstAdmin = `create the first administrator with a passkey, on an address at ${target.primary}`;
 
   const before = [
-    ...(blockers.mxBlocked
+    ...(blockers.mxBlocked || (blockers.removeMx && blockers.missingKey)
       ? ["Remove the other mail provider's MX records from the mail domains."]
       : []),
     ...(blockers.missingKey ? [`Add ${blockers.missingKey} to .env.`] : []),
@@ -937,7 +1038,7 @@ async function deploy(
 
   const migrating = () =>
     ui.note(
-      "bunx @open-workspace/create import --help   # bring people and mail over from Google Workspace, IMAP or mbox",
+      "bunx @open-workspace/create import --help   # bring people, teams, SSO apps and mail into the workspace",
       "Migrating?"
     );
 
@@ -949,7 +1050,7 @@ async function deploy(
     migrating();
     ui.outro(`Then open ${url} and ${firstAdmin}.`);
 
-    return 0;
+    return options.deploy && !deps.interactive ? 1 : 0;
   }
 
   const now =
@@ -960,19 +1061,61 @@ async function deploy(
     }));
 
   if (!now) {
-    ui.note(retry, "Deploy when you're ready");
+    ui.note(
+      blockers.removeMx
+        ? `Remove the conflicting MX records before deploying.\n\n${retry}`
+        : retry,
+      "Deploy when you're ready"
+    );
     migrating();
     ui.outro(`Then open ${url} and ${firstAdmin}.`);
 
     return 0;
   }
 
+  let recovery = "";
+
+  function savePreviousMx(pending: Parameters<BeforeMxDelete>[0]) {
+    saveMx(
+      join(deps.cwd, target.name),
+      target.account.id,
+      target.profile,
+      pending
+    );
+    recovery = `cd ${target.name} && bunx @open-workspace/create restore-mx`;
+    ui.note(recovery, "Restore previous MX records if deployment fails");
+  }
+
+  if (blockers.removeMx) {
+    try {
+      if (!(await blockers.removeMx(savePreviousMx))) {
+        ui.note(retry, "Deploy after switching your MX records");
+        ui.outro("Project saved.");
+
+        return 0;
+      }
+    } catch (error) {
+      ui.error(error instanceof Error ? error.message : String(error));
+
+      if (recovery) ui.note(recovery, "Restore previous MX records");
+      ui.note(retry, "Check your DNS records before retrying");
+
+      return 1;
+    }
+  }
+
   ui.step(
     "Deploying with Alchemy (bun run deploy). The first deploy takes a few minutes."
   );
 
-  if (!(await target.alchemy.deploy())) {
-    ui.error("The deploy failed; Alchemy printed why above.");
+  try {
+    if (!(await target.alchemy.deploy())) {
+      throw new Error("The deploy failed. Alchemy printed why above.");
+    }
+  } catch (error) {
+    ui.error(error instanceof Error ? error.message : String(error));
+
+    if (recovery) ui.note(recovery, "Restore previous MX records");
     ui.note(retry, "Fix it, then deploy again");
     ui.outro(`Then open ${url} and ${firstAdmin}.`);
 
@@ -980,8 +1123,24 @@ async function deploy(
   }
 
   ui.success(`Deployed to ${target.account.name}.`);
-  migrating();
-  ui.outro(`Open ${url} and ${firstAdmin}.`);
+  ui.note(
+    `Open ${url}
+Create the first administrator with an address at ${target.primary} and register a passkey.
+Then invite your team in Administration → People.`,
+    "Get started"
+  );
+
+  if (deps.interactive) {
+    try {
+      await migrationGuide(ui, url, target.primary);
+    } catch (error) {
+      if (!(error instanceof Cancelled)) throw error;
+    }
+  } else {
+    ui.info("Migration guide: https://openworkspace.dev/docs/migration");
+  }
+
+  ui.outro(`Workspace: ${url}`);
 
   return 0;
 }

@@ -3,14 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "alchemy deploy",
+    "deploy": "alchemy deploy --stage production",
     "dev": "ALLOW_MOCK_AUTH=true alchemy dev dev.run.ts",
     "typecheck": "tsc && tsc -p modules/notes && tsc -p test/e2e",
     "test:e2e": "bun --bun playwright test -c test/e2e",
     "db:generate": "cd modules/notes && drizzle-kit generate"
   },
   "dependencies": {
-    "@open-workspace/core": "0.4.2",
+    "@open-workspace/core": "0.5.0",
     "@tanstack/react-query": "5.107.1",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.17",

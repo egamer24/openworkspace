@@ -1,15 +1,33 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { z } from "zod";
 
+import { coreBackupSchema } from "#backup-schema";
+
 import { parseCliArgs } from "./args.ts";
-import { commonOptions, connect, UsageError } from "./cli.ts";
+import {
+  backupItems,
+  inspectSnapshot,
+  readBackupObject,
+  restoreBody,
+  sha256,
+} from "./backup-snapshot.ts";
+import type { BackupLine } from "./backup-snapshot.ts";
+import {
+  commonOptions,
+  concurrency,
+  connect,
+  reportedRun,
+  UsageError,
+} from "./cli.ts";
 import type { CliDeps } from "./cli.ts";
-import { forEachConcurrent } from "./concurrency.ts";
-import { ResumeState } from "./uploader.ts";
-import { WorkspaceError } from "./workspace.ts";
+import { ResumeState, runResumable } from "./uploader.ts";
 import type { Workspace } from "./workspace.ts";
+
+export { backupItems } from "./backup-snapshot.ts";
+
+export type { BackupItem } from "./backup-snapshot.ts";
 
 /**
  * `import backup`: a snapshot of the workspace's scheduled backups,
@@ -19,199 +37,80 @@ import type { Workspace } from "./workspace.ts";
  * (`@open-workspace/core`, worker/backups/). What exists is left alone.
  */
 
-/** The workspace takes these restores from administrators only. */
-const BACKUP_SCOPES = ["admin.workspace", "offline_access"];
-
-/** A line's object and the line: 25 MiB of mail and room for the line. */
-const MAX_OBJECT_BYTES = 25 * 1024 * 1024;
-
-const objectName = /^([0-9a-f]{64})\.[a-z0-9]+$/u;
-
-/** One line of a module's part, ready to send, or why it can't be. */
-export type BackupItem = {
-  sourceId: string;
-  module: string;
-  folder: string;
-} & ({ body: Uint8Array<ArrayBuffer> } | { skipped: string });
-
-function sha256(bytes: Uint8Array) {
-  return new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-}
-
-/** Every .jsonl file under `dir`, sorted. */
-function lineFiles(dir: string): string[] {
-  return readdirSync(dir)
-    .toSorted()
-    .flatMap((entry) => {
-      const path = join(dir, entry);
-
-      if (statSync(path).isDirectory()) return lineFiles(path);
-
-      return entry.endsWith(".jsonl") ? [path] : [];
-    });
-}
-
 /**
- * Each module's lines in a snapshot, in order, each with its object read
- * from `../objects/` and checked against its hash.
- * @yields {BackupItem} Each line, or why it is skipped.
+ * What a full restore needs, from an administrator: the workspace restores
+ * each part only as far as the token reaches, as its admin API would
+ * (people and their addresses, teams and theirs, webhooks, single sign-on
+ * apps; roles and apps also need admin.access), and mail as far as its
+ * own routes would let it be written (messages and settings into any
+ * mailbox with admin.import_mail, settings with mail.organize, drafts with
+ * mail.send, the workspace's blocked senders with admin.blocked_senders).
  */
-export function* backupItems(snapshot: string): Generator<BackupItem> {
-  const objects = join(snapshot, "..", "objects");
-  const encoder = new TextEncoder();
+const CORE_BACKUP_SCOPES = [
+  "admin.workspace",
+  "admin.people",
+  "admin.teams",
+  "admin.webhooks",
+  "admin.apps",
+  "admin.access",
+  "offline_access",
+];
 
-  const modules = readdirSync(snapshot)
-    .toSorted()
-    .filter((entry) => statSync(join(snapshot, entry)).isDirectory());
+const EMAIL_BACKUP_SCOPES = [
+  "admin.import_mail",
+  "admin.blocked_senders",
+  "mail.organize",
+  "mail.send",
+];
 
-  for (const module of modules) {
-    const root = join(snapshot, module);
+export const BACKUP_SCOPES = [...CORE_BACKUP_SCOPES, ...EMAIL_BACKUP_SCOPES];
 
-    for (const file of lineFiles(root)) {
-      const folder = dirname(relative(root, file)).split(sep).join("/");
-      const lines = readFileSync(file, "utf-8").split("\n");
+const restoreAnswer = z.discriminatedUnion("status", [
+  z.object({ status: z.enum(["restored", "exists"]) }),
+  z.object({ status: z.literal("skipped"), reason: z.string() }),
+]);
 
-      for (const [index, text] of lines.entries()) {
-        if (!text.trim()) continue;
-        const sourceId = `${module}/${relative(root, file)}:${index + 1}`;
-        const base = { sourceId, module, folder };
+/** Sends one line to its module, as `runResumable` sends each. */
+async function restoreLine(workspace: Workspace, line: BackupLine) {
+  const path = `/api/admin/backups/restore/${encodeURIComponent(line.module)}?folder=${encodeURIComponent(line.folder)}`;
 
-        const name = z
-          .object({ object: z.string().optional() })
-          .parse(JSON.parse(text)).object;
+  for (const part of line.parts) {
+    const name = basename(part);
+    const data = readBackupObject(dirname(part), name);
 
-        if (!name) {
-          yield { ...base, body: encoder.encode(text) };
-          continue;
-        }
+    if (!data.bytes) return { skipped: data.problem ?? "damaged" };
 
-        const hash = objectName.exec(name)?.[1];
-        const path = join(objects, name);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one file part in memory per concurrent restore
+    const answer = await workspace.json(path, restoreAnswer, {
+      method: "POST",
+      raw: restoreBody(
+        JSON.stringify({ kind: "backup-part", object: name }),
+        data.bytes
+      ),
+    });
 
-        if (!hash || !existsSync(path)) {
-          yield { ...base, skipped: "missing" };
-          continue;
-        }
-
-        if (statSync(path).size > MAX_OBJECT_BYTES) {
-          yield { ...base, skipped: "too large" };
-          continue;
-        }
-
-        const object = new Uint8Array(readFileSync(path));
-
-        if (sha256(object) !== hash) {
-          yield { ...base, skipped: "damaged" };
-          continue;
-        }
-
-        const line = encoder.encode(`${text}\n`);
-        const body = new Uint8Array(line.byteLength + object.byteLength);
-        body.set(line);
-        body.set(object, line.byteLength);
-        yield { ...base, body };
-      }
+    if (answer.status === "skipped") {
+      return { skipped: answer.reason };
     }
   }
-}
 
-const restoreAnswer = z.object({
-  status: z.enum(["restored", "exists", "skipped"]),
-  reason: z.string().optional(),
-});
-
-type Tally = Record<"restored" | "exists" | "skipped" | "failed", number>;
-
-/** Errors worth trying again: the network, rate limits, a bad moment. */
-function retryable(cause: unknown) {
-  return (
-    !(cause instanceof WorkspaceError) ||
-    cause.status === 429 ||
-    cause.status >= 500
-  );
-}
-
-/** Sends each line once, resuming where an earlier run stopped. */
-async function restoreItems(
-  workspace: Workspace,
-  snapshot: string,
-  state: ResumeState,
-  concurrency: number,
-  log: (message: string) => void
-) {
-  const tally: Tally = { restored: 0, exists: 0, skipped: 0, failed: 0 };
-  const reasons = new Map<string, number>();
-
-  const skip = (reason: string) => {
-    tally.skipped += 1;
-    reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
-  };
-
-  const send = async (item: BackupItem & { body: Uint8Array<ArrayBuffer> }) => {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- a retry waits for the attempt before it
-        return await workspace.json(
-          `/api/admin/backups/restore/${encodeURIComponent(item.module)}?folder=${encodeURIComponent(item.folder)}`,
-          restoreAnswer,
-          { method: "POST", raw: item.body }
-        );
-      } catch (error) {
-        if (!retryable(error) || attempt > 5) throw error;
-        // oxlint-disable-next-line eslint/no-await-in-loop -- see above
-        await Bun.sleep(1000 * 2 ** (attempt - 1));
-      }
-    }
-  };
-
-  await forEachConcurrent(backupItems(snapshot), concurrency, async (item) => {
-    if (state.has(item.sourceId)) return;
-
-    if ("skipped" in item) {
-      skip(item.skipped);
-
-      return;
-    }
-
-    try {
-      const answer = await send(item);
-
-      if (answer.status === "skipped") skip(answer.reason ?? "skipped");
-      else tally[answer.status] += 1;
-      state.add(item.sourceId);
-    } catch (error) {
-      if (
-        error instanceof WorkspaceError &&
-        [401, 403].includes(error.status)
-      ) {
-        throw error;
-      }
-
-      tally.failed += 1;
-      state.fail(
-        item.sourceId,
-        error instanceof Error ? error.message : String(error)
-      );
-    }
+  const answer = await workspace.json(path, restoreAnswer, {
+    method: "POST",
+    raw: line.body,
   });
 
-  log(
-    `Lines: ${tally.restored} restored, ${tally.exists} already there, ${tally.skipped} skipped, ${tally.failed} failed`
-  );
-
-  for (const [reason, count] of reasons) log(`  skipped (${reason}): ${count}`);
-
-  if (tally.failed) {
-    log(
-      `  See ${state.failuresPath}; run the same command again to retry them.`
-    );
-  }
-
-  return tally;
+  // A line the workspace skipped (its address is missing, say) is not
+  // done: it is sent again once that changes.
+  return answer.status === "skipped"
+    ? { skipped: answer.reason }
+    : { done: answer.status };
 }
 
 const coreAnswer = z.object({
   restored: z.record(z.string(), z.union([z.number(), z.boolean()])),
+  /** What the workspace left out, and why. */
+  skipped: z.array(z.string()),
+  clientsNeedingSecret: z.array(z.string()),
 });
 
 export async function backupCommand(args: string[], deps: CliDeps) {
@@ -227,8 +126,7 @@ export async function backupCommand(args: string[], deps: CliDeps) {
   Restores a snapshot of the workspace's backups: people (invited again),
   teams, addresses, SSO apps, webhooks and branding that are missing, then
   each module's data, such as mail each address is missing.
-  --partial     restore a snapshot without complete.json (unfinished or
-                failed), which may lack some of the data
+  --partial     restore available data from an incomplete or damaged snapshot
   --concurrency, --state-dir, --dry-run as for mbox`);
 
     return 0;
@@ -240,42 +138,85 @@ export async function backupCommand(args: string[], deps: CliDeps) {
     throw new UsageError("Name a snapshot folder, the one with core.json");
   }
 
+  const raw: unknown = JSON.parse(
+    readFileSync(join(snapshot, "core.json"), "utf-8")
+  );
+
+  const core = coreBackupSchema.safeParse(raw);
+
+  if (!core.success) {
+    if (core.error.issues.some((issue) => issue.path[0] === "version")) {
+      throw new UsageError(
+        "Unsupported snapshot format. Restore this snapshot with its matching OpenWorkspace release."
+      );
+    }
+
+    throw new UsageError(`Invalid core.json: ${z.prettifyError(core.error)}`);
+  }
+
   // complete.json is written last: without it the snapshot was still being
   // written (or failed) when it was copied, and may lack part of the data.
-  if (!existsSync(join(snapshot, "complete.json")) && !values.partial) {
-    throw new UsageError(
-      "This snapshot is incomplete (no complete.json): pick an earlier one, or pass --partial to restore what it has"
-    );
-  }
+  const manifestPath = join(snapshot, "complete.json");
+
+  const manifest = existsSync(manifestPath)
+    ? z
+        .object({
+          id: z.string().min(1),
+          items: z.number().int().nonnegative(),
+          errors: z.array(z.string()),
+        })
+        .parse(JSON.parse(readFileSync(manifestPath, "utf-8")))
+    : null;
 
   const log = deps.log ?? ((message: string) => console.error(message));
 
-  if (values["dry-run"]) {
-    const counts = new Map<string, number>();
+  const problem = manifest
+    ? manifest.errors.length > 0
+      ? `This snapshot recorded ${manifest.errors.length} backup error(s)`
+      : null
+    : "This snapshot is incomplete (no complete.json)";
 
-    for (const item of backupItems(snapshot)) {
-      const key =
-        "skipped" in item
-          ? `${item.module}: skipped (${item.skipped})`
-          : `${item.module}/${item.folder}`;
+  if (problem) {
+    for (const reason of manifest?.errors ?? []) log(reason);
 
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!values.partial) {
+      throw new UsageError(
+        `${problem}: pick an earlier snapshot, or pass --partial to restore what it has`
+      );
     }
 
-    for (const [key, count] of counts) log(`${key}: ${count} lines`);
-
-    return 0;
+    log(`${problem}. Restoring available data only.`);
   }
 
-  const workspace = await connect(values, BACKUP_SCOPES, deps);
-  const core = JSON.parse(readFileSync(join(snapshot, "core.json"), "utf-8"));
+  const inspection = inspectSnapshot(snapshot, manifest?.items, log);
 
-  const { restored } = await workspace.json(
+  if (values["dry-run"]) {
+    for (const [key, count] of inspection.counts) log(`${key}: ${count} lines`);
+  }
+
+  if (inspection.incomplete && !values.partial) {
+    throw new UsageError(
+      "Copy the missing or damaged records again, or use --partial to restore available records."
+    );
+  }
+
+  if (values["dry-run"]) return inspection.incomplete ? 1 : 0;
+
+  const snapshotKey = manifest?.id ?? `partial:${snapshot}`;
+
+  const workspace = await connect(
+    values,
+    CORE_BACKUP_SCOPES,
+    deps,
+    EMAIL_BACKUP_SCOPES
+  );
+
+  const { restored, skipped, clientsNeedingSecret } = await workspace.json(
     "/api/admin/backups/restore",
     coreAnswer,
     {
       method: "POST",
-      body: core,
+      body: core.data,
     }
   );
 
@@ -285,18 +226,45 @@ export async function backupCommand(args: string[], deps: CliDeps) {
       .join(", ")} restored (people are invited again)`
   );
 
+  for (const reason of skipped) log(`Workspace: skipped ${reason}`);
+
+  for (const name of clientsNeedingSecret) {
+    log(
+      `OIDC app "${name}" is disabled. Rotate its client secret and configure it in the app before enabling sign-in.`
+    );
+  }
+
   const state = new ResumeState(
     values["state-dir"] ?? ".openworkspace-import",
-    `${new URL(workspace.origin).host}-backup-${sha256(new TextEncoder().encode(snapshot)).slice(0, 12)}`
+    `restore-in-progress-${sha256(JSON.stringify([workspace.origin, snapshotKey]))}`
   );
 
-  const tally = await restoreItems(
-    workspace,
-    snapshot,
+  const stats = await reportedRun({
+    deps,
+    label: "Lines",
+    outcomes: { restored: "restored", exists: "already there" },
     state,
-    Math.max(1, Number(values.concurrency ?? 2) || 2),
-    log
-  );
+    run: (onProgress) =>
+      runResumable<BackupLine>({
+        // Each part is checked again on the bytes actually sent by restoreLine.
+        items: backupItems(snapshot, values.partial ? null : undefined, false),
+        state,
+        concurrency: concurrency(values),
+        exclusive: (line) => !("skipped" in line) && line.ordered,
+        size: (line) => line.bytes,
+        send: (line) => restoreLine(workspace, line),
+        onProgress,
+      }),
+  });
 
-  return tally.failed ? 1 : 0;
+  const incomplete =
+    inspection.incomplete ||
+    skipped.length > 0 ||
+    stats.failed > 0 ||
+    stats.skipped.size > 0;
+
+  // A later restore of the same snapshot must check what the workspace still has.
+  if (!incomplete) state.clearProgress();
+
+  return incomplete ? 1 : 0;
 }

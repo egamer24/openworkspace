@@ -32,6 +32,7 @@ export type CreateOptions = {
 export const createUsage = `Usage: bun create @open-workspace [name] [options]
 
 Writes a project, signs in to Cloudflare with Alchemy, and deploys it.
+After deployment, choose a source for directory, SSO app or mail migration.
 
 Options:
   --account <id or name>   Cloudflare account to deploy to
@@ -39,7 +40,7 @@ Options:
                            (default: $ALCHEMY_PROFILE, else "default")
   --mail-domains <list>    Mail domains, primary first, comma-separated:
                            zones in the account
-  --hostname <host>        Where the app is served (default: mail.<primary>)
+  --hostname <host>        Where the app is served (default: workspace.<primary>)
   --ai <provider>          cloudflare (default), openai, anthropic or none;
                            keys come from OPENAI_API_KEY / ANTHROPIC_API_KEY
   --no-deploy              Write and install the project, but don't deploy
@@ -68,9 +69,7 @@ function isAiChoice(value: string): value is AiChoice {
 }
 
 /** The options, or what's wrong with them. */
-export function parseCreateArgs(
-  args: readonly string[]
-): { options: CreateOptions } | { error: string } {
+export function parseCreateArgs(args: readonly string[]) {
   let parsed: ReturnType<typeof parse>;
 
   try {
@@ -102,20 +101,20 @@ export function parseCreateArgs(
     return { error: "--mail-domains needs at least one domain" };
   }
 
-  return {
-    options: {
-      name: positionals[0],
-      account: values.account,
-      profile: values.profile,
-      mailDomains,
-      hostname: values.hostname?.trim().toLowerCase(),
-      ai,
-      deploy: !values["no-deploy"],
-      git: !values["no-git"],
-      yes: values.yes ?? false,
-      help: values.help ?? false,
-    },
+  const createOptions: CreateOptions = {
+    name: positionals[0],
+    account: values.account,
+    profile: values.profile,
+    mailDomains,
+    hostname: values.hostname?.trim().toLowerCase(),
+    ai,
+    deploy: !values["no-deploy"],
+    git: !values["no-git"],
+    yes: values.yes ?? false,
+    help: values.help ?? false,
   };
+
+  return { options: createOptions };
 }
 
 function parse(args: readonly string[]) {

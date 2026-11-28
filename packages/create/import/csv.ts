@@ -1,5 +1,5 @@
 /** Minimal RFC 4180 CSV: quoted fields with "" escapes, header row handled by the caller. */
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string) {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";

@@ -1,7 +1,7 @@
 {
   "name": "@open-workspace/create",
-  "version": "0.4.2",
-  "description": "Create an OpenWorkspace deployment (`bun create @open-workspace`), and import people and mail into one.",
+  "version": "0.5.0",
+  "description": "Create an OpenWorkspace deployment (`bun create @open-workspace`), and import people, teams, SSO apps and mail.",
   "homepage": "https://openworkspace.dev",
   "license": "Apache-2.0",
   "repository": {
@@ -20,11 +20,22 @@
     "setup",
     "module-templates.ts",
     "import",
+    "dist/backup-schema.ts",
+    "dist/workspace.ts",
     "README.md",
     "LICENSE"
   ],
   "type": "module",
+  "imports": {
+    "#backup-schema": "./dist/backup-schema.ts"
+  },
+  "exports": {
+    "./import/backup-source.ts": "./import/backup-source.ts",
+    "./import/cli.ts": "./import/cli.ts",
+    "./import/oauth.ts": "./import/oauth.ts"
+  },
   "scripts": {
+    "prepack": "mkdir -p dist && cp ../core/shared/backup-schema.ts ../core/shared/workspace.ts dist/",
     "test": "bun run test:unit",
     "test:unit": "bun test ./test/unit",
     "typecheck": "tsc -p tsconfig.json"

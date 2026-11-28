@@ -14,11 +14,7 @@ import {
  * writes `modules/<name>/` and wires it into `alchemy.run.ts`. Returns the
  * exit code.
  */
-export function main(
-  args: string[],
-  cwd = process.cwd(),
-  log = console.log
-): number {
+export function main(args: string[], cwd = process.cwd(), log = console.log) {
   const [name] = args;
 
   if (!name || args.length > 1) {

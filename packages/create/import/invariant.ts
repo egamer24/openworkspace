@@ -15,7 +15,7 @@ export function invariant(
 }
 
 /** `value`, or an InvariantError with `message` when it is null or undefined. */
-export function required<T>(value: T, message: string): NonNullable<T> {
+export function required<T>(value: T, message: string) {
   if (value == null) throw new InvariantError(message);
 
   return value;

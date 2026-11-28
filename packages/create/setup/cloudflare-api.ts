@@ -1,5 +1,4 @@
-// The few Cloudflare API reads create needs: the accounts a login reaches,
-// an account's zones, and a zone's MX records. Authenticated with the
+// Cloudflare account, zone and MX operations for setup. Authenticated with the
 // credentials Alchemy resolved, so they see what the deploy will.
 import { z } from "zod";
 
@@ -10,10 +9,16 @@ export const CLOUDFLARE_API = "https://api.cloudflare.com/client/v4";
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
+type MxBatch =
+  | { deletes: Pick<MxRecord, "id">[] }
+  | { posts: (Omit<MxRecord, "id"> & { type: "MX" })[] };
+
 export type CloudflareApi = {
   accounts(): Promise<Account[]>;
   zones(accountId: string): Promise<Zone[]>;
   mxRecords(zoneId: string): Promise<MxRecord[]>;
+  addMx(zoneId: string, records: MxRecord[]): Promise<void>;
+  deleteMx(zoneId: string, records: MxRecord[]): Promise<void>;
 };
 
 export class CloudflareApiError extends Error {
@@ -25,9 +30,12 @@ export class CloudflareApiError extends Error {
   }
 }
 
-const envelopeSchema = z.object({
+const statusSchema = z.object({
   success: z.boolean(),
   errors: z.array(z.object({ code: z.number(), message: z.string() })),
+});
+
+const envelopeSchema = statusSchema.extend({
   result: z.array(z.unknown()).nullable(),
   result_info: z
     .object({ page: z.number(), total_pages: z.number() })
@@ -48,23 +56,30 @@ const zoneSchema = z.object({
   status: z.string(),
 });
 
-const mxSchema = z.object({
+export const mxSchema = z.object({
+  id: z.string().min(1),
   name: z.string(),
   content: z.string(),
-  priority: z.number().optional(),
+  priority: z.number().default(0),
+  ttl: z.number().default(1),
+  comment: z.string().nullable().optional(),
+  tags: z.array(z.string()).optional(),
 });
 
-function headers(auth: CloudflareAuth): Record<string, string> {
-  return auth.type === "token"
-    ? { Authorization: `Bearer ${auth.token}` }
-    : { "X-Auth-Key": auth.key, "X-Auth-Email": auth.email };
+function headers(auth: CloudflareAuth) {
+  const fields: Record<string, string> =
+    auth.type === "token"
+      ? { Authorization: `Bearer ${auth.token}` }
+      : { "X-Auth-Key": auth.key, "X-Auth-Email": auth.email };
+
+  return fields;
 }
 
 export function cloudflareApi(
   auth: CloudflareAuth,
   fetchImpl: Fetch = fetch,
   base = CLOUDFLARE_API
-): CloudflareApi {
+) {
   /** One page of a list endpoint: its items, parsed, and how many pages there are. */
   async function page<T>(path: string, item: z.ZodType<T>, number: number) {
     const url = new URL(`${base}${path}`);
@@ -109,6 +124,33 @@ export function cloudflareApi(
     return [first, ...rest].flatMap((result) => result.items);
   }
 
+  // Cloudflare applies a DNS batch in a single transaction within the zone.
+  async function batchMx(zoneId: string, changes: MxBatch) {
+    const response = await fetchImpl(
+      `${base}/zones/${encodeURIComponent(zoneId)}/dns_records/batch`,
+      {
+        method: "POST",
+        headers: { ...headers(auth), "content-type": "application/json" },
+        body: JSON.stringify(changes),
+      }
+    );
+
+    const status = statusSchema.safeParse(
+      await response.json().catch(() => null)
+    );
+
+    if (!response.ok || !status.success || !status.data.success) {
+      const reason = status.success
+        ? status.data.errors.map(({ message }) => message).join("; ")
+        : "";
+
+      throw new CloudflareApiError(
+        `Could not update MX records (HTTP ${response.status}). ${reason}`,
+        response.status
+      );
+    }
+  }
+
   return {
     /**
      * Accounts the login reaches. Memberships list them for a user's OAuth
@@ -140,17 +182,31 @@ export function cloudflareApi(
       );
     },
 
-    async mxRecords(zoneId) {
-      const records = await list(
+    deleteMx(zoneId, records) {
+      return batchMx(zoneId, { deletes: records.map(({ id }) => ({ id })) });
+    },
+
+    addMx(zoneId, records) {
+      return batchMx(zoneId, {
+        posts: records.map(
+          ({ name, content, priority, ttl, comment, tags }) => ({
+            type: "MX",
+            name,
+            content,
+            priority,
+            ttl,
+            comment,
+            tags,
+          })
+        ),
+      });
+    },
+
+    mxRecords(zoneId) {
+      return list(
         `/zones/${encodeURIComponent(zoneId)}/dns_records?type=MX&per_page=100`,
         mxSchema
       );
-
-      return records.map((record) => ({
-        name: record.name,
-        content: record.content,
-        priority: record.priority ?? 0,
-      }));
     },
-  };
+  } satisfies CloudflareApi;
 }
