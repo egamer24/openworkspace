@@ -1,4 +1,4 @@
-import { mailboxes, oidcGrants, users } from "@open-workspace/core/module";
+import { mailboxes, oidcGrants, users } from "@open-workspace/core/schema";
 import { sql } from "drizzle-orm";
 import {
   check,
@@ -87,10 +87,10 @@ export const pushSubscriptions = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     /**
-     * Not a foreign key: expiry and core's pruning of old sessions must not
-     * take the device's notifications with them. Re-registering moves the
-     * row to the new session; only revoking or signing out of this one
-     * removes it (the `sessionRevoked` hook).
+     * Not a foreign key: expiry must not take the device's notifications
+     * with them. Re-registering moves the row to the new session; a session
+     * that ends otherwise (signed out, revoked, pushed out) removes it (the
+     * `sessionsEnded` hook).
      */
     sessionId: text("session_id"),
     endpoint: text("endpoint").notNull(),
@@ -223,7 +223,7 @@ export const mailArchiveEntries = sqliteTable(
     /**
      * Where a retry reads the message: received mail's raw copy in
      * MAIL_STORAGE (kept until it is archived), or a staged copy under
-     * `archive-staging/`. Null for sent mail, rebuilt from the mailbox.
+     * `archive-staging/`. Each stored outbound attempt has its own raw key.
      */
     sourceKey: text("source_key"),
     /** `abandoned`: given up (archive.ts), no longer retried. */

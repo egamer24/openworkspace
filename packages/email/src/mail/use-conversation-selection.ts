@@ -1,181 +1,268 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
+import { conversationFolder } from "../../shared/folder-order";
+import { MAX_BULK_CONVERSATION_COUNT } from "../../shared/mail";
+import { canArchiveOrRestore } from "./conversation-actions-model";
+import { focusListAfter, rowsAround } from "./mail-focus";
 import type { ConversationSummary } from "./types";
+import { useConversationActions } from "./use-conversation-actions";
+import type { FollowChange } from "./use-conversation-actions";
 import { useDiscardDrafts } from "./use-drafts";
-import { useBulkConversationAction } from "./use-mail-data";
 import type { BulkConversationAction } from "./use-mail-data";
-import { useBulkReport } from "./use-mail-safety";
 
-const EMPTY_SELECTION = new Set<string>();
+type SelectedDraft = { id: string; version: number };
+
+const EMPTY_SELECTION = new Map<string, SelectedDraft | null>();
+
+function selectedDraft(row: ConversationSummary) {
+  return row.draftId === null
+    ? null
+    : { id: row.draftId, version: row.draftVersion };
+}
 
 type SelectionState = {
   scope: string;
   active: boolean;
-  ids: Set<string>;
+  rows: Map<string, SelectedDraft | null>;
 };
+
+function label(count: number) {
+  return count === 1 ? "conversation" : "conversations";
+}
 
 export function useConversationSelection({
   scope,
   mailboxId,
   folderId,
   conversations,
+  follow,
+  onDraftsDiscarded,
 }: {
   scope: string;
   mailboxId?: string;
   folderId: string;
+  /** Where an action takes conversations, for the view to follow (`followChange`). */
+  follow: FollowChange;
+  /** Drafts discarded from the list: a composer open on one closes. */
+  onDraftsDiscarded: (draftIds: readonly string[]) => void;
   conversations: ConversationSummary[];
 }) {
   const [state, setState] = useState<SelectionState>({
     scope,
     active: false,
-    ids: new Set(),
+    rows: EMPTY_SELECTION,
   });
 
   if (state.scope !== scope) {
     // Scope owns selection. Reset it before rendering the new list so browser
     // Back/Forward cannot revive IDs from an earlier visit to the same scope.
-    setState({ scope, active: false, ids: new Set() });
+    setState({ scope, active: false, rows: EMPTY_SELECTION });
   }
 
-  const mutation = useBulkConversationAction();
-  const reportMutation = useBulkReport();
+  const actions = useConversationActions({ mailboxId, folderId, follow });
   const discardMutation = useDiscardDrafts();
   const active = state.scope === scope && state.active;
-  const selectedIds = active ? state.ids : EMPTY_SELECTION;
+  const selected = active ? state.rows : EMPTY_SELECTION;
+  const selectedIds = new Set(selected.keys());
 
-  const selectedConversations = useMemo(
-    () =>
-      conversations.filter((conversation) =>
-        selectedIds.has(conversation.conversationId)
-      ),
-    [conversations, selectedIds]
+  const selectedConversations = conversations.filter((conversation) =>
+    selectedIds.has(conversation.conversationId)
   );
 
   function start() {
-    if (mutation.isPending) return;
-    setState({ scope, active: true, ids: new Set() });
+    if (discardMutation.isPending) return;
+    setState({ scope, active: true, rows: EMPTY_SELECTION });
   }
 
+  // Only this scope's selection: an action finishing after the person
+  // moved on leaves the selection they made since.
   function exit() {
-    setState({ scope, active: false, ids: new Set() });
+    setState((current) =>
+      current.scope === scope
+        ? { scope, active: false, rows: EMPTY_SELECTION }
+        : current
+    );
   }
 
-  function toggle(conversationId: string) {
-    if (mutation.isPending) return;
+  function toggle(row: ConversationSummary) {
+    const { conversationId } = row;
+
+    if (discardMutation.isPending) return;
+
+    if (
+      !selectedIds.has(conversationId) &&
+      selectedIds.size >= MAX_BULK_CONVERSATION_COUNT
+    ) {
+      toast.warning(
+        `Select up to ${MAX_BULK_CONVERSATION_COUNT} conversations at a time.`
+      );
+
+      return;
+    }
+
     setState((current) => {
-      const ids = new Set(current.scope === scope ? current.ids : []);
+      const rows = new Map(current.scope === scope ? current.rows : []);
 
-      if (ids.has(conversationId)) ids.delete(conversationId);
-      else ids.add(conversationId);
+      if (rows.has(conversationId)) rows.delete(conversationId);
+      else rows.set(conversationId, selectedDraft(row));
 
-      return { scope, active: true, ids };
+      return { scope, active: true, rows };
     });
   }
 
   function toggleAllLoaded() {
-    if (mutation.isPending) return;
+    if (discardMutation.isPending) return;
+
+    if (conversations.length > MAX_BULK_CONVERSATION_COUNT) {
+      toast.warning(
+        `Select up to ${MAX_BULK_CONVERSATION_COUNT} conversations at a time.`
+      );
+
+      return;
+    }
+
     setState((current) => {
-      const ids = current.scope === scope ? current.ids : EMPTY_SELECTION;
+      const rows = current.scope === scope ? current.rows : EMPTY_SELECTION;
 
       const allLoadedSelected =
         conversations.length > 0 &&
         conversations.every((conversation) =>
-          ids.has(conversation.conversationId)
+          rows.has(conversation.conversationId)
         );
 
       return {
         scope,
         active: true,
-        ids: allLoadedSelected
-          ? new Set()
-          : new Set(
-              conversations.map((conversation) => conversation.conversationId)
+        rows: allLoadedSelected
+          ? EMPTY_SELECTION
+          : new Map(
+              conversations.map((row) => [
+                row.conversationId,
+                rows.get(row.conversationId) ?? selectedDraft(row),
+              ])
             ),
       };
     });
   }
 
+  /** The selected conversations an action applies to: read state and spam verdicts concern received mail only. */
+  function idsFor(action: BulkConversationAction) {
+    const received =
+      action.type === "read" ||
+      action.type === "report" ||
+      action.type === "not_spam";
+
+    return selectedConversations
+      .filter((row) => {
+        if (action.type !== "update") return !received || row.hasIncoming;
+
+        if (row.draftId !== null) return false;
+
+        const { mailboxState, folderId: destination } = action.update;
+
+        if (destination !== undefined) {
+          return conversationFolder(row) !== (destination ?? "inbox");
+        }
+
+        if (mailboxState === "archive" || mailboxState === "active") {
+          return canArchiveOrRestore(row, mailboxState);
+        }
+
+        return true;
+      })
+      .map((conversation) => conversation.conversationId);
+  }
+
+  /**
+   * The toolbar the action was picked in goes with the selection: focus
+   * goes to the row after the first selected one that stays, or that row
+   * when they all stay (marked read or unread).
+   */
+  function focusAfterAction(staying: boolean) {
+    focusListAfter(rowsAround(conversations, selectedIds, staying));
+  }
+
+  /** Acts on the selection, which closes at once as the rows change. */
   function run(action: BulkConversationAction, verb: string) {
-    if (!mailboxId || !selectedConversations.length) return;
-
-    const applicableConversations =
-      action.type === "read"
-        ? selectedConversations.filter(
-            (conversation) => conversation.hasIncoming
-          )
-        : selectedConversations;
-
-    const conversationIds = applicableConversations.map(
-      (conversation) => conversation.conversationId
-    );
-
-    if (!conversationIds.length) return;
-    const requestedCount = conversationIds.length;
-    mutation.mutate(
+    focusAfterAction(action.type === "read");
+    exit();
+    void actions.apply(
+      idsFor(action),
+      action,
       {
-        mailboxId,
-        sourceFolderId: folderId,
-        conversationIds,
-        action,
+        done: (count) => `${count} ${label(count)} ${verb}`,
+        partial: (count, requested) =>
+          `${count} of ${requested} ${label(requested)} ${verb}. The rest no longer matched this action.`,
+        unchanged: `No ${label(2)} ${verb}. They no longer matched this action.`,
       },
-      {
-        onSuccess: ({ updatedCount }) => {
-          const conversationLabel =
-            requestedCount === 1 ? "conversation" : "conversations";
-
-          if (updatedCount === requestedCount) {
-            toast.success(`${updatedCount} ${conversationLabel} ${verb}`);
-          } else {
-            toast.warning(
-              `${updatedCount} of ${requestedCount} ${conversationLabel} ${verb}. The rest no longer matched this action.`
-            );
-          }
-
-          exit();
-        },
-        onError: (error) => toast.error(error.message),
-      }
+      { undoable: action.type === "update" }
     );
   }
 
-  /** Reports the newest incoming message of each selected conversation. */
+  /** Reports the received mail of each selected conversation. */
   function report() {
-    if (!mailboxId) return;
-
-    const conversationIds = selectedConversations
-      .filter((conversation) => conversation.hasIncoming)
-      .map((conversation) => conversation.conversationId);
-
-    if (!conversationIds.length) return;
-    reportMutation.mutate(
-      { mailboxId, conversationIds },
+    focusAfterAction(false);
+    exit();
+    void actions.apply(
+      idsFor({ type: "report" }),
+      { type: "report" },
       {
-        onSuccess: ({ reportedCount }) => {
-          const label = reportedCount === 1 ? "conversation" : "conversations";
-          toast.success(`${reportedCount} ${label} reported as spam`);
-          exit();
-        },
-        onError: (error) => toast.error(error.message),
-      }
+        done: (count) => `${count} ${label(count)} reported as spam`,
+        unchanged: "None of them had mail to report any more",
+      },
+      { undoable: true }
+    );
+  }
+
+  /** Not spam for the received mail of each selected conversation. */
+  function notSpam() {
+    focusAfterAction(false);
+    exit();
+    void actions.apply(
+      idsFor({ type: "not_spam" }),
+      { type: "not_spam" },
+      {
+        done: (count) => `${count} ${label(count)} marked as not spam`,
+        partial: (count, requested) =>
+          `${count} of ${requested} conversations marked as not spam; the rest had left Spam`,
+        unchanged: "None of them is in Spam any more",
+      },
+      { undoable: true }
     );
   }
 
   /** Deletes the selected Drafts rows' drafts. */
   function discardDrafts() {
-    const draftIds = selectedConversations.flatMap((conversation) =>
-      conversation.draftId ? [conversation.draftId] : []
+    // Check the revision the person selected, even if the list refreshed since.
+    const drafts = selectedConversations.flatMap(
+      (row) => selected.get(row.conversationId) ?? []
     );
 
-    if (!mailboxId || !draftIds.length) return;
+    if (!mailboxId || !drafts.length) return;
     discardMutation.mutate(
-      { mailboxId, draftIds },
+      { mailboxId, drafts },
       {
-        onSuccess: () => {
-          toast.success(
-            `${draftIds.length} ${draftIds.length === 1 ? "draft" : "drafts"} discarded`
-          );
+        onSuccess: ({ discarded }) => {
+          if (discarded.length < drafts.length) {
+            const count = discarded.length
+              ? `${discarded.length} of ${drafts.length} drafts discarded. `
+              : "";
+
+            toast.error(
+              `${
+                count
+              }Drafts changed or were removed. Reopen them before discarding.`
+            );
+          } else {
+            toast.success(
+              `${discarded.length} ${discarded.length === 1 ? "draft" : "drafts"} discarded`
+            );
+          }
+
+          focusAfterAction(false);
           exit();
+          onDraftsDiscarded(discarded);
         },
         onError: (error) => toast.error(error.message),
       }
@@ -189,20 +276,9 @@ export function useConversationSelection({
     allLoadedSelected:
       conversations.length > 0 &&
       selectedConversations.length === conversations.length,
-    anySelectedUnread: selectedConversations.some(
-      (conversation) => conversation.isUnread
-    ),
-    hasSelectedIncoming: selectedConversations.some(
-      (conversation) => conversation.hasIncoming
-    ),
-    allSelectedHaveIncoming:
-      selectedConversations.length > 0 &&
-      selectedConversations.every((conversation) => conversation.hasIncoming),
-    pending:
-      mutation.isPending ||
-      reportMutation.isPending ||
-      discardMutation.isPending,
+    pending: discardMutation.isPending,
     report,
+    notSpam,
     discardDrafts,
     start,
     exit,

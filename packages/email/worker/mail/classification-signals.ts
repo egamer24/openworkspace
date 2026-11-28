@@ -63,7 +63,7 @@ export function classificationSignals(input: {
   feedback?: ClassificationSignals["userFeedback"];
   workspaceFeedback?: ClassificationSignals["workspaceFeedback"];
   delivery?: DeliveryFacts | null;
-}): ClassificationSignals {
+}) {
   const auth = input.authentication;
   const { intel } = input;
 

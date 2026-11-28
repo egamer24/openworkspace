@@ -1,8 +1,10 @@
 import {
   buttonVariants,
+  DelayedFallback,
   DialogContent,
   DialogDescription,
   DialogTitle,
+  useDelayedPending,
 } from "@open-workspace/core/ui";
 import { Download, LoaderCircle } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
@@ -80,6 +82,8 @@ function AttachmentPreviewContent({
 }) {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  // Over the preview as it loads: gone the moment it shows, held no longer.
+  const spinner = useDelayedPending(loading, { min: 0 });
   const unavailable = failed || status === "failed";
 
   if (status === "pending") {
@@ -98,10 +102,14 @@ function AttachmentPreviewContent({
     return (
       <Suspense
         fallback={
-          <div role="status" className="grid flex-1 place-items-center">
-            <LoaderCircle className="size-6 animate-spin" />
-            <span className="sr-only">Loading PDF</span>
-          </div>
+          <DelayedFallback
+            fallback={
+              <div role="status" className="grid flex-1 place-items-center">
+                <LoaderCircle className="size-6 animate-spin" />
+                <span className="sr-only">Loading PDF</span>
+              </div>
+            }
+          />
         }
       >
         <PdfPreview
@@ -126,7 +134,7 @@ function AttachmentPreviewContent({
         </p>
       ) : (
         <>
-          {loading && (
+          {loading && spinner && (
             <div
               role="status"
               className="pointer-events-none absolute inset-0 grid place-items-center"

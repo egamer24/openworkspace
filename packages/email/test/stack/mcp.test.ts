@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import { createDb, users } from "@open-workspace/core/module";
+import { createDb } from "@open-workspace/core/module";
+import { users } from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
 import { mcpAccessToken, MCP_TEST_ORIGIN } from "@open-workspace/core/testing";
 import { eq } from "drizzle-orm";

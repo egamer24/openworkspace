@@ -1,4 +1,4 @@
-import { responseJson } from "@open-workspace/core/ui";
+import { DelayedFallback, responseJson } from "@open-workspace/core/ui";
 import type { TeamAddress } from "@open-workspace/core/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
@@ -62,24 +62,29 @@ function TeamSignatureSection({ address }: { address: TeamAddress }) {
         Added to messages sent from {address.address}. {"{name}"} becomes the
         sender's name. Without one, messages from here get no signature.
       </p>
-      {saved.isPending || mailboxes.isPending ? (
-        <div className="text-muted-foreground flex items-center gap-2 py-3 text-sm">
-          <LoaderCircle className="size-4 animate-spin" /> Loading signature…
-        </div>
-      ) : saved.isError ? (
-        <p className="text-destructive text-sm">
-          The signature couldn't be loaded.
-        </p>
-      ) : (
-        <SignatureEditor
-          saved={saved.data.signature}
-          uploadMailboxId={uploadMailbox?.id}
-          label={`Signature for ${address.address}`}
-          placeholder={`{name}, ${address.displayName}…`}
-          section
-          onSave={save}
-        />
-      )}
+      <DelayedFallback
+        pending={saved.isPending || mailboxes.isPending}
+        fallback={
+          <div className="text-muted-foreground flex items-center gap-2 py-3 text-sm">
+            <LoaderCircle className="size-4 animate-spin" /> Loading signature…
+          </div>
+        }
+      >
+        {saved.data ? (
+          <SignatureEditor
+            saved={saved.data.signature}
+            uploadMailboxId={uploadMailbox?.id}
+            label={`Signature for ${address.address}`}
+            placeholder={`{name}, ${address.displayName}…`}
+            section
+            onSave={save}
+          />
+        ) : (
+          <p className="text-destructive text-sm">
+            The signature couldn't be loaded.
+          </p>
+        )}
+      </DelayedFallback>
     </div>
   );
 }

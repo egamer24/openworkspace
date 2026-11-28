@@ -16,7 +16,7 @@ import { browserLanguage } from "./translation-language";
 function withTranslations(
   layout: PdfTranslationLayout,
   translations: readonly string[]
-): PdfTranslationLayout {
+) {
   let index = 0;
 
   return {

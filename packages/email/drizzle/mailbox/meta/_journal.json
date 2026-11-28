@@ -26,57 +26,8 @@
     {
       "idx": 3,
       "version": "6",
-      "when": 1794610010950,
-      "tag": "0003_trash_retention",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "6",
-      "when": 1794631900110,
-      "tag": "0004_mail_rules",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "6",
-      "when": 1794707828150,
-      "tag": "0005_drafts",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "6",
-      "when": 1794718198579,
-      "tag": "0006_auto_replies",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "6",
-      "when": 1794719386222,
-      "tag": "0007_backup_hashes",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "6",
-      "when": 1794863344279,
-      "tag": "0008_jmap_changes",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "6",
-      "when": 1794920365500,
-      "tag": "0009_jmap_thread_destroyed",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "6",
-      "when": 1794935762367,
-      "tag": "0010_jmap_draft_threads",
+      "when": 1795144622814,
+      "tag": "0003_after_0_4_2",
       "breakpoints": true
     }
   ]

@@ -10,7 +10,7 @@ import { z } from "zod";
 export async function readJson<S extends z.ZodType>(
   response: Response,
   schema: S
-): Promise<z.output<S>> {
+) {
   return schema.parse(await response.json());
 }
 

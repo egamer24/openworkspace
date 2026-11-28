@@ -1,8 +1,6 @@
+import { quotedContextHtml } from "../../shared/mail-html";
 import type { Email } from "../mailbox/schema";
-import {
-  htmlWithQuotedContext,
-  textWithQuotedContext,
-} from "./outbound-content";
+import { separateHtmlQuote, textWithQuotedContext } from "./outbound-content";
 import { dedupeRecipientFields } from "./recipients";
 
 export function emailDestinations(
@@ -14,15 +12,16 @@ export function emailDestinations(
     bcc: message.bccJson.map((item) => item.address),
   });
 
-  if (to.length) {
-    return {
-      to,
-      cc: cc.length ? cc : undefined,
-      bcc: bcc.length ? bcc : undefined,
-    };
-  }
+  // Email Sending needs a recipient in To, Cc or Bcc, not a To: an empty
+  // one is left out.
+  const copies = {
+    cc: cc.length ? cc : undefined,
+    bcc: bcc.length ? bcc : undefined,
+  };
 
-  if (cc.length) return { cc, bcc: bcc.length ? bcc : undefined };
+  if (to.length) return { to, ...copies };
+
+  if (cc.length) return { cc, bcc: copies.bcc };
 
   if (bcc.length) return { bcc };
   throw new Error("Queued message has no recipients");
@@ -36,7 +35,7 @@ export async function prepareOutboundDelivery(env: Env, message: Email) {
     : undefined;
 
   const html = storedHtml
-    ? htmlWithQuotedContext(storedHtml, message.quotedText)
+    ? storedHtml + quotedContextHtml(separateHtmlQuote(message))
     : undefined;
 
   const attachments: EmailAttachment[] = await Promise.all(
@@ -82,15 +81,19 @@ export async function prepareOutboundDelivery(env: Env, message: Email) {
     headers.References = message.referencesJson.join(" ");
   }
 
+  const text = textWithQuotedContext(
+    message.bodyText ?? "",
+    message.quotedText
+  );
+
   return {
     from: { name: from.name ?? "", email: from.address },
     ...emailDestinations(message),
     replyTo: message.replyToJson[0]?.address,
     subject: message.subject,
-    text:
-      textWithQuotedContext(message.bodyText ?? "", message.quotedText) ||
-      undefined,
-    html,
+    text: text || undefined,
+    // Email Sending requires a text or HTML part, even for a file-only email.
+    html: html ?? (!text && attachments.length ? "<p><br></p>" : undefined),
     attachments: attachments.length ? attachments : undefined,
     headers,
   };

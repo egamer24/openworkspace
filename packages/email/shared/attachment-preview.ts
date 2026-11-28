@@ -34,16 +34,21 @@ const EXTENSION_TYPES = new Map([
   ["yml", "application/yaml"],
 ]);
 
+type AttachmentPreview = {
+  kind: "pdf" | "image" | "text";
+  contentType: string;
+};
+
 export function attachmentPreview(file: {
   filename: string;
   contentType: string;
   pdfPreviewStatus?: PdfPreviewStatus | null;
-}): {
-  kind: "pdf" | "image" | "text";
-  contentType: string;
-} | null {
+}) {
   if (file.pdfPreviewStatus && officePreviewExtension(file.filename)) {
-    return { kind: "pdf", contentType: "application/pdf" };
+    return {
+      kind: "pdf",
+      contentType: "application/pdf",
+    } satisfies AttachmentPreview;
   }
 
   let contentType =
@@ -54,14 +59,16 @@ export function attachmentPreview(file: {
     contentType = EXTENSION_TYPES.get(extension) ?? "";
   }
 
-  if (contentType === "application/pdf") return { kind: "pdf", contentType };
+  if (contentType === "application/pdf") {
+    return { kind: "pdf", contentType } satisfies AttachmentPreview;
+  }
 
   if (
     isComposerInlineImageContentType(contentType) ||
     contentType === "image/avif" ||
     contentType === "image/bmp"
   ) {
-    return { kind: "image", contentType };
+    return { kind: "image", contentType } satisfies AttachmentPreview;
   }
 
   if (TEXT_TYPES.has(contentType)) {
@@ -70,7 +77,10 @@ export function attachmentPreview(file: {
       "utf-8";
 
     // XML and other structured text must never execute as same-origin documents.
-    return { kind: "text", contentType: `text/plain; charset=${charset}` };
+    return {
+      kind: "text",
+      contentType: `text/plain; charset=${charset}`,
+    } satisfies AttachmentPreview;
   }
 
   return null;

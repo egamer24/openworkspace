@@ -9,35 +9,71 @@ import {
   X,
 } from "lucide-react";
 
-import type { ComposerAsset } from "./composer-session";
+import type { ComposerAsset, ForwardedAttachment } from "./composer-session";
 import { useComposerUploadProgress } from "./composer-upload-progress";
 import type { ComposerUploadProgressStore } from "./composer-upload-progress";
 import { formatBytes } from "./format-bytes";
 
 export function ComposerAttachmentList({
   uploads,
-  linkedIds,
+  forwarded,
+  onRemoveForwarded,
+  linkedForwardedIds,
   progress,
   onRemove,
   onRetry,
   disabled = false,
 }: {
   uploads: readonly ComposerAsset[];
-  linkedIds: ReadonlySet<string>;
+  forwarded?: readonly ForwardedAttachment[];
+  onRemoveForwarded?: (id: string) => void;
+  linkedForwardedIds?: ReadonlySet<string>;
   progress: ComposerUploadProgressStore;
   onRemove: (upload: ComposerAsset) => void;
   onRetry: (upload: ComposerAsset) => void;
   disabled?: boolean;
 }) {
-  if (!uploads.length) return null;
+  if (!uploads.length && !forwarded?.length) return null;
 
   return (
     <div className="border-border/70 max-h-32 shrink-0 overflow-y-auto border-t px-3 py-2">
+      {forwarded?.map((file) => (
+        <div
+          key={file.id}
+          className="flex min-h-9 items-center gap-2 px-1.5 text-xs"
+        >
+          <Paperclip className="text-muted-foreground size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate font-medium">
+            {file.filename}
+          </span>
+          <span className="text-muted-foreground shrink-0 tabular-nums">
+            {formatBytes(file.size)}
+          </span>
+          {linkedForwardedIds?.has(file.id) ? (
+            <Badge
+              variant="warning"
+              title="A 30-day download link will be added to the message"
+            >
+              <Link2 />
+              30-day link
+            </Badge>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Remove ${file.filename}`}
+            disabled={disabled}
+            onClick={() => onRemoveForwarded?.(file.id)}
+          >
+            <X />
+          </Button>
+        </div>
+      ))}
       {uploads.map((upload) => (
         <ComposerAttachmentRow
           key={upload.id}
           upload={upload}
-          linked={linkedIds.has(upload.id)}
           progressStore={progress}
           disabled={disabled}
           onRemove={onRemove}
@@ -50,14 +86,12 @@ export function ComposerAttachmentList({
 
 function ComposerAttachmentRow({
   upload,
-  linked,
   progressStore,
   disabled,
   onRemove,
   onRetry,
 }: {
   upload: ComposerAsset;
-  linked: boolean;
   progressStore: ComposerUploadProgressStore;
   disabled: boolean;
   onRemove: (upload: ComposerAsset) => void;
@@ -90,16 +124,7 @@ function ComposerAttachmentRow({
           Failed
         </Badge>
       ) : null}
-      {upload.status === "uploaded" && linked ? (
-        <Badge
-          variant="warning"
-          title="A 30-day download link will be added to the message"
-        >
-          <Link2 />
-          30-day link
-        </Badge>
-      ) : null}
-      {upload.status === "uploaded" && !linked ? (
+      {upload.status === "uploaded" ? (
         <Badge variant="success">
           {upload.intent === "inline" ? <Image /> : <Paperclip />}
           {upload.intent === "inline" ? "Inline" : "Attached"}

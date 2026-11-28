@@ -20,9 +20,7 @@ export function pdfjsAssetPath(version: string, folder: PdfjsAssetFolder) {
 }
 
 /** `getDocument`'s options that point PDF.js at its resources. */
-export function pdfjsAssetUrls(
-  version: string
-): Record<keyof typeof pdfjsAssetFolders, string> {
+export function pdfjsAssetUrls(version: string) {
   const url = (folder: PdfjsAssetFolder) =>
     `/${pdfjsAssetPath(version, folder)}/`;
 

@@ -2,15 +2,16 @@
 import {
   createDb,
   mailboxAddressSql,
-  mailboxes,
   mailDomainAllowed,
   normalizeMailboxAddress,
 } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { and, eq, gt, inArray, lt, sql } from "drizzle-orm";
 
 import { sendArchived } from "../mail/archive";
 import {
   AUTO_REPLY_HOURLY_CAP,
+  autoReplyContentError,
   autoReplyImagePrefix,
   autoReplyRecipient,
   autoReplyStatus,
@@ -31,8 +32,8 @@ import type { AutoReplySettings, Email, PendingInbound } from "./schema";
 import type { AutoReplyInput, MailboxContext } from "./support";
 import { DAY_MS } from "./support";
 
-export function getAutoReply(m: MailboxContext): AutoReplySettings | null {
-  return m.db.select().from(autoReplySettings).all()[0] ?? null;
+export function getAutoReply(m: MailboxContext) {
+  return m.db.select().from(autoReplySettings).all().at(0) ?? null;
 }
 
 export function setAutoReply(
@@ -42,8 +43,16 @@ export function setAutoReply(
 ) {
   const previous = getAutoReply(m);
 
+  // Resolve an untouched switch at write time: the Inbox banner can turn it off.
+  const enabled = input.enabled ?? previous?.enabled ?? false;
+
+  const error = autoReplyContentError(enabled, input);
+
+  if (error) return { error };
+
   const settings: AutoReplySettings = {
     ...input,
+    enabled,
     id: 1,
     updatedBy: userId,
     updatedAt: new Date(),
@@ -52,7 +61,7 @@ export function setAutoReply(
   // Each absence starts fresh: switching on or moving the window forgets
   // who has been answered.
   const newAbsence =
-    input.enabled &&
+    enabled &&
     (!previous?.enabled ||
       previous.startsAt?.getTime() !== input.startsAt?.getTime() ||
       previous.endsAt?.getTime() !== input.endsAt?.getTime());
@@ -243,7 +252,7 @@ export async function maybeAutoReply(
   if (!reserved) return;
 
   // Mail that came through an alias is answered from the alias.
-  const from = replyAlias(email, aliases) ?? mailbox;
+  const from = replyAlias(email, mailboxAddress, aliases) ?? mailbox;
 
   try {
     const images = await Promise.all(

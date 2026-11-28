@@ -1,7 +1,10 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": {
+      "#backup-schema": ["../../core/shared/backup-schema.ts"]
+    }
   },
   "include": ["./**/*.ts", "../worker/bindings.d.ts"],
   "exclude": ["e2e"]

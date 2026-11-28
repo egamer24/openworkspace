@@ -34,8 +34,8 @@ export const demoRoutes = new Hono<AppEnv>().post(
 );
 
 /** Real endpoints go to the network; the demo host is served by `demoRoutes`. */
-export function oneClickFetcher(env: Env): OneClickFetcher {
-  return (request) => {
+export function oneClickFetcher(env: Env) {
+  return ((request) => {
     const url = new URL(request.url);
 
     if (
@@ -53,5 +53,5 @@ export function oneClickFetcher(env: Env): OneClickFetcher {
     }
 
     return fetch(request);
-  };
+  }) satisfies OneClickFetcher;
 }

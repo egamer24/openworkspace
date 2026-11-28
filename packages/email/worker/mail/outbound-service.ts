@@ -2,6 +2,7 @@ import {
   deferWebhookTask,
   queueWebhookEvent,
 } from "@open-workspace/core/module";
+import { waitUntil } from "cloudflare:workers";
 
 import {
   EMAIL_SENT_EVENT,
@@ -10,6 +11,7 @@ import {
 } from "../../shared/webhooks";
 import { mailboxStub } from "../mailbox";
 import type { Email } from "../mailbox/schema";
+import type { SendingDraft } from "../mailbox/support";
 import {
   discardPreparedObjects,
   messageIdForRequest,
@@ -18,6 +20,7 @@ import {
 } from "./outbound";
 import type { OutgoingMessageInput } from "./outbound";
 import { discardComposerUploads } from "./uploads";
+import { shareSpamVerdicts } from "./workspace-safety";
 
 export class OutgoingRequestConflictError extends Error {}
 
@@ -25,12 +28,11 @@ function deferComposerUploadCleanup(input: {
   env: Env;
   compose: OutgoingMessageInput;
   uploadIds: string[];
-  defer: (task: Promise<unknown>) => void;
 }) {
   const uploadIds = [...new Set(input.uploadIds)];
 
   if (!uploadIds.length) return;
-  input.defer(
+  waitUntil(
     discardComposerUploads({
       env: input.env,
       mailboxId: input.compose.mailboxId,
@@ -44,10 +46,9 @@ export function deferEmailSentWebhook(input: {
   env: Env;
   mailboxId: string;
   email: Pick<Email, "id" | "timelineAt" | "transportState">;
-  defer: (task: Promise<unknown>) => void;
 }) {
   if (input.email.transportState !== "submitted") return;
-  deferWebhookTask(input.defer, () =>
+  deferWebhookTask(() =>
     queueWebhookEvent(input.env, {
       eventId: emailWebhookEventId(
         EMAIL_SENT_EVENT,
@@ -66,6 +67,7 @@ export function deferEmailSentWebhook(input: {
 }
 
 export async function submitOutgoing(input: {
+  draft?: SendingDraft;
   env: Env;
   requestUrl: string;
   fromAddress: string;
@@ -75,7 +77,6 @@ export async function submitOutgoing(input: {
   related: Email | null;
   forwarded: Email | null;
   includeRelatedContext: boolean;
-  defer: (task: Promise<unknown>) => void;
 }) {
   const { compose } = input;
   const stub = mailboxStub(input.env, compose.mailboxId);
@@ -103,7 +104,6 @@ export async function submitOutgoing(input: {
       env: input.env,
       mailboxId: compose.mailboxId,
       email: existing,
-      defer: input.defer,
     });
 
     return { email: existing, inserted: false };
@@ -127,7 +127,11 @@ export async function submitOutgoing(input: {
   let submission: Awaited<ReturnType<typeof stub.submitOutgoing>>;
 
   try {
-    submission = await stub.submitOutgoing(prepared.email);
+    submission = await stub.submitOutgoing(
+      prepared.email,
+      compose.userId,
+      input.draft
+    );
   } catch (error) {
     // The mailbox may have stored the message before failing (its send was
     // cut off): its files are then the message's, kept. Unsure, keep them.
@@ -143,6 +147,12 @@ export async function submitOutgoing(input: {
   if (submission.outcome !== "inserted") {
     await discardPreparedObjects(input.env, prepared.storageKeys);
 
+    if (submission.outcome === "draftChanged") {
+      throw new OutgoingRequestConflictError(
+        "This draft changed or was removed. Reopen it before sending."
+      );
+    }
+
     if (submission.outcome === "conflict") {
       // Do not clean the losing request's composer uploads. Only prepared
       // message-scoped copies belong to this failed submission attempt.
@@ -150,6 +160,15 @@ export async function submitOutgoing(input: {
         "Request identifier is already in use with different content"
       );
     }
+  }
+
+  // A reply from Spam told the mailbox its senders aren't spam.
+  if (submission.verdicts?.length) {
+    await shareSpamVerdicts(
+      input.env.DB,
+      compose.mailboxId,
+      submission.verdicts
+    );
   }
 
   deferComposerUploadCleanup({
@@ -160,7 +179,6 @@ export async function submitOutgoing(input: {
     env: input.env,
     mailboxId: compose.mailboxId,
     email: submission.email,
-    defer: input.defer,
   });
 
   return {

@@ -73,7 +73,7 @@ async function uploadImage(cookie: string, mailboxId: string, bytes: string) {
 
 const sent = z.object({ messageId: z.string() });
 
-async function send(cookie: string, mailboxId: string) {
+async function send(cookie: string, mailboxId: string, htmlOnly = false) {
   const response = await call(cookie, "/api/mail/messages", {
     method: "POST",
     json: {
@@ -81,7 +81,7 @@ async function send(cookie: string, mailboxId: string) {
       mailboxId,
       to: ["someone@example.net"],
       subject: "Hello",
-      bodyText: "Hi there",
+      bodyText: htmlOnly ? undefined : "Hi there",
       bodyHtml: "<p>Hi there</p>",
       includeSignature: true,
     },
@@ -134,7 +134,7 @@ describe("signatures", () => {
 
     // Personal signature with an inline image.
     const logo = "inline-logo@openworkspace.local";
-    const uploadId = await uploadImage(cookie, personalId, "png-bytes");
+    const uploadId = await uploadImage(cookie, personalId, "p".repeat(700_000));
 
     const personal = await call(cookie, "/api/mail/signature", {
       method: "PUT",
@@ -153,7 +153,8 @@ describe("signatures", () => {
       `signatures/${admin.id}/${logo}`,
     ]);
 
-    const fromPersonal = await send(cookie, personalId);
+    // API clients may supply only HTML and ask the server to append the signature.
+    const fromPersonal = await send(cookie, personalId, true);
 
     expect(fromPersonal.bodyText).toBe("Hi there\n\nAna\n\nlogo.png");
     expect(fromPersonal.attachmentsJson).toMatchObject([
@@ -161,12 +162,50 @@ describe("signatures", () => {
         contentId: logo,
         disposition: "inline",
         contentType: "image/png",
-        size: 9,
+        size: 700_000,
       },
     ]);
     expect(await storedHtml(fromPersonal.bodyHtmlR2Key)).toContain(
       `<div data-rich-content><br><p>Ana</p><p><img src="cid:${logo}"`
     );
+
+    const file = await uploadImage(cookie, personalId, "f".repeat(3_500_000));
+
+    const message = {
+      mailboxId: personalId,
+      subject: "Signed attachment",
+      bodyText: "Hi",
+      bodyHtml: `<p>Hi</p><img src="cid:${logo}">`,
+      attachments: [{ uploadId: file }],
+      storedImages: [{ ownerId: admin.id, contentId: logo }],
+    };
+
+    const preview = await call(cookie, "/api/mail/attachment-preflight", {
+      method: "POST",
+      json: { ...message, kind: "compose" },
+    });
+
+    expect(await preview.json()).toMatchObject({ linkedUploadIds: [file] });
+
+    const sendResponse = await call(cookie, "/api/mail/messages", {
+      method: "POST",
+      json: {
+        ...message,
+        requestId: crypto.randomUUID(),
+        to: ["ada@example.net"],
+      },
+    });
+
+    const delivered = await mailbox(personalId).getEmail(
+      (await readJson(sendResponse, sent)).messageId
+    );
+
+    expect(
+      delivered?.attachmentsJson.map(({ size, delivery }) => [size, delivery])
+    ).toEqual([
+      [3_500_000, "download_link"],
+      [700_000, "attached"],
+    ]);
 
     // A team inbox's signature, with {name} for whoever sends.
     const team = await readJson(

@@ -1,7 +1,6 @@
 import { authResults } from "../../shared/mail-authentication";
 import type {
   ArcSealer,
-  AuthResult,
   DkimResult,
   DmarcPolicy,
   InboundAuthentication,
@@ -66,7 +65,7 @@ export type ParsedAuthenticationResults = {
 
 const VALUE = String.raw`"(?:[^"\\]|\\.)*"|[^\s;]+`;
 
-function parseResInfo(segment: string): AuthResInfo | null {
+function parseResInfo(segment: string) {
   const { text, comments } = scanComments(segment);
   const method = /^\s*([a-z0-9_-]+)(?:\/\d+)?\s*=\s*([a-z0-9_-]+)/iu.exec(text);
 
@@ -104,13 +103,11 @@ function parseResInfo(segment: string): AuthResInfo | null {
     reason,
     comments,
     props,
-  };
+  } satisfies AuthResInfo;
 }
 
 /** Parses an Authentication-Results value (RFC 8601 §2.2), comments and all. */
-export function parseAuthenticationResults(
-  value: string
-): ParsedAuthenticationResults | null {
+export function parseAuthenticationResults(value: string) {
   const segments = splitTopLevel(value, ";");
 
   const authservId = scanComments(segments[0] ?? "")
@@ -127,7 +124,7 @@ export function parseAuthenticationResults(
 
       return info ? [info] : [];
     }),
-  };
+  } satisfies ParsedAuthenticationResults;
 }
 
 /** ARC-Authentication-Results carries `i=N;` before the A-R payload. */
@@ -148,7 +145,7 @@ export type ParsedReceivedSpf = {
   pairs: Record<string, string>;
 };
 
-export function parseReceivedSpf(value: string): ParsedReceivedSpf | null {
+export function parseReceivedSpf(value: string) {
   const result = /^\s*([a-z]+)/iu.exec(value);
 
   if (!result) return null;
@@ -168,7 +165,7 @@ export function parseReceivedSpf(value: string): ParsedReceivedSpf | null {
     result: result[1].toLocaleLowerCase(),
     comment: comments[0] ?? null,
     pairs,
-  };
+  } satisfies ParsedReceivedSpf;
 }
 
 // --- Tag lists (DKIM-Signature, ARC-Seal) ----------------------------------
@@ -199,7 +196,7 @@ type DkimSignatureTags = {
   signedHeaders: string[];
 };
 
-function dkimSignatureTags(fields: HeaderField[]): DkimSignatureTags[] {
+function dkimSignatureTags(fields: HeaderField[]) {
   return fields.flatMap((field) => {
     if (field.name !== "dkim-signature") return [];
     const tags = parseTagList(field.value);
@@ -216,7 +213,7 @@ function dkimSignatureTags(fields: HeaderField[]): DkimSignatureTags[] {
           .split(":")
           .map((name) => name.trim().toLocaleLowerCase())
           .filter(Boolean),
-      },
+      } satisfies DkimSignatureTags,
     ];
   });
 }
@@ -257,13 +254,11 @@ export function trustedHeaderBlock(fields: HeaderField[]) {
   return { hop, trusted: fields.slice(0, end), below: fields.slice(end) };
 }
 
-function authResult(value: string | null | undefined): AuthResult | null {
+function authResult(value: string | null | undefined) {
   return authResults.find((result) => result === value) ?? null;
 }
 
-function claimFrom(
-  parsed: ParsedAuthenticationResults
-): UpstreamAuthenticationClaim {
+function claimFrom(parsed: ParsedAuthenticationResults) {
   const first = (method: string) =>
     authResult(
       parsed.results.find(
@@ -278,17 +273,20 @@ function claimFrom(
     spf: first("spf"),
     dkim: first("dkim"),
     dmarc: first("dmarc"),
-  };
+  } satisfies UpstreamAuthenticationClaim;
 }
 
-function dmarcPolicy(value: string | undefined): DmarcPolicy | null {
+function dmarcPolicy(value: string | undefined) {
   const normalized = value?.toLocaleLowerCase();
 
-  return normalized === "none" ||
+  const policy: DmarcPolicy | null =
+    normalized === "none" ||
     normalized === "quarantine" ||
     normalized === "reject"
-    ? normalized
-    : null;
+      ? normalized
+      : null;
+
+  return policy;
 }
 
 function matchSignature(
@@ -322,7 +320,7 @@ type Verdict = Pick<InboundAuthentication, "verdict" | "verdictReason">;
 
 function verdictFor(
   input: Pick<InboundAuthentication, "spf" | "dkim" | "dmarc" | "arc">
-): Verdict {
+) {
   const alignedDkimPass = input.dkim.some(
     (dkim) => dkim.result === "pass" && dkim.aligned
   );
@@ -330,7 +328,10 @@ function verdictFor(
   const alignedSpfPass = input.spf?.result === "pass" && input.spf.aligned;
 
   if (input.dmarc?.result === "pass") {
-    return { verdict: "verified", verdictReason: "dmarc_pass" };
+    return {
+      verdict: "verified",
+      verdictReason: "dmarc_pass",
+    } satisfies Verdict;
   }
 
   const failing =
@@ -350,17 +351,23 @@ function verdictFor(
       oldestSealer &&
       TRUSTED_ARC_SEALERS.has(oldestSealer)
     ) {
-      return { verdict: "unverified", verdictReason: "forwarded_arc" };
+      return {
+        verdict: "unverified",
+        verdictReason: "forwarded_arc",
+      } satisfies Verdict;
     }
 
-    return { verdict: "suspicious", verdictReason: failing };
+    return { verdict: "suspicious", verdictReason: failing } satisfies Verdict;
   }
 
   if (alignedDkimPass && (!input.dmarc || input.dmarc.result === "none")) {
-    return { verdict: "verified", verdictReason: "aligned_dkim" };
+    return {
+      verdict: "verified",
+      verdictReason: "aligned_dkim",
+    } satisfies Verdict;
   }
 
-  return { verdict: "unverified", verdictReason: "partial" };
+  return { verdict: "unverified", verdictReason: "partial" } satisfies Verdict;
 }
 
 function emptyAuthentication(
@@ -368,7 +375,7 @@ function emptyAuthentication(
   fromDomain: string | null,
   reason: "not_cloudflare" | "missing_results",
   envelopeFrom: string | null
-): InboundAuthentication {
+) {
   return {
     source: "headers",
     version: 1,
@@ -389,7 +396,7 @@ function emptyAuthentication(
     upstream: [],
     ignoredCloudflareClaims: 0,
     trustedHeader: null,
-  };
+  } satisfies InboundAuthentication;
 }
 
 function claimsCloudflare(field: HeaderField) {
@@ -423,7 +430,7 @@ function arcSummary(
   trusted: HeaderField[],
   all: HeaderField[],
   arcResult: AuthResInfo | undefined
-): InboundAuthentication["arc"] {
+) {
   const ownSeal = trusted.find(
     (field) =>
       field.name === "arc-seal" &&
@@ -487,7 +494,7 @@ function arcSummary(
       (left, right) => left.instance - right.instance
     ),
     oldest,
-  };
+  } satisfies InboundAuthentication["arc"];
 }
 
 /**
@@ -500,7 +507,7 @@ export function parseInboundAuthentication(input: {
   fromAddress: string | null;
   envelopeFrom?: string | null;
   now?: number;
-}): InboundAuthentication {
+}) {
   const now = input.now ?? Date.now();
   const fields = headerFields(input.raw);
   const block = trustedHeaderBlock(fields);
@@ -571,7 +578,7 @@ export function parseInboundAuthentication(input: {
       spamScore: score,
       upstream,
       ignoredCloudflareClaims,
-    };
+    } satisfies InboundAuthentication;
   }
 
   const { results } = authenticationResults.parsed;
@@ -692,7 +699,7 @@ export function parseInboundAuthentication(input: {
       0,
       MAX_TRUSTED_HEADER_LENGTH
     ),
-  };
+  } satisfies InboundAuthentication;
 }
 
 // --- List-Unsubscribe (RFC 2369 / RFC 8058) --------------------------------
@@ -737,7 +744,7 @@ function mailtoUnsubscribeUrl(value: string) {
 export function parseListUnsubscribe(
   raw: string,
   authentication: Pick<InboundAuthentication, "dkim">
-): ListUnsubscribe | null {
+) {
   const fields = headerFields(raw);
 
   const header = fields.find(
@@ -753,12 +760,13 @@ export function parseListUnsubscribe(
   const httpsUrl = uris.map(httpsUnsubscribeUrl).find(Boolean) ?? null;
   const mailto = uris.map(mailtoUnsubscribeUrl).find(Boolean) ?? null;
 
-  const result = (reason: ListUnsubscribe["reason"]): ListUnsubscribe => ({
-    httpsUrl,
-    mailto,
-    oneClick: reason === null,
-    reason,
-  });
+  const result = (reason: ListUnsubscribe["reason"]) =>
+    ({
+      httpsUrl,
+      mailto,
+      oneClick: reason === null,
+      reason,
+    }) satisfies ListUnsubscribe;
 
   if (!httpsUrl && !mailto) return result("invalid-uri");
 

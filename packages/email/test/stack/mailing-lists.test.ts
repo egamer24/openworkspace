@@ -279,6 +279,48 @@ describe("team mailing lists", () => {
     });
   });
 
+  it("marks mail sent to a plus address of the list with the list's own address", async () => {
+    await createList(teamId, "eng", "anyone");
+    expect(
+      await deliver({
+        from: "client@example.net",
+        to: "eng+launch@example.test",
+        messageId: "plus-1@example.net",
+      })
+    ).toBeUndefined();
+    expect(await received(adminId, "plus-1@example.net")).toMatchObject({
+      listId: "eng.example.test",
+      listPostAddress: "eng@example.test",
+    });
+  });
+
+  it("still delivers to the other members when one member's copy can't be stored", async () => {
+    await createList(teamId, "ops", "anyone");
+    const leadMailbox = await primaryMailboxId(leadId);
+
+    const result = await hooks.call<{
+      rejection?: string;
+      error: string | null;
+    }>("mailFlow.receiveEmail", {
+      from: "client@example.net",
+      to: "ops@example.test",
+      raw: rawMessage({
+        from: "client@example.net",
+        to: "ops@example.test",
+        messageId: "partial-1@example.net",
+      }),
+      failPutsUnder: `mailboxes/${leadMailbox}/`,
+    });
+
+    // Accepted: the sender gets no bounce for a post members already got.
+    expect(result.error).toBeNull();
+    expect(result.rejection).toBeUndefined();
+    expect(await received(adminId, "partial-1@example.net")).toMatchObject({
+      listId: "ops.example.test",
+    });
+    expect(await received(leadId, "partial-1@example.net")).toBeNull();
+  });
+
   it("only takes verified mail from the workspace", async () => {
     await createList(teamId, "design-internal", "workspace");
     expect(

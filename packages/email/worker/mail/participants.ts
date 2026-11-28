@@ -83,11 +83,8 @@ export function participantLabels(
 export function suggestParticipants(
   messages: Iterable<ParticipantSource>,
   ownAddress: string,
-  query: string,
-  limit: number,
-  /** Blocked or reported correspondents are never suggested. */
-  exclude: (address: string) => boolean = () => false
-): ParticipantSuggestion[] {
+  query: string
+) {
   const own = normalizeMailboxAddress(ownAddress);
   const needle = query.trim().toLocaleLowerCase("en-US");
   const result = new Map<string, ParticipantSuggestion>();
@@ -101,16 +98,16 @@ export function suggestParticipants(
     ]) {
       const address = normalizeEmail(participant.address);
 
-      if (
-        !address ||
-        normalizeMailboxAddress(address) === own ||
-        result.has(address) ||
-        exclude(address.toLocaleLowerCase("en-US"))
-      ) {
+      if (!address || normalizeMailboxAddress(address) === own) continue;
+      const name = participant.name?.trim() || null;
+      const known = result.get(address);
+
+      // The latest mail to someone, sent to a bare address, keeps the name
+      // older mail gives them.
+      if (known) {
+        known.name ??= name;
         continue;
       }
-
-      const name = participant.name?.trim() || null;
 
       if (
         needle &&
@@ -121,8 +118,6 @@ export function suggestParticipants(
       }
 
       result.set(address, { address, name });
-
-      if (result.size >= limit) return [...result.values()];
     }
   }
 

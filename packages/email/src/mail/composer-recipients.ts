@@ -16,9 +16,7 @@ export type RecipientFieldValue = {
 
 export const RECIPIENT_SEPARATOR = /[,;\n]/u;
 
-export function normalizeComposerRecipient(
-  recipient: ComposerRecipient
-): ComposerRecipient | null {
+export function normalizeComposerRecipient(recipient: ComposerRecipient) {
   const address = normalizeExternalEmailAddress(recipient.address);
 
   if (!isValidExternalEmailAddress(address)) return null;
@@ -29,7 +27,7 @@ export function normalizeComposerRecipient(
   };
 }
 
-function recipientFromText(value: string): ComposerRecipient | null {
+function recipientFromText(value: string) {
   const trimmed = value.trim();
 
   if (!trimmed) return null;
@@ -109,25 +107,36 @@ export function parseComposerRecipients(value: string) {
   return { recipients, invalidParts };
 }
 
-/** A field holding these addresses, nothing typed. */
-export function recipientField(
-  addresses: readonly string[]
-): RecipientFieldValue {
-  return {
-    recipients: addresses.map((address) => ({ address, name: null })),
-    input: "",
-  };
+/** Drafts also hold unfinished addresses so they can be edited after reopening. */
+export function recipientField(addresses: readonly string[]) {
+  const recipients: ComposerRecipient[] = [];
+  const unfinished: string[] = [];
+
+  for (const address of addresses) {
+    const recipient = recipientFromText(address);
+
+    if (recipient) recipients.push(recipient);
+    else unfinished.push(address);
+  }
+
+  return { recipients, input: unfinished.join(", ") };
 }
 
-/** The field's addresses, including what is typed but not yet a chip. */
-export function recipientAddresses(value: RecipientFieldValue) {
-  return recipientsWithPendingInput(value).map(
-    (recipient) => recipient.address
-  );
+export function draftRecipientAddresses(value: RecipientFieldValue) {
+  const { recipients, invalidParts } = parseComposerRecipients(value.input);
+
+  return [
+    ...recipientsWithPendingInput(value, recipients).map(
+      (recipient) => recipient.address
+    ),
+    ...invalidParts,
+  ];
 }
 
-export function recipientsWithPendingInput(value: RecipientFieldValue) {
-  const { recipients: pending } = parseComposerRecipients(value.input);
+export function recipientsWithPendingInput(
+  value: RecipientFieldValue,
+  pending = parseComposerRecipients(value.input).recipients
+) {
   const seen = new Set<string>();
 
   return [...value.recipients, ...pending].filter((recipient) => {
@@ -153,16 +162,23 @@ export type ValidatedComposerRecipients = {
   error: string | null;
 };
 
+const recipientErrors = {
+  address: "Check the recipient addresses",
+  empty: "Add at least one recipient in To, Cc, or Bcc",
+  limit: `Use at most ${MAX_MAIL_RECIPIENTS} recipients across To, Cc, and Bcc`,
+  replyTo: "Check the Reply-to address",
+} as const;
+
 export function validateComposerRecipients(input: {
   to: RecipientFieldValue;
   cc: RecipientFieldValue;
   bcc: RecipientFieldValue;
   replyTo?: string;
-}): ValidatedComposerRecipients {
+}) {
   const fields = [input.to, input.cc, input.bcc] as const;
 
   if (fields.some(hasInvalidRecipientInput)) {
-    return invalidRecipients("Check the recipient addresses");
+    return invalidRecipients("address");
   }
 
   let invalidCommittedAddress = false;
@@ -189,15 +205,17 @@ export function validateComposerRecipients(input: {
   const bcc = take(input.bcc);
 
   if (invalidCommittedAddress) {
-    return invalidRecipients("Check the recipient addresses");
+    return invalidRecipients("address");
   }
 
   const count = to.length + cc.length + bcc.length;
 
+  if (count === 0) {
+    return invalidRecipients("empty");
+  }
+
   if (count > MAX_MAIL_RECIPIENTS) {
-    return invalidRecipients(
-      `Use at most ${MAX_MAIL_RECIPIENTS} recipients across To, Cc, and Bcc`
-    );
+    return invalidRecipients("limit");
   }
 
   const rawReplyTo = input.replyTo?.trim() ?? "";
@@ -207,19 +225,30 @@ export function validateComposerRecipients(input: {
     : undefined;
 
   if (replyTo && !isValidExternalEmailAddress(replyTo)) {
-    return invalidRecipients("Check the Reply-to address");
+    return invalidRecipients("replyTo");
   }
 
-  return { to, cc, bcc, replyTo, count, error: null };
+  return {
+    to,
+    cc,
+    bcc,
+    replyTo,
+    count,
+    issue: null,
+    error: null,
+    feedback: null,
+  };
 }
 
-function invalidRecipients(error: string): ValidatedComposerRecipients {
+function invalidRecipients(issue: keyof typeof recipientErrors) {
   return {
     to: [],
     cc: [],
     bcc: [],
     replyTo: undefined,
     count: 0,
-    error,
+    issue,
+    error: recipientErrors[issue],
+    feedback: issue === "empty" ? null : recipientErrors[issue],
   };
 }

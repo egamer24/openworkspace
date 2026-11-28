@@ -29,13 +29,15 @@ const SHEET = /^(xlsx?|xlsm|ods|csv|tsv|numbers)$/u;
 const SLIDES = /^(pptx?|odp|key)$/u;
 const DOCUMENT = /^(docx?|odt|rtf|pages|txt|md)$/u;
 
-function fileHueStyle(
-  hue: number
-): CSSProperties & Record<"--file-hue", number> {
-  return { "--file-hue": hue };
+function fileHueStyle(hue: number) {
+  const style: CSSProperties & Record<"--file-hue", number> = {
+    "--file-hue": hue,
+  };
+
+  return style;
 }
 
-function fileKind(attachment: MessageAttachment): FileKind {
+function fileKind(attachment: MessageAttachment) {
   const { filename } = attachment;
   const dot = filename.lastIndexOf(".");
   const extension = dot === -1 ? "" : filename.slice(dot + 1).toLowerCase();
@@ -44,24 +46,30 @@ function fileKind(attachment: MessageAttachment): FileKind {
   const label = extension ? extension.toUpperCase().slice(0, 5) : "File";
 
   if (type === "application/pdf" || extension === "pdf") {
-    return { label: "PDF", Icon: FileText, hue: 25 };
+    return { label: "PDF", Icon: FileText, hue: 25 } satisfies FileKind;
   }
 
-  if (type.startsWith("image/")) return { label, Icon: FileImage, hue: 300 };
+  if (type.startsWith("image/")) {
+    return { label, Icon: FileImage, hue: 300 } satisfies FileKind;
+  }
 
-  if (SHEET.test(extension)) return { label, Icon: FileSpreadsheet, hue: 150 };
+  if (SHEET.test(extension)) {
+    return { label, Icon: FileSpreadsheet, hue: 150 } satisfies FileKind;
+  }
 
-  if (SLIDES.test(extension)) return { label, Icon: Presentation, hue: 55 };
+  if (SLIDES.test(extension)) {
+    return { label, Icon: Presentation, hue: 55 } satisfies FileKind;
+  }
 
   if (DOCUMENT.test(extension) || type.startsWith("text/")) {
-    return { label, Icon: FileText, hue: 255 };
+    return { label, Icon: FileText, hue: 255 } satisfies FileKind;
   }
 
   if (ARCHIVE.test(extension) || type.includes("zip")) {
-    return { label, Icon: FileArchive, hue: 80 };
+    return { label, Icon: FileArchive, hue: 80 } satisfies FileKind;
   }
 
-  return { label, Icon: File, hue: 260 };
+  return { label, Icon: File, hue: 260 } satisfies FileKind;
 }
 
 export function MessageAttachments({

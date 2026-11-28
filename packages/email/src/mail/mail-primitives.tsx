@@ -11,10 +11,12 @@ function hueFor(value: string) {
   return Math.abs(hash) % 360;
 }
 
-function monogramStyle(
-  name: string
-): CSSProperties & Record<"--monogram-hue", number> {
-  return { "--monogram-hue": hueFor(name) };
+function monogramStyle(name: string) {
+  const style: CSSProperties & Record<"--monogram-hue", number> = {
+    "--monogram-hue": hueFor(name),
+  };
+
+  return style;
 }
 
 export function Monogram({

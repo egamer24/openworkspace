@@ -6,34 +6,35 @@ import {
   composerAttachmentLimitError,
   isComposerInlineImageContentType,
 } from "../../shared/mail";
+import { escapeHtml, quotedContextHtml } from "../../shared/mail-html";
 import type { StoredAttachment } from "../mailbox/model";
 import type { Email, NewEmail } from "../mailbox/schema";
+import { downloadExpiry, issueDownloadLink } from "./download-links";
 import {
   appendForwardedMessage,
   contextForNewRecipient,
-  escapeHtml,
   externalizeLinkedInlineImages,
-  htmlWithQuotedContext,
   resolveLinkedAttachmentPlaceholders,
+  selectedForwardFiles,
   textWithQuotedContext,
 } from "./outbound-content";
+import { plainBody } from "./plain-body";
 import { address, replyThreadHeaders } from "./rfc";
 import type { InlineImage } from "./rich-content";
 import type { composeSchema } from "./schemas";
+import { messagePrefix } from "./storage-keys";
 import {
   copyStoredAttachmentToMessage,
   loadComposerUpload,
-  loadComposerUploadMetadata,
   UploadValidationError,
 } from "./uploads";
-
-const DOWNLOAD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Stored image references are resolved to `inlineImages` by the routes.
 export type OutgoingMessageInput = Omit<
   z.infer<typeof composeSchema>,
   "storedImages"
 > & {
+  forwardedAttachmentIds?: string[];
   /** Set by the route from the authenticated session. */
   userId: string;
   /** Saved images (rich-content.ts) the body uses, sent inline like composer images. */
@@ -43,6 +44,7 @@ export type OutgoingMessageInput = Omit<
 type PreparedAttachment = StoredAttachment & {
   downloadUrl: string | null;
   sourceUploadId?: string;
+  forwardPlaceholder?: string;
   sourceObjectKey?: string;
 };
 
@@ -57,6 +59,7 @@ type OutgoingAttachmentDraft = Pick<
   | "subject"
   | "userId"
   | "inlineImages"
+  | "forwardedAttachmentIds"
 >;
 
 export async function discardPreparedObjects(env: Env, storageKeys: string[]) {
@@ -78,7 +81,7 @@ export function outgoingRequestFingerprint(compose: OutgoingMessageInput) {
 
 export { attachmentsRequiringDownloadLinks };
 
-export function withDownloadLinks(
+export async function withDownloadLinks(
   bodyText: string,
   bodyHtml: string | undefined,
   attachments: PreparedAttachment[],
@@ -88,7 +91,8 @@ export function withDownloadLinks(
     bodyText,
     bodyHtml,
     attachments: attachments.map((attachment) => ({
-      uploadId: attachment.sourceUploadId ?? null,
+      uploadId:
+        attachment.sourceUploadId ?? attachment.forwardPlaceholder ?? null,
       filename: attachment.filename,
       downloadUrl: attachment.downloadUrl,
     })),
@@ -110,8 +114,9 @@ export function withDownloadLinks(
 
   const fallbackTextLinks = links.filter(
     (attachment) =>
-      !attachment.sourceUploadId ||
-      !positioned.textPlacedUploadIds.has(attachment.sourceUploadId)
+      !positioned.textPlacedUploadIds.has(
+        attachment.sourceUploadId ?? attachment.forwardPlaceholder ?? ""
+      )
   );
 
   const textBlock = fallbackTextLinks.length
@@ -133,23 +138,16 @@ export function withDownloadLinks(
     return { bodyText: nextText, bodyHtml: positionedHtml };
   }
 
-  const inlineImagePlacements = new Set(
-    links.flatMap((attachment) =>
-      attachment.disposition === "inline" &&
-      attachment.contentId &&
-      positionedHtml.includes(`cid:${attachment.contentId}`)
-        ? [attachment.id]
-        : []
-    )
+  const { html: nextHtml, placedIds } = await externalizeLinkedInlineImages(
+    positionedHtml,
+    links
   );
-
-  const nextHtml = externalizeLinkedInlineImages(positionedHtml, links);
 
   const fallbackHtmlLinks = links.filter(
     (attachment) =>
-      (!attachment.sourceUploadId ||
-        !positioned.htmlPlacedUploadIds.has(attachment.sourceUploadId)) &&
-      !inlineImagePlacements.has(attachment.id)
+      !positioned.htmlPlacedUploadIds.has(
+        attachment.sourceUploadId ?? attachment.forwardPlaceholder ?? ""
+      ) && !placedIds.has(attachment.id)
   );
 
   if (!fallbackHtmlLinks.length) {
@@ -181,11 +179,7 @@ async function loadPreparedComposerAttachments(input: {
   compose: OutgoingAttachmentDraft;
   storagePrefix: string;
   finalized: boolean;
-}): Promise<PreparedAttachment[]> {
-  const loadUpload = input.finalized
-    ? loadComposerUpload
-    : loadComposerUploadMetadata;
-
+}) {
   const uploads = input.compose.attachments;
 
   const savedImages = (input.compose.inlineImages ?? []).map(
@@ -212,12 +206,15 @@ async function loadPreparedComposerAttachments(input: {
   const uploaded = await Promise.all(
     uploads.map(async (file, index) => {
       try {
-        const upload = await loadUpload({
-          env: input.env,
-          mailboxId: input.compose.mailboxId,
-          userId: input.compose.userId,
-          uploadId: file.uploadId,
-        });
+        const upload = await loadComposerUpload(
+          {
+            env: input.env,
+            mailboxId: input.compose.mailboxId,
+            userId: input.compose.userId,
+            uploadId: file.uploadId,
+          },
+          { unfinished: !input.finalized }
+        );
 
         if (
           file.disposition === "inline" &&
@@ -253,10 +250,13 @@ async function loadPreparedComposerAttachments(input: {
     })
   );
 
-  return [...uploaded, ...savedImages];
+  const prepared: PreparedAttachment[] = [...uploaded, ...savedImages];
+
+  return prepared;
 }
 
-function planOutgoingAttachments(input: {
+async function planOutgoingAttachments(input: {
+  env: Env;
   compose: OutgoingAttachmentDraft;
   uploaded: PreparedAttachment[];
   forwarded: Email | null;
@@ -266,26 +266,40 @@ function planOutgoingAttachments(input: {
 }) {
   // A persisted forward gets message-owned copies. Preflight has no storage
   // prefix and only needs attachment metadata for the delivery plan.
-  const forwardedAttachments: PreparedAttachment[] = (
-    input.forwarded?.attachmentsJson ?? []
-  ).map((file, index) => {
-    const id = `fwd_att_${index + 1}`;
+  const sourceFiles = input.forwarded?.attachmentsJson ?? [];
+  const selection = input.compose.forwardedAttachmentIds;
+  const files = selectedForwardFiles(sourceFiles, selection);
 
-    return {
-      ...file,
-      id,
-      r2Key: input.storagePrefix
-        ? `${input.storagePrefix}/attachments/${id}`
-        : file.r2Key,
-      sourceObjectKey: input.storagePrefix ? file.r2Key : undefined,
-      contentId: null,
-      disposition: "attachment",
-      delivery: "attached",
-      downloadTokenHash: null,
-      downloadExpiresAt: null,
-      downloadUrl: null,
-    };
-  });
+  if (selection && files.length !== selection.length) {
+    throw new UploadValidationError(
+      "A selected forwarded attachment is no longer available"
+    );
+  }
+
+  const placeholders = new Map<string, string>();
+
+  const forwardedAttachments: PreparedAttachment[] = files.map(
+    (file, index) => {
+      const id = `fwd_att_${index + 1}`;
+      placeholders.set(file.id, id);
+
+      return {
+        ...file,
+        id,
+        forwardPlaceholder: id,
+        r2Key: input.storagePrefix
+          ? `${input.storagePrefix}/attachments/${id}`
+          : file.r2Key,
+        sourceObjectKey: input.storagePrefix ? file.r2Key : undefined,
+        contentId: null,
+        disposition: "attachment",
+        delivery: "attached",
+        downloadTokenHash: null,
+        downloadExpiresAt: null,
+        downloadUrl: null,
+      };
+    }
+  );
 
   const attachments = [...input.uploaded, ...forwardedAttachments];
 
@@ -298,10 +312,12 @@ function planOutgoingAttachments(input: {
 
   if (limitError) throw new ComposerAttachmentLimitError(limitError);
 
-  const forwardedContent = appendForwardedMessage(
-    input.compose.bodyText,
+  const forwardedContent = await appendForwardedMessage(
+    input.env.MAIL_STORAGE,
+    plainBody(input.compose.bodyText, input.compose.bodyHtml),
     input.compose.bodyHtml,
-    input.forwarded
+    input.forwarded,
+    placeholders
   );
 
   const quotedText =
@@ -313,7 +329,7 @@ function planOutgoingAttachments(input: {
     subject: input.compose.subject,
     bodyText: textWithQuotedContext(forwardedContent.bodyText, quotedText),
     bodyHtml: forwardedContent.bodyHtml
-      ? htmlWithQuotedContext(forwardedContent.bodyHtml, quotedText)
+      ? forwardedContent.bodyHtml + quotedContextHtml(quotedText)
       : undefined,
     attachments,
   });
@@ -321,6 +337,7 @@ function planOutgoingAttachments(input: {
   return {
     attachments,
     forwardedContent,
+    placeholders,
     linkedIds,
     quotedText,
   };
@@ -340,13 +357,17 @@ export async function preflightOutgoingAttachments(input: {
     finalized: false,
   });
 
-  const plan = planOutgoingAttachments({
+  const plan = await planOutgoingAttachments({
     ...input,
     uploaded,
   });
 
   return {
     externalizedAttachments: plan.linkedIds.size,
+    linkedForwardedIds: Array.from(plan.placeholders).flatMap(
+      ([sourceId, outgoingId]) =>
+        plan.linkedIds.has(outgoingId) ? [sourceId] : []
+    ),
     linkedUploadIds: uploaded.flatMap((attachment) =>
       plan.linkedIds.has(attachment.id) && attachment.sourceUploadId
         ? [attachment.sourceUploadId]
@@ -371,8 +392,8 @@ export async function prepareOutgoingEmail(input: {
 }) {
   const { compose, id, related } = input;
   const storageAttempt = randomToken();
-  const storagePrefix = `mailboxes/${compose.mailboxId}/messages/${id}/attempts/${storageAttempt}`;
-  const expiresAt = new Date(input.now.getTime() + DOWNLOAD_TTL_MS);
+  const storagePrefix = `${messagePrefix(compose.mailboxId, id)}attempts/${storageAttempt}`;
+  const expiresAt = downloadExpiry(input.now);
 
   const uploaded = await loadPreparedComposerAttachments({
     env: input.env,
@@ -381,7 +402,8 @@ export async function prepareOutgoingEmail(input: {
     finalized: true,
   });
 
-  const plan = planOutgoingAttachments({
+  const plan = await planOutgoingAttachments({
+    env: input.env,
     compose,
     uploaded,
     forwarded: input.forwarded,
@@ -395,22 +417,22 @@ export async function prepareOutgoingEmail(input: {
   const attachments: PreparedAttachment[] = await Promise.all(
     plan.attachments.map(async (file) => {
       if (!linkedIds.has(file.id)) return file;
-      const token = `${compose.mailboxId}.${id}.${file.id}.${randomToken()}`;
 
       return {
         ...file,
         delivery: "download_link" as const,
-        downloadTokenHash: await hashToken(token),
-        downloadExpiresAt: expiresAt.getTime(),
-        downloadUrl: new URL(
-          `/api/downloads/mail/${encodeURIComponent(token)}`,
-          input.requestUrl
-        ).toString(),
+        ...(await issueDownloadLink(
+          input.requestUrl,
+          compose.mailboxId,
+          id,
+          file.id,
+          expiresAt
+        )),
       };
     })
   );
 
-  const content = withDownloadLinks(
+  const content = await withDownloadLinks(
     forwardedContent.bodyText,
     forwardedContent.bodyHtml,
     attachments,
@@ -494,8 +516,13 @@ export async function prepareOutgoingEmail(input: {
     quotedText,
     bodyHtmlR2Key,
     attachmentsJson: attachments.map(
-      ({ downloadUrl: _, sourceUploadId: __, sourceObjectKey: ___, ...file }) =>
-        file
+      ({
+        downloadUrl: _,
+        sourceUploadId: __,
+        sourceObjectKey: ___,
+        forwardPlaceholder: _placeholder,
+        ...file
+      }) => file
     ),
     listId: continuedList?.listId ?? null,
     listPostAddress: continuedList?.listPostAddress ?? null,

@@ -52,13 +52,13 @@ export async function postOneClick(
   url: string,
   fetcher: OneClickFetcher = (request) => fetch(request),
   timeoutMs = ONE_CLICK_TIMEOUT_MS
-): Promise<OneClickResult> {
+) {
   if (!isOneClickUrl(url)) {
     return {
       ok: false,
       status: null,
       detail: "The unsubscribe address is not HTTPS",
-    };
+    } satisfies OneClickResult;
   }
 
   const request = new Request(url, {
@@ -78,18 +78,26 @@ export async function postOneClick(
     await response.body?.cancel().catch(() => undefined);
 
     if (response.status >= 200 && response.status < 300) {
-      return { ok: true, status: response.status, redirected: false };
+      return {
+        ok: true,
+        status: response.status,
+        redirected: false,
+      } satisfies OneClickResult;
     }
 
     if (response.status >= 300 && response.status < 400) {
-      return { ok: true, status: response.status, redirected: true };
+      return {
+        ok: true,
+        status: response.status,
+        redirected: true,
+      } satisfies OneClickResult;
     }
 
     return {
       ok: false,
       status: response.status,
       detail: `The sender's server answered ${response.status}`,
-    };
+    } satisfies OneClickResult;
   } catch (error) {
     const timedOut =
       error instanceof Error &&
@@ -101,17 +109,16 @@ export async function postOneClick(
       detail: timedOut
         ? "The sender's server did not answer in time"
         : "Could not reach the sender's server",
-    };
+    } satisfies OneClickResult;
   }
 }
 
-export type MailtoUnsubscribe = { to: string; subject: string; body: string };
-
 /**
- * Recipient, subject and body of a `mailto:` unsubscribe URI. Other header
- * fields (cc, bcc, …) are ignored so the request reaches only the list.
+ * The recipient of a `mailto:` unsubscribe URI. Its subject, body and other
+ * header fields are the sender's words and are never sent: the request goes
+ * from the person's own address, so it says only "unsubscribe".
  */
-export function parseMailtoUnsubscribe(uri: string): MailtoUnsubscribe | null {
+export function mailtoUnsubscribeAddress(uri: string) {
   let url: URL;
 
   try {
@@ -133,36 +140,7 @@ export function parseMailtoUnsubscribe(uri: string): MailtoUnsubscribe | null {
     return null;
   }
 
-  // RFC 6068 percent-encodes everything; "+" is a literal plus, not a space.
-  const pairs = url.search
-    .slice(1)
-    .split("&")
-    .flatMap((pair) => {
-      const [key = "", value = ""] = pair.split("=", 2);
-
-      try {
-        return [
-          [
-            decodeURIComponent(key).toLocaleLowerCase(),
-            decodeURIComponent(value),
-          ] as const,
-        ];
-      } catch {
-        return [];
-      }
-    });
-
-  const field = (name: string) =>
-    pairs
-      .find(([key]) => key === name)?.[1]
-      .replaceAll(/[\r\n]+/gu, " ")
-      .trim() ?? "";
-
-  return {
-    to,
-    subject: field("subject").slice(0, 200) || "unsubscribe",
-    body: field("body").slice(0, 2000) || "unsubscribe",
-  };
+  return to;
 }
 
 export function oneClickHost(url: string | null) {

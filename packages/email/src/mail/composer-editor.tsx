@@ -1,23 +1,18 @@
 import { cn } from "@open-workspace/core/ui";
 import Placeholder from "@tiptap/extension-placeholder";
+import { TableKit } from "@tiptap/extension-table";
 import { Slice } from "@tiptap/pm/model";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import {
-  forwardRef,
-  useEffect,
-  useImperativeHandle,
-  useLayoutEffect,
-  useRef,
-} from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 
 import { ComposerAsset } from "./composer-asset";
 import {
   composerAssetIds,
+  filterPastedAssets,
   insertComposerAssets,
   reconcileComposerAssetNodes,
   removeComposerAsset,
-  withoutComposerAssetNodes,
 } from "./composer-asset-bookmarks";
 import { composerContent } from "./composer-editor-document";
 import type { ComposerContent } from "./composer-editor-document";
@@ -55,6 +50,8 @@ export const ComposerEditor = forwardRef<
     disabled: boolean;
     /** What the editor opens with, e.g. a saved signature; read once. */
     initialHtml?: string;
+    /** A mail app's original body can contain markup outside the editor schema. */
+    originalBody?: ComposerContent;
     /** The editor's accessible name; read once. */
     label?: string;
     /** Read once. */
@@ -72,33 +69,17 @@ export const ComposerEditor = forwardRef<
     dragging,
     disabled,
     initialHtml = "",
+    originalBody,
     label = "Message body",
     placeholder = "Write a message",
   },
   ref
 ) {
-  const callbacks = useRef({
-    onChange,
-    onAddInlineFiles,
-    onAddAttachmentFiles,
-    onChooseInlineImage,
-    onSubmitShortcut,
-    disabled,
-  });
-
-  // The editor's handlers are created once; they read this render's props.
-  useLayoutEffect(() => {
-    callbacks.current = {
-      onChange,
-      onAddInlineFiles,
-      onAddAttachmentFiles,
-      onChooseInlineImage,
-      onSubmitShortcut,
-      disabled,
-    };
-  });
   const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const uneditedBody = useRef(originalBody);
 
+  // The handlers read this render's props: useEditor calls the latest
+  // `onUpdate` and re-applies `editorProps` when they change.
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -113,6 +94,7 @@ export const ComposerEditor = forwardRef<
         strike: false,
       }),
       Placeholder.configure({ placeholder }),
+      TableKit,
       // Read once, when the editor is created: pass a stable function.
       ComposerAsset.configure({ session, onAssetsChanged: onAssetsChange }),
       StoredImage,
@@ -137,11 +119,11 @@ export const ComposerEditor = forwardRef<
         "data-composer-editor-content": "",
       },
       handleKeyDown: (_view, event) => {
-        if (callbacks.current.disabled) return true;
+        if (disabled) return true;
 
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
           event.preventDefault();
-          callbacks.current.onSubmitShortcut();
+          onSubmitShortcut();
 
           return true;
         }
@@ -149,7 +131,7 @@ export const ComposerEditor = forwardRef<
         return false;
       },
       handlePaste: (view, event, slice) => {
-        if (callbacks.current.disabled) return true;
+        if (disabled) return true;
         const files = Array.from(event.clipboardData?.files ?? []);
         const images = files.filter(isInlineComposerImage);
 
@@ -157,7 +139,7 @@ export const ComposerEditor = forwardRef<
           (file) => !isInlineComposerImage(file)
         );
 
-        const content = withoutComposerAssetNodes(slice.content);
+        const content = filterPastedAssets(slice.content, session);
         const removedComposerAssets = content.size !== slice.content.size;
 
         if (!images.length && !attachments.length && !removedComposerAssets) {
@@ -178,16 +160,16 @@ export const ComposerEditor = forwardRef<
           );
         }
 
-        if (images.length) callbacks.current.onAddInlineFiles(images);
+        if (images.length) onAddInlineFiles(images);
 
         if (attachments.length) {
-          callbacks.current.onAddAttachmentFiles(attachments);
+          onAddAttachmentFiles(attachments);
         }
 
         return true;
       },
       handleDrop: (view, event) => {
-        if (callbacks.current.disabled) return true;
+        if (disabled) return true;
         const files = Array.from(event.dataTransfer?.files ?? []);
 
         if (!files.length) return false;
@@ -205,20 +187,26 @@ export const ComposerEditor = forwardRef<
         })?.pos;
 
         if (images.length) {
-          callbacks.current.onAddInlineFiles(images, position);
+          onAddInlineFiles(images, position);
         }
 
         if (attachments.length) {
-          callbacks.current.onAddAttachmentFiles(attachments, position);
+          onAddAttachmentFiles(attachments, position);
         }
 
         return true;
       },
     },
-    onUpdate: ({ editor: current }) => {
+    onUpdate: ({ editor: current, transaction }) => {
+      // Placing attachment link cards can change the document on open. Only
+      // an edit should replace a mail app's original body with editor HTML.
+      if (transaction.getMeta("addToHistory") !== false) {
+        uneditedBody.current = undefined;
+      }
+
       if (contentTimer.current) clearTimeout(contentTimer.current);
       contentTimer.current = setTimeout(() => {
-        callbacks.current.onChange(composerContent(current, session));
+        onChange(uneditedBody.current ?? composerContent(current, session));
       }, 180);
     },
   });
@@ -238,7 +226,7 @@ export const ComposerEditor = forwardRef<
   useImperativeHandle(
     ref,
     () => ({
-      content: () => composerContent(editor, session),
+      content: () => uneditedBody.current ?? composerContent(editor, session),
       assetIds: () => composerAssetIds(editor.state),
       insertAssets: (assets, position) => {
         const transaction = insertComposerAssets(

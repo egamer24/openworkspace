@@ -1,5 +1,4 @@
 import {
-  can,
   oauthScope,
   zValidator,
   requireAuthWith,
@@ -14,18 +13,20 @@ import {
   overRateLimit,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { waitUntil } from "cloudflare:workers";
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, ErrorHandler } from "hono";
 import { z } from "zod";
 
 import { attachmentPreview } from "../../shared/attachment-preview";
+import { DRAFTS_FOLDER_ID } from "../../shared/folder-order";
 import {
   baseSubject,
+  EmailSizeLimitError,
   isComposerInlineImageContentType,
 } from "../../shared/mail";
 import { remoteImageUrls } from "../../shared/mail-remote";
 import { MAX_TRANSLATION_CHARACTERS } from "../../shared/mail-translation";
-import { officePreviewKey } from "../../shared/office-preview";
 import {
   MAIL_ORGANIZE_SCOPE,
   MAIL_READ_SCOPE,
@@ -34,7 +35,8 @@ import {
 import { mailboxStub } from "../mailbox";
 import type { MailboxDO } from "../mailbox";
 import { isRetentionFolder } from "../mailbox/retention";
-import type { Draft, Email } from "../mailbox/schema";
+import type { Email } from "../mailbox/schema";
+import type { ConversationPage, ListEmail } from "../mailbox/support";
 import {
   accessibleMailbox,
   accessibleMailboxes,
@@ -44,12 +46,13 @@ import type { MailboxListRow } from "./access";
 import { translateEmailSegments } from "./ai-translation";
 import { autoReplyRoutes } from "./auto-reply-routes";
 import { BIMI_LOGO_HEADERS, bimiLogoPath, bimiObjectKey } from "./bimi";
-import { mayOrganizeMailbox } from "./capabilities";
+import { mayOrganizeMailbox, organizeRefusal } from "./capabilities";
 import {
   decodeConversationCursor,
   encodeConversationCursor,
 } from "./conversation-cursor";
-import { discardSentDraft, mailDraftRoutes } from "./draft-routes";
+import { draftView, mailDraftRoutes } from "./draft-routes";
+import { mailboxDraftSenders } from "./draft-sender";
 import { readStoredBody } from "./edge-cache";
 import {
   headerAuthentication,
@@ -64,10 +67,10 @@ import {
   ComposerAttachmentLimitError,
   preflightOutgoingAttachments,
 } from "./outbound";
+import { separateHtmlQuote } from "./outbound-content";
 import {
   deferEmailSentWebhook,
   OutgoingRequestConflictError,
-  submitOutgoing,
 } from "./outbound-service";
 import {
   OutgoingContextError,
@@ -78,7 +81,7 @@ import {
 import { participantLabels } from "./participants";
 import { signR2GetUrl } from "./r2-presigned-urls";
 import { signRemoteToken } from "./remote-token";
-import { buildReplyPlan, replyAlias } from "./reply-plan";
+import { buildReplyPlan } from "./reply-plan";
 import { ruleInputSchema, ruleTestSchema } from "./rules";
 import { mailSafetyRoutes } from "./safety-routes";
 import {
@@ -103,16 +106,22 @@ import {
 } from "./schemas";
 import { cachedWorkspaceIdentity, spamhausDqsKey } from "./security-settings";
 import type { WorkspaceIdentity } from "./security-settings";
+import { sendMessage } from "./send-message";
+import type { SendRequest } from "./send-message";
 import { storedSenderIntel } from "./sender-intel";
 import { signatureRoutes } from "./signature-routes";
 import { withSignature } from "./signatures";
+import { officePreviewKey } from "./storage-keys";
 import {
   createComposerUploadIntent,
   discardComposerUploads,
   finalizeComposerUpload,
   UploadValidationError,
 } from "./uploads";
-import { cachedWorkspaceBlockPatterns } from "./workspace-safety";
+import {
+  cachedWorkspaceBlockPatterns,
+  shareSpamVerdicts,
+} from "./workspace-safety";
 
 function mediaType(contentType: string) {
   return contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -190,7 +199,7 @@ function getStoredObject(
 }
 
 /** Our own route for a BIMI logo, when DMARC allowed one for this message. */
-function senderLogoUrl(email: Email) {
+function senderLogoUrl(email: ListEmail) {
   const bimi =
     email.direction === "incoming"
       ? storedSenderIntel(email.senderIntelJson)?.bimi
@@ -199,21 +208,27 @@ function senderLogoUrl(email: Email) {
   return bimi?.status === "ok" ? bimiLogoPath(bimi.domain) : null;
 }
 
-function toMessageSummary(email: Email) {
+function messagePreview(email: ListEmail) {
   const from = email.fromJson[0] ?? { address: "unknown@invalid", name: null };
 
   return {
     id: email.id,
     conversationId: email.conversationId,
-    direction: email.direction,
     fromAddress: from.address,
     fromName: from.name,
+    subject: email.subject,
+    preview: email.preview,
+  };
+}
+
+function toMessageSummary(email: ListEmail) {
+  return {
+    ...messagePreview(email),
+    direction: email.direction,
     toAddresses: email.toJson.map((item) => item.address),
     ccAddresses: email.ccJson.map((item) => item.address),
     bccAddresses: email.bccJson.map((item) => item.address),
     replyToAddresses: email.replyToJson.map((item) => item.address),
-    subject: email.subject,
-    preview: email.preview,
     transportState: email.transportState,
     transportError: email.transportError,
     deliveryStatuses: email.deliveryStatusJson,
@@ -234,7 +249,6 @@ function workspaceListAddress(email: Email) {
 
 function toMessageDetail(
   email: Email,
-  /** The address replies come from first, then the mailbox's others. */
   ownAddresses: readonly string[],
   identity: WorkspaceIdentity,
   history: Record<string, SenderHistory>,
@@ -253,6 +267,7 @@ function toMessageDetail(
     ...toMessageSummary(email),
     bodyText: email.bodyText,
     quotedText: email.quotedText,
+    hasSeparateHtmlQuote: Boolean(separateHtmlQuote(email)),
     bodyHtml,
     aiClassification: email.aiClassificationJson,
     security: emailSecurity(email, identity, history, safety),
@@ -282,9 +297,26 @@ function toMessageDetail(
   };
 }
 
-function conversationLabel(ownAddress: string, latest: Email) {
+/**
+ * Who a row is with, by the latest message's people; those it names by
+ * address only take the names their own mail in the thread gave
+ * (`senderNames`).
+ */
+function conversationLabel(
+  ownAddress: string,
+  latest: ListEmail,
+  senderNames: Record<string, string>
+) {
   const labels = participantLabels(
-    [...latest.fromJson, ...latest.toJson, ...latest.ccJson],
+    [...latest.fromJson, ...latest.toJson, ...latest.ccJson].map(
+      (participant) => ({
+        address: participant.address,
+        name:
+          participant.name?.trim() ||
+          senderNames[participant.address.toLowerCase()] ||
+          null,
+      })
+    ),
     ownAddress
   );
 
@@ -313,17 +345,21 @@ function outboundTransportState(email: Email) {
   return email.transportState;
 }
 
-/** Keeps `work` running after the response; failures are only logged. */
-function runInBackground(c: Context<AppEnv>, work: Promise<unknown>) {
-  const guarded = work.catch((error) =>
-    console.error("Background work failed", error)
-  );
+/** Where permanently deleted conversations are: nowhere. */
+function deletedPlaces(conversationIds: readonly string[]) {
+  return conversationIds.map((id) => ({
+    from: id,
+    conversationId: id,
+    folder: null,
+    left: true,
+  }));
+}
 
-  try {
-    c.executionCtx.waitUntil(guarded);
-  } catch {
-    // No execution context (in-process calls): the promise still runs.
-  }
+/** Keeps `work` running after the response; failures are only logged. */
+function runInBackground(work: Promise<unknown>) {
+  waitUntil(
+    work.catch((error) => console.error("Background work failed", error))
+  );
 }
 
 function outgoingResponse(email: Email, detached: boolean) {
@@ -340,35 +376,59 @@ function outgoingResponse(email: Email, detached: boolean) {
   };
 }
 
-function outgoingFailure(c: Parameters<typeof apiError>[0], cause: unknown) {
+/** The mail routes' `onError`: what sending and uploading refuse, else thrown on. */
+const outgoingError: ErrorHandler<AppEnv> = (error, c) => {
+  if (error instanceof EmailSizeLimitError) {
+    return apiError(c, 413, "TOO_LARGE", error.message);
+  }
+
   if (
-    cause instanceof ComposerAttachmentLimitError ||
-    cause instanceof UploadValidationError
+    error instanceof ComposerAttachmentLimitError ||
+    error instanceof UploadValidationError
   ) {
-    return apiError(c, 400, "BAD_REQUEST", cause.message);
+    return apiError(c, 400, "BAD_REQUEST", error.message);
   }
 
-  if (cause instanceof OutgoingRequestConflictError) {
-    return apiError(c, 409, "CONFLICT", cause.message);
+  if (error instanceof OutgoingRequestConflictError) {
+    return apiError(c, 409, "CONFLICT", error.message);
   }
 
-  if (cause instanceof OutgoingContextError) {
-    return apiError(c, cause.status, cause.code, cause.message);
+  if (error instanceof OutgoingContextError) {
+    return apiError(c, error.status, error.code, error.message);
   }
 
-  throw cause;
+  throw error;
+};
+
+/** Sends what the request asks from its mailbox (`sendMessage`), answering as the send routes do. */
+async function sendRoute(c: Context<AppEnv>, request: SendRequest) {
+  const access = await accessibleMailbox(c, request.message.mailboxId, "send");
+
+  if (!access) {
+    return apiError(c, 403, "FORBIDDEN", "Send access is required");
+  }
+
+  const sent = await sendMessage({
+    env: c.env,
+    requestUrl: c.req.url,
+    sender: c.get("user"),
+    mailbox: access,
+    request,
+  });
+
+  return c.json(
+    outgoingResponse(sent.email, sent.detached),
+    sent.inserted ? 201 : 200
+  );
 }
 
 /**
  * GET /mailboxes without `ok`. Each mailbox's `version` is the change
- * counter its `unreadCount` reflects; see `update:<version>`.
+ * counter its `unreadCount` reflects; see `update:<version>`. Whether this
+ * request may organize each one (capabilities.ts) is its `canOrganize`, so
+ * the app hides what the Worker would refuse.
  */
-/**
- * The mailbox list for the app; `manageTeams`: whether this request may
- * organize shared inboxes (capabilities.ts), shown per mailbox as
- * `canOrganize` so the app hides what the Worker would refuse.
- */
-export function mailboxListView(rows: MailboxListRow[], manageTeams: boolean) {
+export function mailboxListView(c: Context<AppEnv>, rows: MailboxListRow[]) {
   return {
     mailboxes: rows.map(
       ({
@@ -387,7 +447,7 @@ export function mailboxListView(rows: MailboxListRow[], manageTeams: boolean) {
           ...mailbox,
           kind: mailboxKind(ownerUserId),
           /** Its folders, rules and AI sorting (capabilities.ts). */
-          canOrganize: ownerUserId !== null || manageTeams,
+          canOrganize: mayOrganizeMailbox(c, { ownerUserId }),
           /** The signature sending from here adds (signatures.ts), if any. */
           signature:
             signatureOwnerId && signatureHtml !== null
@@ -432,14 +492,20 @@ const NO_DELIVERY_STATUSES: Email["deliveryStatusJson"] = [];
  * for its conversation, which the row opens; a new message or forward is its
  * own row (`conversationId` is the draft's id) and opens the composer.
  */
-function draftRowView(draft: Draft, mailboxAddress: string) {
+function draftRowView(
+  draft: ConversationPage["drafts"][number],
+  mailboxAddress: string
+) {
   const conversationId =
     draft.kind === "reply" && draft.conversationId
       ? draft.conversationId
       : draft.id;
 
+  const recipients =
+    draft.to.length || draft.cc.length ? [...draft.to, ...draft.cc] : draft.bcc;
+
   const labels = participantLabels(
-    [...draft.to, ...draft.cc].map((address) => ({ address, name: null })),
+    recipients.map((address) => ({ address, name: null })),
     mailboxAddress
   );
 
@@ -447,14 +513,15 @@ function draftRowView(draft: Draft, mailboxAddress: string) {
     id: draft.id,
     conversationId,
     direction: "outgoing" as const,
-    fromAddress: mailboxAddress,
-    fromName: null,
+    fromAddress: draft.sender?.address ?? mailboxAddress,
+    fromName: draft.sender?.displayName ?? null,
     toAddresses: draft.to,
     ccAddresses: draft.cc,
     bccAddresses: draft.bcc,
     replyToAddresses: draft.replyTo ? [draft.replyTo] : [],
     subject: conversationSubject(draft.subject),
-    preview: draft.bodyText.replaceAll(/\s+/gu, " ").trim().slice(0, 200),
+    preview: draft.preview,
+    searchMatch: null,
     transportState: null,
     transportError: null,
     deliveryStatuses: NO_DELIVERY_STATUSES,
@@ -462,13 +529,14 @@ function draftRowView(draft: Draft, mailboxAddress: string) {
     senderLogoUrl: null,
     conversationLabel: labels.length
       ? labels.slice(0, 3).join(", ")
-      : "(no recipients)",
+      : (recipients[0] ?? "(no recipients)"),
     messageCount: 1,
     unreadCount: 0,
     isUnread: false,
     hasIncoming: false,
     draft: true,
     draftId: draft.id,
+    draftVersion: draft.version,
   };
 }
 
@@ -482,42 +550,30 @@ export function conversationPageView(
     conversations: [
       ...page.items.map((item) => ({
         ...toMessageSummary(item.email),
+        searchMatch: item.searchMatch,
         subject: conversationSubject(item.email.subject),
-        conversationLabel: conversationLabel(mailboxAddress, item.email),
+        conversationLabel: conversationLabel(
+          mailboxAddress,
+          item.email,
+          item.senderNames
+        ),
         messageCount: item.messageCount,
         unreadCount: item.unreadCount,
         isUnread: item.unreadCount > 0,
         hasIncoming: item.hasIncoming,
+        hasOutgoing: item.hasOutgoing,
+        mailboxState: item.mailboxState,
+        folderId: item.folderId,
         /** The caller has a reply draft here; shown as "Draft". */
         draft: item.hasDraft,
         /** Set on Drafts folder rows only: the draft the row is. */
         draftId: null,
+        draftVersion: null,
       })),
       ...page.drafts.map((draft) => draftRowView(draft, mailboxAddress)),
     ],
     nextCursor: page.next ? encodeConversationCursor(page.next) : null,
   };
-}
-
-/**
- * The refusal for changing how a mailbox is organized (its folders, rules
- * and AI sorting) without the right (capabilities.ts), or null.
- */
-async function organizeRefusal(c: Context<AppEnv>, mailboxId: string) {
-  const access = await accessibleMailbox(c, mailboxId, "read");
-
-  if (!access) {
-    return apiError(c, 403, "FORBIDDEN", "Mailbox access is required");
-  }
-
-  return mayOrganizeMailbox(c, access)
-    ? null
-    : apiError(
-        c,
-        403,
-        "FORBIDDEN",
-        "Only people who manage teams can change a shared inbox's folders, rules and AI sorting"
-      );
 }
 
 export const mailRoutes = new Hono<AppEnv>()
@@ -527,7 +583,7 @@ export const mailRoutes = new Hono<AppEnv>()
 
     return c.json({
       ok: true as const,
-      ...mailboxListView(rows, can(c, "manage_teams")),
+      ...mailboxListView(c, rows),
     });
   })
   .get("/mailboxes/:id/realtime", oauthScope(MAIL_READ_SCOPE), async (c) => {
@@ -599,20 +655,16 @@ export const mailRoutes = new Hono<AppEnv>()
         return apiError(c, 429, "RATE_LIMITED", "Too many attachment uploads");
       }
 
-      try {
-        const upload = await createComposerUploadIntent({
-          env: c.env,
-          mailboxId,
-          userId: user.id,
-          filename: body.filename,
-          contentType: body.contentType,
-          size: body.size,
-        });
+      const upload = await createComposerUploadIntent({
+        env: c.env,
+        mailboxId,
+        userId: user.id,
+        filename: body.filename,
+        contentType: body.contentType,
+        size: body.size,
+      });
 
-        return c.json({ ok: true as const, upload }, 201);
-      } catch (error) {
-        return outgoingFailure(c, error);
-      }
+      return c.json({ ok: true as const, upload }, 201);
     }
   )
   .post(
@@ -630,19 +682,14 @@ export const mailRoutes = new Hono<AppEnv>()
         return apiError(c, 403, "FORBIDDEN", "Send access is required");
       }
 
-      try {
-        const upload = await finalizeComposerUpload({
-          env: c.env,
-          mailboxId,
-          userId: user.id,
-          uploadId,
-          defer: (task) => c.executionCtx.waitUntil(task),
-        });
+      const upload = await finalizeComposerUpload({
+        env: c.env,
+        mailboxId,
+        userId: user.id,
+        uploadId,
+      });
 
-        return c.json({ ok: true as const, upload });
-      } catch (error) {
-        return outgoingFailure(c, error);
-      }
+      return c.json({ ok: true as const, upload });
     }
   )
   .delete(
@@ -834,10 +881,30 @@ export const mailRoutes = new Hono<AppEnv>()
       return c.json({ ok: true as const });
     }
   )
+  .patch(
+    "/mailboxes/:id/rules/:ruleId",
+    oauthScope(MAIL_ORGANIZE_SCOPE),
+    zValidator("json", z.object({ enabled: z.boolean() })),
+    async (c) => {
+      const mailboxId = c.req.param("id");
+      const refused = await organizeRefusal(c, mailboxId);
+
+      if (refused) return refused;
+
+      const updated = await mailboxStub(c.env, mailboxId).setRuleEnabled(
+        c.req.param("ruleId"),
+        c.req.valid("json").enabled
+      );
+
+      if (!updated) return apiError(c, 404, "NOT_FOUND", "Rule not found");
+
+      return c.json({ ok: true as const });
+    }
+  )
   .put(
     "/mailboxes/:id/rules/:ruleId",
     oauthScope(MAIL_ORGANIZE_SCOPE),
-    zValidator("json", ruleInputSchema),
+    zValidator("json", ruleInputSchema.omit({ enabled: true }).strict()),
     async (c) => {
       const mailboxId = c.req.param("id");
 
@@ -899,9 +966,17 @@ export const mailRoutes = new Hono<AppEnv>()
         );
       }
 
-      const result = await mailboxStub(c.env, mailboxId).emptyFolder(folder);
+      const { deletedIds, remaining } = await mailboxStub(
+        c.env,
+        mailboxId
+      ).emptyFolder(folder);
 
-      return c.json({ ok: true as const, ...result });
+      return c.json({
+        ok: true as const,
+        deleted: deletedIds.length,
+        remaining,
+        places: deletedPlaces(deletedIds),
+      });
     }
   )
   .post(
@@ -1039,6 +1114,11 @@ export const mailRoutes = new Hono<AppEnv>()
         );
       }
 
+      const senders =
+        query.folder === DRAFTS_FOLDER_ID
+          ? await mailboxDraftSenders(c.env.DB, access)
+          : undefined;
+
       const page = await timed(c, "do", "conversations", () =>
         mailboxStub(c.env, query.mailboxId).listConversations(
           c.get("user").id,
@@ -1046,7 +1126,8 @@ export const mailRoutes = new Hono<AppEnv>()
           query.limit,
           cursor,
           query.search,
-          query.unreadOnly === "true"
+          query.unreadOnly === "true",
+          senders
         )
       );
 
@@ -1056,6 +1137,38 @@ export const mailRoutes = new Hono<AppEnv>()
         ok: true as const,
         ...conversationPageView(page, access.address),
       });
+    }
+  )
+  .post(
+    "/conversations/undo-spam",
+    oauthScope(MAIL_ORGANIZE_SCOPE),
+    zValidator("query", mailboxQuerySchema),
+    zValidator(
+      "json",
+      z.object({ undoId: z.string().regex(/^undo_[\da-f]{32}$/u) })
+    ),
+    async (c) => {
+      const { mailboxId } = c.req.valid("query");
+
+      if (!(await accessibleMailbox(c, mailboxId, "read"))) {
+        return apiError(c, 403, "FORBIDDEN", "Mailbox access is required");
+      }
+
+      const restored = await mailboxStub(c.env, mailboxId).undoSpamDecision(
+        c.get("user").id,
+        c.req.valid("json").undoId
+      );
+
+      if (!restored) {
+        return apiError(
+          c,
+          409,
+          "CONFLICT",
+          "Could not undo this spam decision. The mail or sender changed, or Undo expired."
+        );
+      }
+
+      return c.json({ ok: true as const });
     }
   )
   .patch(
@@ -1082,17 +1195,28 @@ export const mailRoutes = new Hono<AppEnv>()
           input.isRead
         );
 
-        return c.json({ ok: true as const, updatedCount });
+        // Marked read or unread, they stay where they are.
+        return c.json({ ok: true as const, updatedCount, places: [] });
       }
 
       if (input.type === "update") {
-        const updatedCount = await stub.bulkUpdateConversations(
+        const placed = await stub.bulkUpdateConversations(
           input.conversationIds,
           input.sourceFolderId,
-          input.update
+          input.update,
+          // Out of Spam it is a verdict for anyone who reads the mailbox;
+          // trusting its senders, only for those who may organize it. An
+          // Undo only puts them back: no verdict, nobody trusted.
+          input.undo
+            ? { userId: null, trustSenders: false, undo: true }
+            : {
+                userId: user.id,
+                trustSenders: mayOrganizeMailbox(c, access),
+                offerUndo: input.offerUndo,
+              }
         );
 
-        if (updatedCount === null) {
+        if (placed === null) {
           return apiError(
             c,
             404,
@@ -1101,7 +1225,17 @@ export const mailRoutes = new Hono<AppEnv>()
           );
         }
 
-        return c.json({ ok: true as const, updatedCount });
+        if (!placed.undoId) {
+          await shareSpamVerdicts(c.env.DB, mailboxId, placed.verdicts);
+        }
+
+        return c.json({
+          ok: true as const,
+          updatedCount: placed.moved.length,
+          undoId: placed.undoId ?? undefined,
+          /** Where each conversation is now, and whether it left where it was. */
+          places: placed.places,
+        });
       }
 
       if (!access.canSend) {
@@ -1113,26 +1247,15 @@ export const mailRoutes = new Hono<AppEnv>()
         );
       }
 
+      // Those still in Trash go; the person hears how many.
       const result = await stub.permanentlyDeleteConversations(
         input.conversationIds
       );
 
-      if (result.outcome === "not_found") {
-        return apiError(c, 404, "NOT_FOUND", "Conversations not found");
-      }
-
-      if (result.outcome === "not_in_trash") {
-        return apiError(
-          c,
-          409,
-          "CONFLICT",
-          "Only conversations in Trash can be deleted permanently"
-        );
-      }
-
       return c.json({
         ok: true as const,
-        updatedCount: result.deletedCount,
+        updatedCount: result.deletedIds.length,
+        places: deletedPlaces(result.deletedIds),
       });
     }
   )
@@ -1176,7 +1299,9 @@ export const mailRoutes = new Hono<AppEnv>()
           c.req.param("id"),
           currentUserId,
           query.limit,
-          cursor
+          cursor,
+          c.get("authKind") === "session" && access.canSend,
+          query.match
         )
       );
 
@@ -1251,6 +1376,11 @@ export const mailRoutes = new Hono<AppEnv>()
       const inline = c.get("authKind") !== "session";
       const now = Date.now();
 
+      const ownAddresses = [
+        access.address,
+        ...aliases.map((alias) => alias.address),
+      ];
+
       const messages = await Promise.all(
         view.messages.map(async (stored, index) => {
           const bodyHtml = bodies[index] ?? null;
@@ -1265,7 +1395,6 @@ export const mailRoutes = new Hono<AppEnv>()
             } else {
               intelPending = true;
               runInBackground(
-                c,
                 withSenderIntel(c.env, mailbox, stored, intelContext(bodyHtml))
               );
             }
@@ -1276,20 +1405,18 @@ export const mailRoutes = new Hono<AppEnv>()
           return {
             ...toMessageDetail(
               email,
-              // Mail that came through an alias is answered from it.
-              [
-                replyAlias(email, aliases)?.address ?? access.address,
-                access.address,
-                ...aliases.map((alias) => alias.address),
-              ],
+              ownAddresses,
               identity,
               view.history,
               safety,
               bodyHtml,
               {
-                isRead: readStates.some(
-                  (readState) => readState.userId === currentUserId
-                ),
+                isRead:
+                  (email.direction === "outgoing" &&
+                    access.kind === "personal") ||
+                  readStates.some(
+                    (readState) => readState.userId === currentUserId
+                  ),
                 viewedBy: readStates.flatMap((readState) => {
                   const reader = readerById.get(readState.userId);
 
@@ -1320,17 +1447,72 @@ export const mailRoutes = new Hono<AppEnv>()
         })
       );
 
+      const source = view.replyDraftSource;
+
+      const replyDraftSource = source && {
+        ...messagePreview(source),
+        security: emailSecurity(source, identity, view.history, safety),
+        replyPlan: buildReplyPlan(ownAddresses, source),
+      };
+
       return c.json({
         ok: true as const,
         version: view.version,
+        replyDraftSource,
+        pinnedMessageId: view.pinnedMessageId,
+        replyDraft: view.replyDraft ? draftView(view.replyDraft) : null,
         mailboxState: view.mailboxState,
         folderId: view.folderId,
         hasIncoming: view.hasIncoming,
         hasOutgoing: view.hasOutgoing,
+        translationEnabled: aiFeatureEnabled("translation"),
         messageCount: view.messageCount,
         unreadCount: view.unreadCount,
         nextCursor: view.next ? encodeConversationCursor(view.next) : null,
         messages,
+      });
+    }
+  )
+  .get(
+    "/messages/:id/forward-source",
+    oauthScope(MAIL_READ_SCOPE),
+    zValidator("query", mailboxQuerySchema),
+    async (c) => {
+      const { mailboxId } = c.req.valid("query");
+
+      if (!(await accessibleMailbox(c, mailboxId, "read"))) {
+        return apiError(c, 403, "FORBIDDEN", "Mailbox access is required");
+      }
+
+      const view = await mailboxStub(c.env, mailboxId).getMessageSenderView(
+        c.req.param("id")
+      );
+
+      if (!view) {
+        return apiError(c, 404, "NOT_FOUND", "Forwarded message not found");
+      }
+
+      const { email } = view;
+
+      const [identity, workspaceBlocks] = await Promise.all([
+        cachedWorkspaceIdentity(c.env.DB),
+        cachedWorkspaceBlockPatterns(c.env.DB),
+      ]);
+
+      return c.json({
+        ok: true as const,
+        message: {
+          ...messagePreview(email),
+          attachments: email.attachmentsJson.map(({ id, filename, size }) => ({
+            id,
+            filename,
+            size,
+          })),
+          security: emailSecurity(email, identity, view.history, {
+            ...view.safety,
+            workspaceBlocks,
+          }),
+        },
       });
     }
   )
@@ -1407,21 +1589,27 @@ export const mailRoutes = new Hono<AppEnv>()
         return apiError(c, 403, "FORBIDDEN", "Mailbox access is required");
       }
 
-      const version = await timed(c, "do", "read", async () => {
-        const updated = await mailboxStub(c.env, mailboxId).setMessageRead(
+      const updated = await timed(c, "do", "read", async () => {
+        const result = await mailboxStub(c.env, mailboxId).setMessageRead(
           user.id,
           c.req.param("id"),
           c.req.valid("json").isRead
         );
 
-        return updated ? updated.version : null;
+        return result
+          ? { previousVersion: result.previousVersion, version: result.version }
+          : null;
       });
 
-      if (version === null) {
+      if (!updated) {
         return apiError(c, 404, "NOT_FOUND", "Message not found");
       }
 
-      return c.json({ ok: true as const, version });
+      return c.json({
+        ok: true as const,
+        previousVersion: updated.previousVersion,
+        version: updated.version,
+      });
     }
   )
   .post(
@@ -1578,11 +1766,10 @@ export const mailRoutes = new Hono<AppEnv>()
         return apiError(c, 403, "FORBIDDEN", "Mailbox access is required");
       }
 
-      const message = await mailboxStub(c.env, mailboxId).getEmail(
-        c.req.param("messageId")
-      );
+      const messageId = c.req.param("messageId");
+      const key = await mailboxStub(c.env, mailboxId).getRawMimeKey(messageId);
 
-      if (!message?.rawMimeR2Key) {
+      if (!key) {
         return apiError(c, 404, "NOT_FOUND", "Original message not found");
       }
 
@@ -1590,7 +1777,7 @@ export const mailRoutes = new Hono<AppEnv>()
 
       const object = await getStoredObject(
         c.env.MAIL_STORAGE,
-        message.rawMimeR2Key,
+        key,
         requestedRange
       );
 
@@ -1600,7 +1787,7 @@ export const mailRoutes = new Hono<AppEnv>()
 
       return storedObjectResponse({
         object,
-        contentDisposition: `inline; filename*=UTF-8''${encodeURIComponent(`${message.id}.eml`)}`,
+        contentDisposition: `inline; filename*=UTF-8''${encodeURIComponent(`${messageId}.eml`)}`,
         contentType: "text/plain; charset=utf-8",
         totalBytes: object.size,
         rangeRequested: Boolean(requestedRange),
@@ -1815,7 +2002,7 @@ export const mailRoutes = new Hono<AppEnv>()
         return apiError(c, 404, "NOT_FOUND", "Outgoing message not found");
       }
 
-      const resent = await stub.resendOutgoing(message.id);
+      const resent = await stub.resendOutgoing(message.id, c.req.url);
 
       if (!resent) {
         return apiError(
@@ -1830,7 +2017,6 @@ export const mailRoutes = new Hono<AppEnv>()
         env: c.env,
         mailboxId,
         email: resent,
-        defer: (task) => c.executionCtx.waitUntil(task),
       });
 
       return c.json({
@@ -1865,230 +2051,105 @@ export const mailRoutes = new Hono<AppEnv>()
         return apiError(c, 429, "RATE_LIMITED", "Too many attachment checks");
       }
 
-      try {
-        let subject = input.kind === "compose" ? input.subject : "";
-        let related: Email | null = null;
-        let forwarded: Email | null = null;
-        let includeRelatedContext = false;
+      let subject = input.kind === "compose" ? input.subject : "";
+      let related: Email | null = null;
+      let forwarded: Email | null = null;
+      let includeRelatedContext = false;
 
-        if (input.kind === "forward") {
-          const context = await resolveForwardContext({
-            env: c.env,
-            mailboxId: input.mailboxId,
-            sourceEmailId: input.sourceEmailId,
-          });
-
-          forwarded = context.source;
-          subject = context.subject;
-        } else if (input.kind === "reply") {
-          const context = await resolveReplyContext({
-            env: c.env,
-            mailboxId: input.mailboxId,
-            ownAddress: access.address,
-            sourceEmailId: input.sourceEmailId,
-            mode: input.mode,
-            cc: input.cc,
-            bcc: input.bcc,
-          });
-
-          related = context.source;
-          subject = context.subject;
-          includeRelatedContext = context.includeRelatedContext;
-        }
-
-        const result = await preflightOutgoingAttachments({
+      if (input.kind === "forward") {
+        const context = await resolveForwardContext({
           env: c.env,
-          compose: {
-            mailboxId: input.mailboxId,
-            userId: user.id,
-            subject,
-            bodyText: input.bodyText,
-            bodyHtml: input.bodyHtml,
-            attachments: input.attachments,
-          },
-          related,
-          forwarded,
-          includeRelatedContext,
+          mailboxId: input.mailboxId,
+          sourceEmailId: input.sourceEmailId,
         });
 
-        return c.json({ ok: true as const, ...result });
-      } catch (error) {
-        return outgoingFailure(c, error);
+        forwarded = context.source;
+        subject = context.subject;
+      } else if (input.kind === "reply") {
+        const context = await resolveReplyContext({
+          env: c.env,
+          mailboxId: input.mailboxId,
+          ownAddress: access.address,
+          sourceEmailId: input.sourceEmailId,
+          mode: input.mode,
+          cc: input.cc,
+          bcc: input.bcc,
+        });
+
+        related = context.source;
+        subject = context.subject;
+        includeRelatedContext = context.includeRelatedContext;
       }
+
+      const message = await withSignature({
+        env: c.env,
+        sender: user,
+        mailbox: access,
+        kind: input.kind === "compose" ? "new" : "reply",
+        message: input,
+      });
+
+      const result = await preflightOutgoingAttachments({
+        env: c.env,
+        compose: {
+          mailboxId: input.mailboxId,
+          userId: user.id,
+          subject,
+          bodyText: message.bodyText,
+          bodyHtml: message.bodyHtml,
+          inlineImages: message.inlineImages,
+          attachments: message.attachments,
+          forwardedAttachmentIds:
+            input.kind === "forward" ? input.forwardedAttachmentIds : undefined,
+        },
+        related,
+        forwarded,
+        includeRelatedContext,
+      });
+
+      return c.json({ ok: true as const, ...result });
     }
   )
   .post(
     "/messages",
     oauthScope(MAIL_SEND_SCOPE),
     zValidator("json", composeSchema),
-    async (c) => {
-      const { draftId, ...body } = c.req.valid("json");
-      const access = await accessibleMailbox(c, body.mailboxId, "send");
+    (c) => {
+      const message = c.req.valid("json");
 
-      if (!access) {
-        return apiError(c, 403, "FORBIDDEN", "Send access is required");
-      }
-
-      try {
-        const input = await withSignature({
-          env: c.env,
-          sender: c.get("user"),
-          mailbox: access,
-          kind: "new",
-          message: body,
-        });
-
-        const submission = await submitOutgoing({
-          env: c.env,
-          requestUrl: c.req.url,
-          compose: {
-            ...input,
-            userId: c.get("user").id,
-          },
-          conversationId: createId("conv"),
-          related: null,
-          forwarded: null,
-          includeRelatedContext: false,
-          fromAddress: access.address,
-          fromName: access.displayName,
-          defer: (task) => c.executionCtx.waitUntil(task),
-        });
-
-        await discardSentDraft(c, input.mailboxId, draftId);
-
-        return c.json(
-          outgoingResponse(submission.email, false),
-          submission.inserted ? 201 : 200
-        );
-      } catch (error) {
-        return outgoingFailure(c, error);
-      }
+      return sendRoute(c, { kind: "new", message });
     }
   )
   .post(
     "/messages/:id/replies",
     oauthScope(MAIL_SEND_SCOPE),
     zValidator("json", replySchema),
-    async (c) => {
-      const { draftId, ...body } = c.req.valid("json");
-      const access = await accessibleMailbox(c, body.mailboxId, "send");
+    (c) => {
+      const message = c.req.valid("json");
 
-      if (!access) {
-        return apiError(c, 403, "FORBIDDEN", "Send access is required");
-      }
-
-      try {
-        const input = await withSignature({
-          env: c.env,
-          sender: c.get("user"),
-          mailbox: access,
-          kind: "reply",
-          message: body,
-        });
-
-        const context = await resolveReplyContext({
-          env: c.env,
-          mailboxId: input.mailboxId,
-          ownAddress: access.address,
-          sourceEmailId: c.req.param("id"),
-          mode: input.mode,
-          cc: input.cc,
-          bcc: input.bcc,
-        });
-
-        const submission = await submitOutgoing({
-          env: c.env,
-          requestUrl: c.req.url,
-          compose: {
-            requestId: input.requestId,
-            mailboxId: input.mailboxId,
-            userId: c.get("user").id,
-            ...context.recipients,
-            subject: context.subject,
-            bodyText: input.bodyText,
-            bodyHtml: input.bodyHtml,
-            attachments: input.attachments,
-            inlineImages: input.inlineImages,
-          },
-          conversationId: context.detached
-            ? createId("conv")
-            : context.source.conversationId,
-          related: context.source,
-          forwarded: null,
-          includeRelatedContext: context.includeRelatedContext,
-          // Mail that came through an alias is answered from that alias.
-          fromAddress: context.from?.address ?? access.address,
-          fromName: context.from?.displayName ?? access.displayName,
-          defer: (task) => c.executionCtx.waitUntil(task),
-        });
-
-        await discardSentDraft(c, input.mailboxId, draftId);
-
-        return c.json(
-          outgoingResponse(submission.email, context.detached),
-          submission.inserted ? 201 : 200
-        );
-      } catch (error) {
-        return outgoingFailure(c, error);
-      }
+      return sendRoute(c, {
+        kind: "reply",
+        sourceEmailId: c.req.param("id"),
+        message,
+      });
     }
   )
   .post(
     "/messages/:id/forward",
     oauthScope(MAIL_SEND_SCOPE),
     zValidator("json", forwardSchema),
-    async (c) => {
-      const { draftId, ...body } = c.req.valid("json");
-      const access = await accessibleMailbox(c, body.mailboxId, "send");
+    (c) => {
+      const message = c.req.valid("json");
 
-      if (!access) {
-        return apiError(c, 403, "FORBIDDEN", "Send access is required");
-      }
-
-      try {
-        const input = await withSignature({
-          env: c.env,
-          sender: c.get("user"),
-          mailbox: access,
-          kind: "reply",
-          message: body,
-        });
-
-        const context = await resolveForwardContext({
-          env: c.env,
-          mailboxId: input.mailboxId,
-          sourceEmailId: c.req.param("id"),
-        });
-
-        const submission = await submitOutgoing({
-          env: c.env,
-          requestUrl: c.req.url,
-          compose: {
-            ...input,
-            userId: c.get("user").id,
-            subject: context.subject,
-          },
-          conversationId: createId("conv"),
-          related: null,
-          forwarded: context.source,
-          includeRelatedContext: false,
-          fromAddress: access.address,
-          fromName: access.displayName,
-          defer: (task) => c.executionCtx.waitUntil(task),
-        });
-
-        await discardSentDraft(c, input.mailboxId, draftId);
-
-        return c.json(
-          outgoingResponse(submission.email, false),
-          submission.inserted ? 201 : 200
-        );
-      } catch (error) {
-        return outgoingFailure(c, error);
-      }
+      return sendRoute(c, {
+        kind: "forward",
+        sourceEmailId: c.req.param("id"),
+        message,
+      });
     }
   )
   .route("/drafts", mailDraftRoutes)
   .route("/", mailSafetyRoutes)
   .route("/", signatureRoutes)
-  .route("/", autoReplyRoutes);
+  .route("/", autoReplyRoutes)
+  .onError(outgoingError);

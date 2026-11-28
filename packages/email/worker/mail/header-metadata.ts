@@ -1,4 +1,3 @@
-import type { InboundAuthentication } from "../../shared/mail-authentication";
 import type { SenderIntel } from "../../shared/mail-sender-intel";
 import type { mailboxStub } from "../mailbox";
 import type { Email } from "../mailbox/schema";
@@ -9,9 +8,7 @@ import {
   storedSenderIntel,
 } from "./sender-intel";
 
-export function headerAuthentication(
-  email: Email
-): InboundAuthentication | null {
+export function headerAuthentication(email: Email) {
   const stored = email.authenticationResultsJson;
 
   return stored?.version === 1 ? stored : null;
@@ -66,7 +63,7 @@ export async function withSenderIntel(
   mailbox: ReturnType<typeof mailboxStub>,
   email: Email,
   context: SenderIntelContext
-): Promise<Email> {
+) {
   if (!senderIntelPending(email)) return email;
   const key = `${mailbox.id.toString()}:${email.id}`;
   let work = inFlight.get(key);

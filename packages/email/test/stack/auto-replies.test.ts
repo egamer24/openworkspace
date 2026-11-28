@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 
 import { required } from "@open-workspace/core/shared";
+import { inboundMessageId } from "@open-workspace/email/worker/mail/inbound.ts";
 import { z } from "zod";
 
 import { sessionCookie } from "./cookies.ts";
@@ -52,7 +53,7 @@ type AddressInput = {
 type AutoReplyMessageBody = { enabled: boolean; html: string; text: string };
 
 type AutoReplyBody = {
-  enabled: boolean;
+  enabled?: boolean;
   startsAt?: string;
   endsAt?: string;
   inside: AutoReplyMessageBody;
@@ -411,9 +412,86 @@ describe("auto-replies", () => {
       )
     ).toEqual([{ mailbox_state: "trash" }]);
 
-    // Given time to run, it still sent nothing.
-    await Bun.sleep(300);
+    // Its delivery finished, auto-reply check included (drainInbound), and
+    // sent nothing.
     expect(await answered(primaryId)).toEqual([]);
+  });
+
+  it("never answer an unreadable message, also when its delivery is finished again", async () => {
+    const id = `delivery_${crypto.randomUUID()}`;
+    const rawObjectKey = `test/${id}/raw.eml`;
+
+    await env.MAIL_STORAGE.put(
+      rawObjectKey,
+      [
+        "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=outside.test policy.dmarc=reject; spf=pass smtp.mailfrom=unread@outside.test",
+        "From: <unread@outside.test>",
+        "To: admin@example.test",
+        "Subject: Are you around?",
+        `Message-ID: <${id}@outside.test>`,
+        "",
+        "Hello",
+      ].join("\r\n")
+    );
+
+    const box = mailbox(primaryId);
+    // The push queue is down, so finishing the stand-in fails at its
+    // notification and the delivery stays queued.
+    await box.testFake({ push: "fail" });
+
+    try {
+      await box.enqueueInbound({
+        id,
+        mailboxId: primaryId,
+        rawObjectKey,
+        envelopeFrom: "unread@outside.test",
+        envelopeTo: "admin@example.test",
+        receivedAt: Date.now(),
+      });
+      // Every attempt so far got the alarm killed: it is stored unread.
+      await hooks.mailboxSql(
+        primaryId,
+        "UPDATE pending_inbound SET unfinished_attempts = 99 WHERE id = ?",
+        id
+      );
+      await pollUntil(
+        async () => {
+          await hooks.runAlarm(primaryId);
+
+          return box.getEmail(inboundMessageId(id));
+        },
+        { failure: "The stand-in was not stored" }
+      );
+      expect(
+        await hooks.mailboxSql(
+          primaryId,
+          "SELECT id FROM pending_inbound WHERE id = ?",
+          id
+        )
+      ).toEqual([{ id }]);
+    } finally {
+      await box.testFake({});
+    }
+
+    // The next wake finishes the stored stand-in.
+    await hooks.mailboxSql(
+      primaryId,
+      "UPDATE pending_inbound SET next_attempt_at = 0 WHERE id = ?",
+      id
+    );
+    await drainInbound(primaryId);
+    expect(
+      await hooks.mailboxSql(
+        primaryId,
+        "SELECT id FROM pending_inbound WHERE id = ?",
+        id
+      )
+    ).toEqual([]);
+
+    // Its delivery finished, auto-reply check included, and sent nothing.
+    expect(
+      (await answered(primaryId)).map((row) => row.sender_address)
+    ).not.toContain("unread@outside.test");
   });
 
   it("answer by delivery: direct, alias and plus address, not catch-all or list copies", async () => {
@@ -487,6 +565,11 @@ describe("auto-replies", () => {
         },
       },
     });
+
+    // A text-only edit must still validate against the mailbox's current switch.
+    expect(
+      await refused({ inside: message("", true), outside: message("Away") })
+    ).toBe(400);
 
     const image = await call(
       adminCookie,
@@ -581,7 +664,6 @@ describe("auto-replies", () => {
       to: "admin@example.test",
       id: "a2@x",
     });
-    await Bun.sleep(300);
     expect(await answered(primaryId)).toEqual(before);
 
     // The banner's Turn off keeps the messages.

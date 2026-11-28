@@ -3,7 +3,9 @@ import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { toast } from "sonner";
 
+import { composerBodyLimitError } from "../../shared/mail";
 import type { ComposerContent, ComposerEditorHandle } from "./composer-editor";
+import { hasMessageBody } from "./composer-editor-document";
 import { isComposerSessionBusy, isUploadedAsset } from "./composer-session";
 import type { ComposerSession, ComposerSessionPhase } from "./composer-session";
 import { resolveComposerAttachmentPlan } from "./use-composer-attachment-preflight";
@@ -15,13 +17,18 @@ type UploadedAttachment = NonNullable<
   MailSendDraft["uploadedAttachments"]
 >[number];
 
-/** Whether the body holds something the person wrote or added. */
-export function hasAuthoredContent(content: ComposerContent) {
-  return Boolean(
-    content.bodyText.trim() ||
-    content.inlineAssetIds.length ||
-    content.storedImages.length
-  );
+/**
+ * Whether a message has something to send, the one rule every composer
+ * follows: text, an image or a file, beyond what it opened with (a
+ * signature on its own is nothing). `unchanged` says whether it holds only
+ * that opening.
+ */
+export function hasContentToSend(
+  content: ComposerContent,
+  attachments: readonly unknown[],
+  unchanged: () => boolean
+) {
+  return (hasMessageBody(content) || attachments.length > 0) && !unchanged();
 }
 
 /**
@@ -89,6 +96,10 @@ export function useComposerSubmission(input: {
     content: ComposerContent,
     uploadedAttachments: UploadedAttachment[]
   ) => MailSendDraft;
+  draftForSubmission: () => Promise<{
+    identity: { draftId?: string; draftVersion?: number };
+    recover: () => Promise<number>;
+  }>;
   failureLabel: string;
   onSuccess: (result: SubmittedMessage) => void;
 }) {
@@ -120,10 +131,17 @@ export function useComposerSubmission(input: {
     const error = input.missingText(message.content);
 
     if (error) throw new Error(error);
-    const command = input.command(message.content, message.uploadedAttachments);
+
+    const { identity, recover } = await input.draftForSubmission();
+
+    const command = {
+      ...input.command(message.content, message.uploadedAttachments),
+      ...identity,
+    };
 
     return {
       assetIds: message.assetIds,
+      recover,
       command,
       submissionKey: JSON.stringify(command),
     };
@@ -134,7 +152,9 @@ export function useComposerSubmission(input: {
 
     const validationError =
       input.validate() ??
-      (content ? input.missingText(content) : input.failureLabel);
+      (content
+        ? (composerBodyLimitError(content) ?? input.missingText(content))
+        : input.failureLabel);
 
     if (validationError) {
       toast.error(validationError);
@@ -188,14 +208,34 @@ export function useComposerSubmission(input: {
         withMailSendRequestId(prepared.command, requestId)
       );
     } catch (error) {
-      // The continuation can outlive React after a mailbox switch. Session
-      // ownership still has to be released even when no UI remains.
-      input.session.releaseSubmission(
-        !(error instanceof ApiError) || error.status >= 500
-      );
+      const unconfirmed = !(error instanceof ApiError) || error.status >= 500;
 
-      if (!mounted.current) return;
-      toast.error(error instanceof Error ? error.message : input.failureLabel);
+      const message =
+        error instanceof Error ? error.message : input.failureLabel;
+
+      if (!mounted.current && !unconfirmed) {
+        // Closing keeps submitted uploads alive until the draft has copied them.
+        await prepared.recover().then(
+          () =>
+            toast.error(message, { description: "Message saved in Drafts." }),
+          (cause: unknown) =>
+            toast.error(message, {
+              description:
+                cause instanceof Error
+                  ? `Could not save the draft: ${cause.message}`
+                  : "Could not save the draft.",
+            })
+        );
+      } else {
+        toast.error(message, {
+          description:
+            unconfirmed && !mounted.current
+              ? "Delivery could not be confirmed. Check Sent before sending again."
+              : undefined,
+        });
+      }
+
+      input.session.releaseSubmission(unconfirmed);
 
       return;
     }

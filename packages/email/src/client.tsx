@@ -21,8 +21,16 @@ import { MANAGE_BLOCKED_SENDERS } from "../shared/permissions";
 import { emailWebhookEvents } from "../shared/webhooks";
 import { ForwardDestinations } from "./admin/forward-destinations";
 import { prefetchMail } from "./mail/mail-prefetch";
-import { loadSanitizer } from "./mail/mail-queries";
+import { loadSanitizer, mailboxesQuery } from "./mail/mail-queries";
 import { seedMail } from "./mail/mail-seed";
+import {
+  adminBlockedSendersQuery,
+  autoReplyMailboxesQuery,
+  mailArchiveQuery,
+  notificationPreferencesQuery,
+  pushConfigQuery,
+  signatureQuery,
+} from "./settings/settings-queries";
 
 import "./mail/mail-layout.css";
 
@@ -82,44 +90,56 @@ const mail: ClientModule = {
       label: "Notifications",
       description: "New mail alerts for this device and your mailboxes.",
       Icon: Bell,
-      Component: lazy(() =>
-        import("./settings/notifications-page").then((module) => ({
-          default: module.NotificationsSettings,
-        }))
+      ...preloadable(() =>
+        import("./settings/notifications-page").then(
+          (module) => module.NotificationsSettings
+        )
       ),
+      prefetch: (queryClient) => {
+        void queryClient.prefetchQuery(pushConfigQuery);
+        void queryClient.prefetchQuery(notificationPreferencesQuery);
+      },
     },
     {
       id: "signature",
       label: "Signature",
       description: "Added to messages you send from your own mailboxes.",
       Icon: PenLine,
-      Component: lazy(() =>
-        import("./settings/signature-page").then((module) => ({
-          default: module.SignatureSettings,
-        }))
+      ...preloadable(() =>
+        import("./settings/signature-page").then(
+          (module) => module.SignatureSettings
+        )
       ),
+      prefetch: (queryClient) => {
+        void queryClient.prefetchQuery(signatureQuery);
+        void queryClient.prefetchQuery(mailboxesQuery());
+      },
     },
     {
       id: "auto-reply",
       label: "Auto-reply",
       description: "Answer incoming mail automatically while you're away.",
       Icon: Plane,
-      Component: lazy(() =>
-        import("./settings/auto-reply-page").then((module) => ({
-          default: module.AutoReplySettings,
-        }))
+      ...preloadable(() =>
+        import("./settings/auto-reply-page").then(
+          (module) => module.AutoReplySettings
+        )
       ),
+      prefetch: (queryClient) =>
+        void queryClient.prefetchQuery(autoReplyMailboxesQuery),
     },
     {
       id: "mail-apps",
       label: "Mail apps",
       description: "Connect a JMAP mail app with your account.",
       Icon: MonitorSmartphone,
-      Component: lazy(() =>
-        import("./settings/mail-apps-page").then((module) => ({
-          default: module.MailAppsSettings,
-        }))
+      ...preloadable(() =>
+        import("./settings/mail-apps-page").then(
+          (module) => module.MailAppsSettings
+        )
       ),
+      prefetch: (queryClient) =>
+        void queryClient.prefetchQuery(mailboxesQuery()),
     },
   ],
   admin: [
@@ -131,11 +151,13 @@ const mail: ClientModule = {
       title: "Blocked senders",
       description:
         "Addresses and domains blocked for every mailbox in the workspace.",
-      Component: lazy(() =>
-        import("./admin/blocked-senders").then((module) => ({
-          default: module.BlockedSenders,
-        }))
+      ...preloadable(() =>
+        import("./admin/blocked-senders").then(
+          (module) => module.BlockedSenders
+        )
       ),
+      prefetch: (queryClient) =>
+        void queryClient.prefetchQuery(adminBlockedSendersQuery),
     },
     {
       id: "mail-archive",
@@ -145,11 +167,11 @@ const mail: ClientModule = {
       title: "Mail archive",
       description:
         "A write-once copy of every message the workspace receives and sends.",
-      Component: lazy(() =>
-        import("./admin/mail-archive").then((module) => ({
-          default: module.MailArchive,
-        }))
+      ...preloadable(() =>
+        import("./admin/mail-archive").then((module) => module.MailArchive)
       ),
+      prefetch: (queryClient) =>
+        void queryClient.prefetchQuery(mailArchiveQuery),
     },
   ],
   teamAddress: [

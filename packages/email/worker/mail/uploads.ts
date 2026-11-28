@@ -1,9 +1,11 @@
 import type { AppEnv } from "@open-workspace/core/module";
 import { createId } from "@open-workspace/core/module";
+import { waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 
 import { MAX_COMPOSER_ATTACHMENT_BYTES } from "../../shared/mail";
 import { signR2PutUrl } from "./r2-presigned-urls";
+import { mailboxPrefix } from "./storage-keys";
 
 type Bindings = AppEnv["Bindings"];
 
@@ -86,7 +88,7 @@ export function draftFileKey(
   userId: string,
   uploadId: string
 ) {
-  return `mailboxes/${mailboxId}/drafts/${userId}/${uploadId}`;
+  return `${mailboxPrefix(mailboxId)}drafts/${userId}/${uploadId}`;
 }
 
 const draftFileMetaSchema = z.object({
@@ -100,7 +102,7 @@ async function loadDraftFile(input: {
   mailboxId: string;
   userId: string;
   uploadId: string;
-}): Promise<UploadedAttachment | null> {
+}) {
   const r2Key = draftFileKey(input.mailboxId, input.userId, input.uploadId);
   const object = await input.env.MAIL_STORAGE.head(r2Key);
   const meta = draftFileMetaSchema.safeParse(object?.customMetadata);
@@ -184,6 +186,50 @@ async function readUploadMeta(env: Bindings, metadataKey: string) {
   }
 }
 
+/** An attachment already held by this mailbox becomes a private, expiring composer upload. */
+export async function copyAttachmentToUpload(
+  input: UploadRef & {
+    sourceKey: string;
+    filename: string;
+    contentType: string;
+    size: number;
+  }
+) {
+  if (input.size <= 0 || input.size > MAX_COMPOSER_ATTACHMENT_BYTES) {
+    throw new UploadValidationError(
+      "Attachment size is outside the composer limits"
+    );
+  }
+
+  const keys = composerUploadKeys(
+    input.mailboxId,
+    input.userId,
+    input.uploadId
+  );
+
+  const contentType =
+    input.contentType.trim().slice(0, 255) || "application/octet-stream";
+
+  await copyStoredAttachmentToMessage({
+    env: input.env,
+    sourceKey: input.sourceKey,
+    destinationKey: keys.immutable,
+    contentType,
+  });
+  await putUploadMeta({
+    env: input.env,
+    metadataKey: keys.metadata,
+    meta: {
+      finalizedAt: Date.now(),
+      uploadedBy: input.userId,
+      mailboxId: input.mailboxId,
+      size: input.size,
+      filename: input.filename.trim().slice(0, 255) || "attachment",
+      contentType,
+    },
+  });
+}
+
 export async function createComposerUploadIntent(input: {
   env: Bindings;
   mailboxId: string;
@@ -191,7 +237,7 @@ export async function createComposerUploadIntent(input: {
   filename: string;
   contentType: string;
   size: number;
-}): Promise<ComposerUploadIntent> {
+}) {
   if (input.size <= 0) {
     throw new UploadValidationError("Attachment file is empty");
   }
@@ -393,45 +439,12 @@ function assertUploadOwner(
   return meta;
 }
 
-export async function loadComposerUploadMetadata(input: {
-  env: Bindings;
-  mailboxId: string;
-  userId: string;
-  uploadId: string;
-}): Promise<UploadedAttachment> {
-  const keys = composerUploadKeys(
-    input.mailboxId,
-    input.userId,
-    input.uploadId
-  );
-
-  const stored = await readUploadMeta(input.env, keys.metadata);
-
-  // A reopened draft's upload may have expired; its draft still holds it.
-  if (!stored) {
-    const held = await loadDraftFile(input);
-
-    if (held) return held;
-  }
-
-  const meta = assertUploadOwner(stored, input.userId, input.mailboxId);
-
-  return {
-    id: input.uploadId,
-    r2Key: meta.finalizedAt === null ? keys.staging : keys.immutable,
-    filename: meta.filename,
-    contentType: meta.contentType,
-    size: meta.size,
-  };
-}
-
 export async function finalizeComposerUpload(input: {
   env: Bindings;
   mailboxId: string;
   userId: string;
   uploadId: string;
-  defer?: (task: Promise<unknown>) => void;
-}): Promise<UploadedAttachment> {
+}) {
   const keys = composerUploadKeys(
     input.mailboxId,
     input.userId,
@@ -446,7 +459,7 @@ export async function finalizeComposerUpload(input: {
 
   if (meta.finalizedAt !== null) {
     const upload = await loadComposerUpload(input);
-    await cleanupStagingAfterFinalization(input, keys.staging);
+    cleanupStagingAfterFinalization(input.env, keys.staging);
 
     return upload;
   }
@@ -501,11 +514,10 @@ async function completeComposerUploadFinalization(
     mailboxId: string;
     userId: string;
     uploadId: string;
-    defer?: (task: Promise<unknown>) => void;
   },
   keys: ReturnType<typeof composerUploadKeys>,
   meta: UploadMeta
-): Promise<UploadedAttachment> {
+) {
   await putUploadMeta({
     env: input.env,
     metadataKey: keys.metadata,
@@ -514,7 +526,7 @@ async function completeComposerUploadFinalization(
       finalizedAt: Date.now(),
     },
   });
-  await cleanupStagingAfterFinalization(input, keys.staging);
+  cleanupStagingAfterFinalization(input.env, keys.staging);
 
   return {
     id: input.uploadId,
@@ -525,17 +537,9 @@ async function completeComposerUploadFinalization(
   };
 }
 
-function cleanupStagingAfterFinalization(
-  input: {
-    env: Bindings;
-    defer?: (task: Promise<unknown>) => void;
-  },
-  key: string
-) {
-  const cleanup = deleteStagingObject(input.env, key);
-
-  if (input.defer) input.defer(cleanup);
-  else return cleanup;
+/** The staging copy goes after the response (`waitUntil`). */
+function cleanupStagingAfterFinalization(env: Bindings, key: string) {
+  waitUntil(deleteStagingObject(env, key));
 }
 
 async function deleteStagingObject(env: Bindings, key: string) {
@@ -547,74 +551,103 @@ async function deleteStagingObject(env: Bindings, key: string) {
   }
 }
 
-export async function loadComposerUpload(input: {
+type UploadRef = {
   env: Bindings;
   mailboxId: string;
   userId: string;
   uploadId: string;
-}): Promise<UploadedAttachment> {
+};
+
+/**
+ * The one way to find an upload's bytes: the uploaded file, else the copy
+ * a draft keeps of it (a reopened or restored draft whose upload expired).
+ * Found by the file, not its metadata: metadata outliving its file goes to
+ * the draft's copy, and a draft's copy needs no metadata. `meta` is the
+ * upload's own metadata when the bytes are the upload's.
+ */
+async function locateComposerUpload(
+  input: UploadRef,
+  options: { unfinished: boolean }
+) {
   const keys = composerUploadKeys(
     input.mailboxId,
     input.userId,
     input.uploadId
   );
 
-  const [object, meta] = await Promise.all([
+  const [object, stored] = await Promise.all([
     input.env.MAIL_STORAGE.head(keys.immutable),
     readUploadMeta(input.env, keys.metadata),
   ]);
 
-  if (!object || !meta || meta.finalizedAt === null) {
-    // A reopened draft's upload may have expired; its draft still holds it.
-    const held = meta ? null : await loadDraftFile(input);
+  const meta =
+    stored?.uploadedBy === input.userId && stored.mailboxId === input.mailboxId
+      ? stored
+      : null;
 
-    if (held) return held;
-    throw new UploadValidationError("Attachment upload was not found");
+  const own = (found: UploadMeta, r2Key: string, size: number) => ({
+    upload: {
+      id: input.uploadId,
+      r2Key,
+      filename: found.filename,
+      contentType: found.contentType,
+      size,
+    },
+    meta: found,
+  });
+
+  if (meta && object && meta.finalizedAt !== null) {
+    if (object.size <= 0 || object.size !== meta.size) {
+      throw new UploadValidationError("Attachment upload is incomplete");
+    }
+
+    if (object.size > MAX_COMPOSER_ATTACHMENT_BYTES) {
+      throw new UploadValidationError("Attachment upload is invalid");
+    }
+
+    return own(meta, keys.immutable, object.size);
   }
 
-  if (meta.uploadedBy !== input.userId || meta.mailboxId !== input.mailboxId) {
-    throw new UploadValidationError("Attachment upload was not found");
+  // Not sealed yet: its metadata says what it will be (preflight).
+  if (meta && meta.finalizedAt === null && options.unfinished) {
+    return own(meta, keys.staging, meta.size);
   }
 
-  if (object.size <= 0 || object.size !== meta.size) {
-    throw new UploadValidationError("Attachment upload is incomplete");
-  }
+  const held = await loadDraftFile(input);
 
-  if (object.size > MAX_COMPOSER_ATTACHMENT_BYTES) {
-    throw new UploadValidationError("Attachment upload is invalid");
-  }
+  if (held) return { upload: held, meta: null };
+  throw new UploadValidationError("Attachment upload was not found");
+}
 
-  return {
-    id: input.uploadId,
-    r2Key: keys.immutable,
-    filename: meta.filename,
-    contentType: meta.contentType,
-    size: object.size,
-  };
+/**
+ * A finished upload's bytes (see `locateComposerUpload`); `unfinished` also
+ * takes one whose bytes aren't sealed yet, at its staging key.
+ */
+export async function loadComposerUpload(
+  input: UploadRef,
+  options?: { unfinished: boolean }
+) {
+  const unfinished = options?.unfinished ?? false;
+
+  return (await locateComposerUpload(input, { unfinished })).upload;
 }
 
 /**
  * Sets the name and type a finished upload is sent with, for clients that
- * upload bytes first and describe them when composing (JMAP).
+ * upload bytes first and describe them when composing (JMAP). A draft's
+ * copy keeps the name it has.
  */
-export async function describeComposerUpload(input: {
-  env: Bindings;
-  mailboxId: string;
-  userId: string;
-  uploadId: string;
-  filename: string;
-  contentType: string;
-}) {
+export async function describeComposerUpload(
+  input: UploadRef & { filename: string; contentType: string }
+) {
+  const { meta } = await locateComposerUpload(input, { unfinished: false });
+
+  if (!meta) return;
+
   const keys = composerUploadKeys(
     input.mailboxId,
     input.userId,
     input.uploadId
-  );
-
-  const meta = assertUploadOwner(
-    await readUploadMeta(input.env, keys.metadata),
-    input.userId,
-    input.mailboxId
   );
 
   await putUploadMeta({

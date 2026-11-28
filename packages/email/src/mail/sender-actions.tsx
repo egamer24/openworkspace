@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { toast } from "sonner";
 
+import type { ConversationPlace } from "../../shared/mail";
 import { FilterMessagesDialog } from "./mailbox-rules";
 import {
   BlockSenderDialog,
@@ -9,10 +10,10 @@ import {
 } from "./sender-dialogs";
 import type { Mailbox, MessageDetail } from "./types";
 import {
-  useNotSpam,
   useReportMessage,
   useTrustSender,
   useUnblockSender,
+  useUndoSpamDecision,
 } from "./use-mail-safety";
 
 type SenderDialogKind = "unsubscribe" | "block" | "filter";
@@ -20,42 +21,55 @@ type SenderDialogKind = "unsubscribe" | "block" | "filter";
 /**
  * Sender-level actions (unsubscribe, block, filter, report, trust) and their
  * confirmation dialogs, shared by the message menus and the command bar.
+ * Report spam here is a message's, from its menu; the bar reports or
+ * clears the whole conversation as a selection does (`useConversationActions`).
  */
 export function useSenderActions({
   mailbox,
-  onLeaveConversation,
-  onOpenConversation,
+  onPlaces,
 }: {
   mailbox?: Mailbox;
-  /** Called after an action moved the open conversation out of the current folder. */
-  onLeaveConversation: () => void;
-  /** Called with the conversation a message rejoined (Not spam) and its folder, to open it instead. */
-  onOpenConversation: (conversationId: string, folder: string) => void;
+  /** What an action did to conversations, for the view to follow (`followOwnChange`). */
+  onPlaces: (places: readonly ConversationPlace[]) => void;
 }) {
   const [dialog, setDialog] = useState<{
     kind: SenderDialogKind;
     message: MessageDetail;
     open: boolean;
+    /** Counts the openings, so each starts a fresh dialog, its choices unset. */
+    opening: number;
   } | null>(null);
 
   const report = useReportMessage();
+  const undo = useUndoSpamDecision();
   const unblock = useUnblockSender();
   const trust = useTrustSender();
-  const notSpam = useNotSpam();
 
   function setOpen(open: boolean) {
     setDialog((current) => current && { ...current, open });
   }
 
+  /** Report spam of one message, and its sender's others in the thread. */
   function reportSpam(message: MessageDetail) {
     if (!mailbox) return;
+    const mailboxId = mailbox.id;
     report.mutate(
-      { mailboxId: mailbox.id, messageId: message.id },
+      { mailboxId, messageId: message.id },
       {
-        onSuccess: (result) => {
-          toast.success("Reported as spam");
+        onSuccess: ({ places, undoId }) => {
+          if (undoId) {
+            toast.success("Reported as spam", {
+              duration: 8000,
+              action: {
+                label: "Undo",
+                onClick: () => undo.mutate({ mailboxId, undoId }),
+              },
+            });
+          } else {
+            toast.warning("There was no mail to report here any more");
+          }
 
-          if (result.moved) onLeaveConversation();
+          onPlaces(places);
         },
         onError: (error) => toast.error(error.message),
       }
@@ -87,30 +101,9 @@ export function useSenderActions({
     );
   }
 
-  function markNotSpam(message: MessageDetail) {
-    if (!mailbox) return;
-    notSpam.mutate(
-      { mailboxId: mailbox.id, messageId: message.id },
-      {
-        onSuccess: (result) => {
-          toast.success(
-            `${result.rejoined ? "Moved back to its conversation" : "Moved to Inbox"}. Mail from ${message.fromAddress} won't be treated as spam.`
-          );
-
-          if (result.rejoined) {
-            onOpenConversation(result.conversationId, result.folder);
-          } else {
-            onLeaveConversation();
-          }
-        },
-        onError: (error) => toast.error(error.message),
-      }
-    );
-  }
-
   const dialogs =
     dialog && mailbox ? (
-      <>
+      <Fragment key={dialog.opening}>
         {dialog.kind === "unsubscribe" && (
           <UnsubscribeDialog
             message={dialog.message}
@@ -125,7 +118,7 @@ export function useSenderActions({
             mailbox={mailbox}
             open={dialog.open}
             onOpenChange={setOpen}
-            onMoved={onLeaveConversation}
+            onMoved={onPlaces}
           />
         )}
         {dialog.kind === "filter" && (
@@ -136,21 +129,21 @@ export function useSenderActions({
             onOpenChange={setOpen}
           />
         )}
-      </>
+      </Fragment>
     ) : null;
 
   return {
     open: (kind: SenderDialogKind, message: MessageDetail) =>
-      setDialog({ kind, message, open: true }),
+      setDialog((current) => ({
+        kind,
+        message,
+        open: true,
+        opening: (current?.opening ?? 0) + 1,
+      })),
     reportSpam,
     unblockSender,
     trustSender,
-    markNotSpam,
-    pending:
-      report.isPending ||
-      unblock.isPending ||
-      trust.isPending ||
-      notSpam.isPending,
+    pending: report.isPending || unblock.isPending || trust.isPending,
     dialogs,
   };
 }

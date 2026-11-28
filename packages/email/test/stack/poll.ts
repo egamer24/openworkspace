@@ -12,7 +12,7 @@ export async function pollUntil<T>(
     intervalMs = 50,
     failure,
   }: { timeoutMs?: number; intervalMs?: number; failure: string }
-): Promise<T> {
+) {
   const value = await poll(attempt, Boolean, {
     timeout: timeoutMs,
     interval: intervalMs,

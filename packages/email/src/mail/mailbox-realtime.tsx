@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
 import { parseMailboxRealtimeUpdate } from "../../shared/mail";
+import { parseMailPath } from "../../shared/mail-path";
 import { noteMailboxVersion, watchMailboxVersions } from "./mail-query-cache";
 import { useMailboxes } from "./use-mail-data";
 
@@ -27,21 +28,12 @@ function realtimeUrl(mailboxId: string, visibility: "visible" | "hidden") {
   return url;
 }
 
+/** The mailbox the page shows: any of its folders or conversations, or the first at the root. */
 function mailboxFromPath(pathname: string, mailboxIds: string[]) {
   if (pathname === "/") return mailboxIds[0] ?? null;
-  const match = /^\/mail\/([^/]+)\/?$/u.exec(pathname);
+  const mailboxId = parseMailPath(pathname)?.mailboxId;
 
-  const encoded = match?.[1];
-
-  if (encoded === undefined) return null;
-
-  try {
-    const mailboxId = decodeURIComponent(encoded);
-
-    return mailboxIds.includes(mailboxId) ? mailboxId : null;
-  } catch {
-    return null;
-  }
+  return mailboxId && mailboxIds.includes(mailboxId) ? mailboxId : null;
 }
 
 export function MailboxRealtimeConnections() {

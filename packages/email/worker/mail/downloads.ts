@@ -1,10 +1,6 @@
-import {
-  createDb,
-  mailboxes,
-  hashToken,
-  apiError,
-} from "@open-workspace/core/module";
+import { createDb, hashToken, apiError } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 

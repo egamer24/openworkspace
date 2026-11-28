@@ -1,8 +1,9 @@
 import type { z } from "zod";
 
 import { isComposerInlineImageContentType } from "../../shared/mail";
+import { escapeHtml } from "../../shared/mail-html";
+import { MAX_RICH_IMAGE_BYTES } from "../../shared/rich-content";
 import type { RichImage, StoredImageRef } from "../../shared/rich-content";
-import { escapeHtml } from "./outbound-content";
 import type { richContentFields } from "./schemas";
 import {
   copyStoredAttachmentToMessage,
@@ -20,9 +21,6 @@ import {
 export type InlineImage = RichImage & { r2Key: string };
 
 export type RichContentInput = z.infer<z.ZodObject<typeof richContentFields>>;
-
-/** An image saved with rich content stays small: it goes out with every message. */
-const MAX_RICH_IMAGE_BYTES = 1_000_000;
 
 function referencedImages<T extends { contentId: string }>(
   html: string,
@@ -51,7 +49,7 @@ export function storeRichImages(input: {
   prefix: string;
   previous: readonly RichImage[];
   content: RichContentInput;
-}): Promise<RichImage[]> {
+}) {
   const { content } = input;
 
   return Promise.all(
@@ -122,7 +120,7 @@ export function inlineImages(
   prefix: string,
   html: string,
   images: readonly RichImage[]
-): InlineImage[] {
+) {
   return referencedImages(html, images).map((image) => ({
     ...image,
     r2Key: `${prefix}${image.contentId}`,
@@ -139,7 +137,7 @@ export function appendRichContent<
   message: T,
   content: { html: string; text: string; images: readonly RichImage[] },
   prefix: string
-): T & { bodyHtml: string; inlineImages: InlineImage[] } {
+) {
   const body = message.bodyText.trimEnd();
 
   const bodyHtml =

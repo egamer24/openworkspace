@@ -139,12 +139,18 @@
   border-top-color: var(--primary);
 }
 
+:is([data-composer-editor-content], .composer-message-body) :is(th, td) {
+  border: 1px solid var(--border);
+  padding: 0.25rem 0.5rem;
+}
+
 /*
   Outgoing composer HTML lives in the app document after a strict allowlist
   sanitizer. These rules restore editor semantics without accepting inline CSS.
 */
 .composer-message-body {
   overflow-wrap: anywhere;
+  overflow-x: auto;
 
   p {
     margin: 0;
@@ -233,4 +239,18 @@
 
 .mail-body {
   overflow-wrap: anywhere;
+}
+
+/* Toasts (Undo among them) sit above the dock, not over its folders; the
+   dock shows below 64rem. */
+@media (width < 64rem) {
+  body:has([data-mail-dock]) [data-sonner-toaster][data-y-position="bottom"] {
+    bottom: calc(4.75rem + env(safe-area-inset-bottom)) !important;
+  }
+}
+
+@media (40rem <= width < 64rem) {
+  body:has([data-mail-dock]) [data-sonner-toaster][data-y-position="bottom"] {
+    bottom: 9.25rem !important;
+  }
 }

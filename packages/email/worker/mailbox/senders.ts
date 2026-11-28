@@ -1,3 +1,6 @@
+import { inJsonList } from "@open-workspace/core/module";
+import { and, desc, eq, sql as query, inArray, isNotNull } from "drizzle-orm";
+
 import { blockPatternsFor } from "../../shared/mail-feedback";
 import type {
   FeedbackLabel,
@@ -5,7 +8,9 @@ import type {
   SenderStatus,
 } from "../../shared/mail-feedback";
 import type { SenderHistory } from "../mail/message-security";
+import { senderFeedback, senders } from "./schema";
 import type { NewEmail } from "./schema";
+import type { MailboxDatabase } from "./support";
 
 function normalized(address: string | null | undefined) {
   const value = address?.trim().toLocaleLowerCase() ?? "";
@@ -20,29 +25,39 @@ function timestamp(value: NewEmail["timelineAt"]) {
   return value instanceof Date ? value.getTime() : Number(value);
 }
 
+/** What writes the sender tables: the Mailbox's database or its transaction. */
+type SenderWriter = Pick<MailboxDatabase, "insert" | "update">;
+
 /**
  * Upserts the correspondent counters for one stored message. Call it inside
  * the transaction that inserted the row so counts never drift from `emails`.
  */
-export function recordCorrespondents(sql: SqlStorage, email: NewEmail) {
-  const at = timestamp(email.timelineAt);
+export function recordCorrespondents(
+  db: Pick<MailboxDatabase, "insert">,
+  email: NewEmail
+) {
+  const at = new Date(timestamp(email.timelineAt));
 
   if (email.direction === "incoming") {
     const sender = normalized(email.fromJson[0]?.address);
 
     if (!sender) return;
-    sql.exec(
-      `insert into senders (address, domain, first_seen_at, last_seen_at, message_count)
-       values (?, ?, ?, ?, 1)
-       on conflict (address) do update set
-         first_seen_at = min(coalesce(first_seen_at, excluded.first_seen_at), excluded.first_seen_at),
-         last_seen_at = max(coalesce(last_seen_at, excluded.last_seen_at), excluded.last_seen_at),
-         message_count = message_count + 1`,
-      sender.address,
-      sender.domain,
-      at,
-      at
-    );
+    db.insert(senders)
+      .values({
+        ...sender,
+        firstSeenAt: at,
+        lastSeenAt: at,
+        messageCount: 1,
+      })
+      .onConflictDoUpdate({
+        target: senders.address,
+        set: {
+          firstSeenAt: query`min(coalesce(${senders.firstSeenAt}, ${at.getTime()}), ${at.getTime()})`,
+          lastSeenAt: query`max(coalesce(${senders.lastSeenAt}, ${at.getTime()}), ${at.getTime()})`,
+          messageCount: query`${senders.messageCount} + 1`,
+        },
+      })
+      .run();
 
     return;
   }
@@ -60,141 +75,166 @@ export function recordCorrespondents(sql: SqlStorage, email: NewEmail) {
   }
 
   for (const [address, domain] of recipients) {
-    sql.exec(
-      `insert into senders (address, domain, outbound_count, last_outbound_at)
-       values (?, ?, 1, ?)
-       on conflict (address) do update set
-         outbound_count = outbound_count + 1,
-         last_outbound_at = max(coalesce(last_outbound_at, excluded.last_outbound_at), excluded.last_outbound_at)`,
-      address,
-      domain,
-      at
-    );
+    db.insert(senders)
+      .values({ address, domain, outboundCount: 1, lastOutboundAt: at })
+      .onConflictDoUpdate({
+        target: senders.address,
+        set: {
+          outboundCount: query`${senders.outboundCount} + 1`,
+          lastOutboundAt: query`max(coalesce(${senders.lastOutboundAt}, ${at.getTime()}), ${at.getTime()})`,
+        },
+      })
+      .run();
   }
 }
 
-type SenderHistoryRow = {
-  address: string;
-  message_count: number;
-  outbound_count: number;
-};
-
-export function senderHistory(sql: SqlStorage, addresses: string[]) {
+export function senderHistory(db: MailboxDatabase, addresses: string[]) {
   const unique = [
     ...new Set(addresses.map((address) => address.toLocaleLowerCase())),
-  ].slice(0, 100);
+  ];
 
-  const result = new Map<string, SenderHistory>();
+  const rows = db
+    .select({
+      address: senders.address,
+      inboundCount: senders.messageCount,
+      outboundCount: senders.outboundCount,
+    })
+    .from(senders)
+    .where(inJsonList(senders.address, unique))
+    .all();
 
-  if (!unique.length) return result;
-
-  const rows = sql
-    .exec<SenderHistoryRow>(
-      `select address, message_count, outbound_count from senders where address in (${unique.map(() => "?").join(", ")})`,
-      ...unique
-    )
-    .toArray();
-
-  for (const row of rows) {
-    result.set(row.address, {
-      inboundCount: Number(row.message_count),
-      outboundCount: Number(row.outbound_count),
-    });
-  }
-
-  return result;
+  return new Map<string, SenderHistory>(
+    rows.map(({ address, ...history }) => [address, history])
+  );
 }
 
-type BlockRow = { address: string; blocked_at: number };
-
 /** The most specific mailbox block covering an address, if any. */
-export function mailboxBlockFor(
-  sql: SqlStorage,
-  address: string
-): SenderBlock | null {
+export function mailboxBlockFor(db: MailboxDatabase, address: string) {
   const patterns = blockPatternsFor(address);
 
   if (!patterns.length) return null;
 
-  const rows = sql
-    .exec<BlockRow>(
-      `select address, blocked_at from senders
-     where blocked_at is not null and address in (${patterns.map(() => "?").join(", ")})`,
-      ...patterns
+  const rows = db
+    .select({ address: senders.address, at: senders.blockedAt })
+    .from(senders)
+    .where(
+      and(isNotNull(senders.blockedAt), inArray(senders.address, patterns))
     )
-    .toArray();
+    .all();
 
-  const pattern = patterns.find((candidate) =>
-    rows.some((row) => row.address === candidate)
+  return firstBlock(
+    address,
+    new Map(rows.map((row) => [row.address, Number(row.at)])),
+    false
   );
-
-  const row = rows.find((candidate) => candidate.address === pattern);
-
-  return row
-    ? blockFromPattern(row.address, Number(row.blocked_at), false)
-    : null;
 }
 
 export function blockFromPattern(
   pattern: string,
   at: number,
   workspace: boolean
-): SenderBlock {
+) {
   return {
     pattern,
     scope: pattern.startsWith("@") ? "domain" : "address",
     workspace,
     at,
-  };
+  } satisfies SenderBlock;
 }
 
-/** First workspace-wide pattern (address before domains) that covers an address. */
-export function workspaceBlockFor(
+/** An exact address wins over its parent domains. */
+function firstBlock(
   address: string,
-  patterns: ReadonlyMap<string, number>
+  patterns: ReadonlyMap<string, number>,
+  workspace: boolean
 ) {
   for (const pattern of blockPatternsFor(address)) {
     const blockedAt = patterns.get(pattern);
 
     if (blockedAt !== undefined) {
-      return blockFromPattern(pattern, blockedAt, true);
+      return blockFromPattern(pattern, blockedAt, workspace);
     }
   }
 
   return null;
 }
 
-type StatusRow = {
-  address: string;
-  trusted_at: number | null;
-  reported_at: number | null;
+/** The addresses a message comes from: its From and its envelope sender. */
+export type MessageSenders = {
+  from: string | null | undefined;
+  envelopeFrom: string | null | undefined;
 };
 
+/**
+ * The block holding a message back: the workspace's (`workspaceBlocks`)
+ * on its From or its envelope sender, else the mailbox's (`mailboxBlock`
+ * looks one address up); null when none. The one rule, for delivery, the
+ * reader, a block that moves existing mail, and what Not spam or a reply
+ * says about a sender.
+ */
+export function senderBlockFor(
+  sender: MessageSenders,
+  workspaceBlocks: ReadonlyMap<string, number>,
+  mailboxBlock: (address: string) => SenderBlock | null
+) {
+  const addresses = [sender.from, sender.envelopeFrom].flatMap((address) => {
+    const value = address?.trim().toLocaleLowerCase() ?? "";
+
+    return value.includes("@") ? [value] : [];
+  });
+
+  for (const address of addresses) {
+    const block = firstBlock(address, workspaceBlocks, true);
+
+    if (block) return block;
+  }
+
+  for (const address of addresses) {
+    const block = mailboxBlock(address);
+
+    if (block) return block;
+  }
+
+  return null;
+}
+
 /** Block, trust and report state of each address in this mailbox (lowercased keys). */
-export function senderStatuses(sql: SqlStorage, addresses: string[]) {
+
+export function senderStatuses(db: MailboxDatabase, addresses: string[]) {
   const unique = [
     ...new Set(addresses.map((address) => address.toLocaleLowerCase())),
-  ].slice(0, 100);
+  ];
 
-  const result = new Map<string, SenderStatus>();
+  // Domain blocks apply to multiple senders; fetch those rows in the same read.
+  const keys = [...unique, ...unique.flatMap(blockPatternsFor)];
 
-  if (!unique.length) return result;
-
-  const rows = sql
-    .exec<StatusRow>(
-      `select address, trusted_at, reported_at from senders where address in (${unique.map(() => "?").join(", ")})`,
-      ...unique
-    )
-    .toArray();
+  const rows = db
+    .select({
+      address: senders.address,
+      blockedAt: senders.blockedAt,
+      trustedAt: senders.trustedAt,
+      reportedAt: senders.reportedAt,
+    })
+    .from(senders)
+    .where(inJsonList(senders.address, keys))
+    .all();
 
   const byAddress = new Map(rows.map((row) => [row.address, row]));
+
+  const blocks = new Map(
+    rows.flatMap((row) =>
+      row.blockedAt ? [[row.address, row.blockedAt.getTime()] as const] : []
+    )
+  );
+
+  const result = new Map<string, SenderStatus>();
 
   for (const address of unique) {
     const row = byAddress.get(address);
     result.set(address, {
-      block: mailboxBlockFor(sql, address),
-      trustedAt: row?.trusted_at == null ? null : Number(row.trusted_at),
-      reportedAt: row?.reported_at == null ? null : Number(row.reported_at),
+      block: firstBlock(address, blocks, false),
+      trustedAt: row?.trustedAt?.getTime() ?? null,
+      reportedAt: row?.reportedAt?.getTime() ?? null,
     });
   }
 
@@ -209,29 +249,24 @@ function patternDomain(pattern: string) {
 
 /** Blocking clears trust: the two decisions are mutually exclusive. */
 export function setSenderBlocked(
-  sql: SqlStorage,
+  db: SenderWriter,
   pattern: string,
-  blocked: boolean,
   now: number
 ) {
-  if (!blocked) {
-    sql.exec("update senders set blocked_at = null where address = ?", pattern);
+  const blockedAt = new Date(now);
 
-    return;
-  }
-
-  sql.exec(
-    `insert into senders (address, domain, blocked_at) values (?, ?, ?)
-     on conflict (address) do update set blocked_at = excluded.blocked_at, trusted_at = null`,
-    pattern,
-    patternDomain(pattern),
-    now
-  );
+  db.insert(senders)
+    .values({ address: pattern, domain: patternDomain(pattern), blockedAt })
+    .onConflictDoUpdate({
+      target: senders.address,
+      set: { blockedAt, trustedAt: null },
+    })
+    .run();
 }
 
 /** Trusting an address also lifts a block on that exact address. */
 export function setSenderTrusted(
-  sql: SqlStorage,
+  db: SenderWriter,
   address: string,
   trusted: boolean,
   now: number
@@ -239,18 +274,23 @@ export function setSenderTrusted(
   const value = address.toLocaleLowerCase();
 
   if (!trusted) {
-    sql.exec("update senders set trusted_at = null where address = ?", value);
+    db.update(senders)
+      .set({ trustedAt: null })
+      .where(eq(senders.address, value))
+      .run();
 
     return;
   }
 
-  sql.exec(
-    `insert into senders (address, domain, trusted_at) values (?, ?, ?)
-     on conflict (address) do update set trusted_at = excluded.trusted_at, blocked_at = null`,
-    value,
-    patternDomain(value),
-    now
-  );
+  const trustedAt = new Date(now);
+
+  db.insert(senders)
+    .values({ address: value, domain: patternDomain(value), trustedAt })
+    .onConflictDoUpdate({
+      target: senders.address,
+      set: { trustedAt, blockedAt: null },
+    })
+    .run();
 }
 
 export type BlockedSenderItem = {
@@ -260,22 +300,31 @@ export type BlockedSenderItem = {
   messageCount: number;
 };
 
-export function listBlockedSenders(sql: SqlStorage): BlockedSenderItem[] {
-  return sql
-    .exec<{ address: string; blocked_at: number; message_count: number }>(
-      "select address, blocked_at, message_count from senders where blocked_at is not null order by blocked_at desc limit 500"
-    )
-    .toArray()
-    .map((row) => ({
-      pattern: row.address,
-      scope: row.address.startsWith("@") ? "domain" : "address",
-      blockedAt: Number(row.blocked_at),
-      messageCount: Number(row.message_count),
-    }));
+export function listBlockedSenders(db: MailboxDatabase) {
+  return db
+    .select({
+      address: senders.address,
+      blockedAt: senders.blockedAt,
+      messageCount: senders.messageCount,
+    })
+    .from(senders)
+    .where(isNotNull(senders.blockedAt))
+    .orderBy(desc(senders.blockedAt))
+    .limit(500)
+    .all()
+    .map(
+      (row) =>
+        ({
+          pattern: row.address,
+          scope: row.address.startsWith("@") ? "domain" : "address",
+          blockedAt: Number(row.blockedAt),
+          messageCount: row.messageCount,
+        }) satisfies BlockedSenderItem
+    );
 }
 
 export function recordSenderFeedback(
-  sql: SqlStorage,
+  db: SenderWriter,
   input: {
     id: string;
     address: string;
@@ -287,60 +336,49 @@ export function recordSenderFeedback(
 ) {
   const address = input.address.toLocaleLowerCase();
   const domain = patternDomain(address);
-  sql.exec(
-    `insert into sender_feedback (id, address, domain, email_id, label, user_id, created_at)
-     values (?, ?, ?, ?, ?, ?, ?)`,
-    input.id,
-    address,
-    domain,
-    input.emailId,
-    input.label,
-    input.userId,
-    input.now
-  );
+  const at = new Date(input.now);
+
+  db.insert(senderFeedback)
+    .values({
+      id: input.id,
+      address,
+      domain,
+      emailId: input.emailId,
+      label: input.label,
+      userId: input.userId,
+      createdAt: at,
+    })
+    .run();
 
   if (input.label === "not_spam") return;
-  sql.exec(
-    `insert into senders (address, domain, reported_at) values (?, ?, ?)
-     on conflict (address) do update set reported_at = excluded.reported_at, trusted_at = null`,
-    address,
-    domain,
-    input.now
-  );
+  db.insert(senders)
+    .values({ address, domain, reportedAt: at })
+    .onConflictDoUpdate({
+      target: senders.address,
+      set: { reportedAt: at, trustedAt: null },
+    })
+    .run();
 }
 
 /**
  * Report history for the classifier: what people in this mailbox said about
  * the sender before. Every label other than "not_spam" counts as a report.
  */
-export function senderFeedbackSummary(sql: SqlStorage, address: string) {
+export function senderFeedbackSummary(db: MailboxDatabase, address: string) {
   const value = address.toLocaleLowerCase();
-  const domain = patternDomain(value);
+  const { label, address: sender } = senderFeedback;
 
-  const rows = sql
-    .exec<{ not_spam: number; same_address: number; count: number }>(
-      `select label = 'not_spam' as not_spam, address = ? as same_address, count(*) as count
-     from sender_feedback where domain = ? group by label = 'not_spam', address = ?`,
-      value,
-      domain,
-      value
-    )
-    .toArray();
+  const [counts] = db
+    .select({
+      spamReports: query<number>`count(*) filter (where ${label} <> 'not_spam' and ${sender} = ${value})`,
+      notSpam: query<number>`count(*) filter (where ${label} = 'not_spam' and ${sender} = ${value})`,
+      domainReports: query<number>`count(*) filter (where ${label} <> 'not_spam')`,
+    })
+    .from(senderFeedback)
+    .where(eq(senderFeedback.domain, patternDomain(value)))
+    .all();
 
-  const count = (notSpam: boolean, sameAddress: boolean) =>
-    rows
-      .filter(
-        (row) =>
-          Boolean(row.not_spam) === notSpam &&
-          (!sameAddress || Boolean(row.same_address))
-      )
-      .reduce((total, row) => total + Number(row.count), 0);
-
-  return {
-    spamReports: count(false, true),
-    notSpam: count(true, true),
-    domainReports: count(false, false),
-  };
+  return counts;
 }
 
 export type SenderFeedbackSummary = ReturnType<typeof senderFeedbackSummary>;

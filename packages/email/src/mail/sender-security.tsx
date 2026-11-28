@@ -4,6 +4,7 @@ import {
   TooltipContent,
   TooltipTrigger,
   cn,
+  useDelayedPending,
 } from "@open-workspace/core/ui";
 import {
   Ban,
@@ -89,18 +90,14 @@ function Muted({ children }: { children: ReactNode }) {
   return <span className="text-muted-foreground">{children}</span>;
 }
 
-function spamhausRow(
-  label: string,
-  check: SpamhausCheck,
-  target: ReactNode
-): [string, ReactNode] {
+function spamhausRow(label: string, check: SpamhausCheck, target: ReactNode) {
   if (check.status !== "ok") {
     return [
       label,
       <Muted>
         {check.error ?? lookupFailure[check.status] ?? "Not checked"}
       </Muted>,
-    ];
+    ] satisfies [string, ReactNode];
   }
 
   if (!check.listings.length) {
@@ -110,7 +107,7 @@ function spamhausRow(
         <Check className="text-success size-3" />
         Not listed <Muted>{target}</Muted>
       </span>,
-    ];
+    ] satisfies [string, ReactNode];
   }
 
   return [
@@ -132,11 +129,11 @@ function spamhausRow(
         </li>
       ))}
     </ul>,
-  ];
+  ] satisfies [string, ReactNode];
 }
 
 /** Rows for the "Sender" section of Show original. */
-export function senderIntelRows(intel: SenderIntel): [string, ReactNode][] {
+export function senderIntelRows(intel: SenderIntel) {
   const rows: [string, ReactNode][] = [];
   const ptrFailure = lookupFailure[intel.ptr.status];
   rows.push([
@@ -334,7 +331,9 @@ export function SenderSecurityBanner({
 }) {
   const warnings = message.security?.warnings ?? [];
   const [first, ...rest] = warnings;
-  const pending = message.senderIntelPending;
+  // A quick check (most are) shows nothing; a slow one says so, and stays
+  // long enough to read.
+  const pending = useDelayedPending(Boolean(message.senderIntelPending));
 
   if (!first) {
     // Blocklist results can still add a warning: say so instead of nothing.

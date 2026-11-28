@@ -1,7 +1,11 @@
 import {
   Button,
   Checkbox,
+  PlaceholderFrame,
+  restoreFocus,
   Skeleton,
+  StaleContent,
+  useDelayedPending,
   ToggleGroup,
   ToggleGroupItem,
   TooltipProvider,
@@ -16,7 +20,7 @@ import {
   RotateCw,
   SearchX,
 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 
 import { DRAFTS_FOLDER_ID } from "../../shared/folder-order";
@@ -120,6 +124,7 @@ function ConversationRow({
 
   return (
     <li
+      data-conversation-id={conversation.conversationId}
       className={cn(
         "mail-row group relative border-b border-(--rule) transition-colors duration-100",
         "before:bg-primary before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:opacity-0",
@@ -160,7 +165,8 @@ function ConversationRow({
             "size-4 rounded-[4px] transition-opacity",
             selecting || selected
               ? "opacity-100"
-              : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+              : // Unseen on a touch screen, it takes no taps from the row.
+                "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:pointer-events-none"
           )}
         />
         {unread && !selecting && !selected && (
@@ -219,7 +225,9 @@ function ConversationRow({
           <span aria-hidden="true" className="mail-dash text-border px-1.5">
             —
           </span>
-          {conversation.preview || "No text preview"}
+          {conversation.searchMatch?.snippet ||
+            conversation.preview ||
+            "No text preview"}
         </span>
       </span>
 
@@ -287,6 +295,24 @@ export function ConversationList({ mail }: { mail: MailController }) {
       : 0;
 
   const hasConversations = conversations.length > 0;
+
+  // What the folder's count says the list holds; a search can't tell.
+  const countedRows = debouncedSearch
+    ? 0
+    : unreadOnly
+      ? unreadInFolder
+      : (activeFolder?.totalCount ?? 0);
+
+  // An empty list being read again while the count says it isn't empty
+  // (data from before a change) waits for its rows: "is empty" would be
+  // wrong for a moment.
+  const awaitingRows =
+    !hasConversations && conversationsQuery.isFetching && countedRows > 0;
+
+  const listWaiting = mail.listLoading || awaitingRows;
+  // A list seen before stays while the next loads (see useConversations): the
+  // skeleton is only for the first, and only if it is slow.
+  const listPlaceholder = useDelayedPending(listWaiting);
   const inDrafts = folder === DRAFTS_FOLDER_ID;
 
   // Resting on a row (pointer or keyboard focus) starts loading it, so a
@@ -296,6 +322,19 @@ export function ConversationList({ mail }: { mail: MailController }) {
   );
 
   useEffect(() => () => clearTimeout(intentTimer.current), []);
+
+  const selectButton = useRef<HTMLButtonElement>(null);
+
+  // Which list the rows are: a search, a filter or a folder's results
+  // replace the list they were typed over as a list of their own, from the
+  // top, not by moving its rows about.
+  const listKey = `${folder}\0${debouncedSearch}\0${unreadOnly}`;
+
+  /** Leaves selection mode; focus, in its toolbar, goes back to Select. */
+  function exitSelection() {
+    restoreFocus(() => selectButton.current);
+    selection.exit();
+  }
 
   function intent(targetId: string, when: "soon" | "now" | null) {
     clearTimeout(intentTimer.current);
@@ -325,21 +364,23 @@ export function ConversationList({ mail }: { mail: MailController }) {
 
   let body: ReactNode;
 
-  if (mail.listLoading) {
+  if (listWaiting || listPlaceholder) {
     body = (
-      <ul aria-busy="true" aria-label="Loading conversations">
-        {Array.from({ length: 12 }, (_, index) => (
-          <li key={index} className="mail-row border-b border-(--rule)">
-            <span className="[grid-area:check]" />
-            <Skeleton className="h-3 w-28 [grid-area:from]" />
-            <Skeleton
-              className="h-3 [grid-area:subject]"
-              style={{ width: `${55 + ((index * 37) % 40)}%` }}
-            />
-            <Skeleton className="h-3 w-9 justify-self-end [grid-area:date]" />
-          </li>
-        ))}
-      </ul>
+      <PlaceholderFrame shown={listPlaceholder}>
+        <ul aria-busy="true" aria-label="Loading conversations">
+          {Array.from({ length: 12 }, (_, index) => (
+            <li key={index} className="mail-row border-b border-(--rule)">
+              <span className="[grid-area:check]" />
+              <Skeleton className="h-3 w-28 [grid-area:from]" />
+              <Skeleton
+                className="h-3 [grid-area:subject]"
+                style={{ width: `${55 + ((index * 37) % 40)}%` }}
+              />
+              <Skeleton className="h-3 w-9 justify-self-end [grid-area:date]" />
+            </li>
+          ))}
+        </ul>
+      </PlaceholderFrame>
     );
   } else if (mail.listError) {
     body = (
@@ -366,7 +407,7 @@ export function ConversationList({ mail }: { mail: MailController }) {
               selecting={selection.active}
               disabled={selection.pending}
               onOpen={() => mail.openConversation(item.conversationId)}
-              onToggle={() => selection.toggle(item.conversationId)}
+              onToggle={() => selection.toggle(item)}
               onIntent={(when) => intent(item.conversationId, when)}
             />
           ))}
@@ -406,7 +447,7 @@ export function ConversationList({ mail }: { mail: MailController }) {
       className="flex min-h-0 flex-1 flex-col"
       onKeyDown={(event) => {
         if (selection.active && !selection.pending && event.key === "Escape") {
-          selection.exit();
+          exitSelection();
         }
       }}
     >
@@ -419,9 +460,10 @@ export function ConversationList({ mail }: { mail: MailController }) {
           </h1>
         </div>
         <div className="flex h-12 items-center justify-between gap-3">
-          {selection.active && mailbox ? (
+          {selection.active && mailbox && (
             <TooltipProvider delay={300}>
-              <div className="-ml-1.5 min-w-0 flex-1 [&_[data-slot=button]]:shrink-0 lg:[&>div:first-child]:h-8 lg:[&>div:first-child]:border-0 lg:[&>div:first-child]:bg-transparent lg:[&>div:first-child]:px-0">
+              {/* Phones fix the toolbar to the bottom; the row keeps its count and filter. */}
+              <div className="-ml-1.5 min-w-0 flex-1 max-lg:contents [&_[data-slot=button]]:shrink-0 lg:[&>div:first-child]:h-8 lg:[&>div:first-child]:border-0 lg:[&>div:first-child]:bg-transparent lg:[&>div:first-child]:px-0">
                 <ConversationSelectionToolbar
                   onDiscardDrafts={
                     folder === DRAFTS_FOLDER_ID
@@ -434,96 +476,108 @@ export function ConversationList({ mail }: { mail: MailController }) {
                   canDeletePermanently={mailbox.canSend}
                   folder={folder}
                   folders={folders ?? []}
-                  selectedCount={selection.selectedConversations.length}
+                  selected={selection.selectedConversations}
                   allLoadedSelected={selection.allLoadedSelected}
-                  someLoadedSelected={
-                    selection.selectedConversations.length > 0
-                  }
-                  anySelectedUnread={selection.anySelectedUnread}
-                  hasSelectedIncoming={selection.hasSelectedIncoming}
-                  allSelectedHaveIncoming={selection.allSelectedHaveIncoming}
-                  busy={selection.pending}
+                  busy={selection.pending || mail.listStale}
                   onToggleAll={selection.toggleAllLoaded}
                   onAction={selection.run}
                   onReport={selection.report}
-                  onExit={selection.exit}
+                  onNotSpam={selection.notSpam}
+                  onExit={exitSelection}
                 />
               </div>
             </TooltipProvider>
-          ) : (
-            <>
-              <div className="flex min-w-0 items-baseline gap-2">
-                <h1 className="shrink-0 text-[15px] leading-6 font-semibold tracking-[-0.012em] max-lg:hidden">
-                  {folderName}
-                </h1>
-                <p className="text-muted-foreground min-w-0 truncate text-xs tabular-nums">
-                  {mail.listLoading ? (
-                    "Loading…"
-                  ) : (
-                    <>
-                      {/* A narrow header keeps the unread count and drops the total. */}
-                      <span
-                        className={
-                          unreadInFolder > 0
-                            ? "hidden @[24rem]/list-head:inline"
-                            : undefined
-                        }
-                      >
-                        {displayedConversationCount}
-                        {/* Phones have room for the word: the folder name sits above the row. */}
-                        <span className="hidden max-lg:inline @[26rem]/list-head:inline">
-                          {" "}
-                          {displayedConversationCount === "1"
-                            ? "conversation"
-                            : "conversations"}
-                        </span>
-                        {unreadInFolder > 0 && " · "}
+          )}
+          <div
+            className={cn(
+              "contents",
+              selection.active && mailbox && "lg:hidden"
+            )}
+          >
+            <div className="flex min-w-0 items-baseline gap-2">
+              <h1 className="shrink-0 text-[15px] leading-6 font-semibold tracking-[-0.012em] max-lg:hidden">
+                {folderName}
+              </h1>
+              <p className="text-muted-foreground min-w-0 truncate text-xs tabular-nums">
+                {listPlaceholder ? (
+                  "Loading…"
+                ) : mail.listLoading ? null : (
+                  <>
+                    {/* A narrow header keeps the unread count and drops the total. */}
+                    <span
+                      className={
+                        unreadInFolder > 0
+                          ? "hidden @[24rem]/list-head:inline"
+                          : undefined
+                      }
+                    >
+                      {displayedConversationCount}
+                      {/* Phones have room for the word: the folder name sits above the row. */}
+                      <span className="hidden max-lg:inline @[26rem]/list-head:inline">
+                        {" "}
+                        {displayedConversationCount === "1"
+                          ? "conversation"
+                          : "conversations"}
                       </span>
-                      {unreadInFolder > 0 && (
-                        <span className="text-primary font-medium">
-                          {unreadInFolder} unread
-                        </span>
-                      )}
-                      {debouncedSearch && <> · matching “{debouncedSearch}”</>}
-                    </>
-                  )}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+                      {unreadInFolder > 0 && " · "}
+                    </span>
+                    {unreadInFolder > 0 && (
+                      <span className="text-primary font-medium">
+                        {unreadInFolder} unread
+                      </span>
+                    )}
+                    {debouncedSearch && <> · matching “{debouncedSearch}”</>}
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!inDrafts && (
                 <SegmentedFilter
                   unreadOnly={unreadOnly}
                   onToggle={mail.toggleUnreadOnly}
                 />
-                <ToolbarTooltip label="Refresh">
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-7"
-                    aria-label="Refresh"
-                    disabled={conversationsQuery.isFetching}
-                    onClick={() => void conversationsQuery.refetch()}
-                  >
-                    <RotateCw
-                      className={cn(
-                        conversationsQuery.isRefetching &&
-                          !conversationsQuery.isFetchingNextPage &&
-                          "animate-spin"
-                      )}
-                    />
-                  </Button>
-                </ToolbarTooltip>
+              )}
+              <ToolbarTooltip label={mail.refreshError ?? "Refresh"}>
                 <Button
                   variant="ghost"
-                  size="sm"
-                  className="h-7 px-2 text-xs"
-                  disabled={selection.pending || !hasConversations}
-                  onClick={selection.start}
+                  size={mail.refreshError ? "sm" : "icon-sm"}
+                  className={
+                    mail.refreshError ? "text-destructive h-7" : "size-7"
+                  }
+                  aria-label={mail.refreshError ? "Retry refresh" : "Refresh"}
+                  disabled={conversationsQuery.isFetching}
+                  onClick={mail.retryList}
                 >
-                  <ListChecks /> Select
+                  <RotateCw
+                    className={cn(
+                      conversationsQuery.isRefetching &&
+                        !conversationsQuery.isFetchingNextPage &&
+                        // Another list loading is not this one refreshing.
+                        !conversationsQuery.isPlaceholderData &&
+                        "animate-spin"
+                    )}
+                  />
+                  {mail.refreshError && "Retry"}
                 </Button>
-              </div>
-            </>
-          )}
+              </ToolbarTooltip>
+              <Button
+                ref={selectButton}
+                variant="ghost"
+                size="sm"
+                className="aria-pressed:bg-accent h-7 px-2 text-xs"
+                aria-pressed={selection.active}
+                disabled={
+                  selection.pending ||
+                  mail.listStale ||
+                  (!hasConversations && !selection.active)
+                }
+                onClick={selection.active ? exitSelection : selection.start}
+              >
+                <ListChecks /> Select
+              </Button>
+            </div>
+          </div>
         </div>
         <SearchField mail={mail} className="mb-2.5 h-9 md:hidden" />
       </div>
@@ -539,45 +593,93 @@ export function ConversationList({ mail }: { mail: MailController }) {
             conversationCount={activeFolder.totalCount}
             retentionDays={activeFolder.retentionDays}
             canEmpty={mailbox.canSend}
+            follow={mail.followChange}
           />
         )}
 
-      <div className="@container/mail-list min-h-0 flex-1 overflow-y-auto pb-24">
-        {hasConversations && !mail.listLoading && !mail.listError && (
-          <div className="mail-columns border-border bg-surface-sunken text-muted-foreground sticky top-0 z-20 h-8 border-b text-[11px] font-semibold tracking-[0.04em] uppercase">
-            <span className="grid place-items-center [grid-area:check]">
-              <Checkbox
-                aria-label={
-                  selection.allLoadedSelected
-                    ? "Deselect all loaded conversations"
-                    : "Select all loaded conversations"
-                }
-                checked={selection.allLoadedSelected}
-                indeterminate={
-                  !selection.allLoadedSelected &&
-                  selection.selectedConversations.length > 0
-                }
-                disabled={selection.pending}
-                onCheckedChange={selection.toggleAllLoaded}
-                className="size-4 rounded-[4px]"
-              />
-            </span>
-            <span data-col="from-wide" className="[grid-area:from]">
-              {inDrafts ? "To" : "From"}
-            </span>
-            <span data-col="from-narrow" className="[grid-area:from]">
-              {inDrafts ? "To" : "From"} · Subject
-            </span>
-            <span data-col="subject" className="[grid-area:subject]">
-              Subject
-            </span>
-            <span className="text-right [grid-area:date]">
-              {inDrafts ? "Saved" : "Received"}
-            </span>
-          </div>
-        )}
-        {body}
-      </div>
+      <ListScroller key={listKey} hidden={Boolean(conversationId)}>
+        <StaleContent stale={mail.listStale}>
+          {hasConversations &&
+            !mail.listLoading &&
+            !listPlaceholder &&
+            !mail.listError && (
+              <div className="mail-columns border-border bg-surface-sunken text-muted-foreground sticky top-0 z-20 h-8 border-b text-[11px] font-semibold tracking-[0.04em] uppercase">
+                <span className="grid place-items-center [grid-area:check]">
+                  <Checkbox
+                    aria-label={
+                      selection.allLoadedSelected
+                        ? "Deselect all loaded conversations"
+                        : "Select all loaded conversations"
+                    }
+                    checked={selection.allLoadedSelected}
+                    indeterminate={
+                      !selection.allLoadedSelected &&
+                      selection.selectedConversations.length > 0
+                    }
+                    disabled={selection.pending}
+                    onCheckedChange={selection.toggleAllLoaded}
+                    className="size-4 rounded-[4px]"
+                  />
+                </span>
+                <span data-col="from-wide" className="[grid-area:from]">
+                  {inDrafts ? "To" : "From"}
+                </span>
+                <span data-col="from-narrow" className="[grid-area:from]">
+                  {inDrafts ? "To" : "From"} · Subject
+                </span>
+                <span data-col="subject" className="[grid-area:subject]">
+                  Subject
+                </span>
+                <span className="text-right [grid-area:date]">
+                  {inDrafts ? "Saved" : "Received"}
+                </span>
+              </div>
+            )}
+          {body}
+        </StaleContent>
+      </ListScroller>
+    </div>
+  );
+}
+
+/**
+ * The list's scroll box, keyed by the list it shows. A phone hides it behind
+ * the open conversation, and a hidden box may lose its scroll (Safari): shown
+ * again, it goes back exactly where it was.
+ */
+function ListScroller({
+  hidden,
+  children,
+}: {
+  hidden: boolean;
+  children: ReactNode;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const lastScroll = useRef(0);
+  const wasHidden = useRef(hidden);
+
+  useLayoutEffect(() => {
+    const element = scroller.current;
+
+    if (wasHidden.current && !hidden && element && element.clientHeight > 0) {
+      element.scrollTop = lastScroll.current;
+    }
+
+    wasHidden.current = hidden;
+  });
+
+  return (
+    <div
+      ref={scroller}
+      onScroll={(event) => {
+        // Only while it shows: hiding it can reset its scroll.
+        if (event.currentTarget.clientHeight > 0) {
+          lastScroll.current = event.currentTarget.scrollTop;
+        }
+      }}
+      className="@container/mail-list min-h-0 flex-1 overflow-y-auto pb-24"
+    >
+      {children}
     </div>
   );
 }

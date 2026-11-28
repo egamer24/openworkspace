@@ -1,6 +1,13 @@
-import { can, createDb, mayManageAddress } from "@open-workspace/core/module";
+import {
+  apiError,
+  can,
+  createDb,
+  mayManageAddress,
+} from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
 import type { Context } from "hono";
+
+import { accessibleMailbox } from "./access";
 
 /**
  * Who may do what with a mailbox, in one place, so every route (and JMAP)
@@ -8,7 +15,8 @@ import type { Context } from "hono";
  *
  * - Read: anyone `accessibleMailbox` lets in.
  * - Send, and delete for good: send access.
- * - Organize the mailbox itself (folders, rules, AI sorting): its owner for
+ * - Organize the mailbox itself (folders, rules, AI sorting, blocked and
+ *   trusted senders): its owner for
  *   a person's own mailbox; for a shared inbox, which these act on for
  *   everyone, people who manage teams.
  * - Configure the address (auto-reply, forwards): its owner for their own
@@ -21,6 +29,28 @@ export function mayOrganizeMailbox(
   mailbox: { ownerUserId: string | null }
 ) {
   return mailbox.ownerUserId !== null || can(c, "manage_teams");
+}
+
+/**
+ * The refusal for changing how a mailbox is organized (its folders, rules,
+ * AI sorting, and the senders it blocks or trusts) without the right, or
+ * null.
+ */
+export async function organizeRefusal(c: Context<AppEnv>, mailboxId: string) {
+  const access = await accessibleMailbox(c, mailboxId, "read");
+
+  if (!access) {
+    return apiError(c, 403, "FORBIDDEN", "Mailbox access is required");
+  }
+
+  return mayOrganizeMailbox(c, access)
+    ? null
+    : apiError(
+        c,
+        403,
+        "FORBIDDEN",
+        "Only people who manage teams can change a shared inbox's folders, rules, AI sorting and blocked or trusted senders"
+      );
 }
 
 /** Whether this request may change what is set on an address (auto-reply, forwards). */

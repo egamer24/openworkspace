@@ -2,9 +2,14 @@ import { useAuth } from "@open-workspace/core/ui";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent } from "react";
 
+import { composerBodyLimitError } from "../../shared/mail";
 import type { ComposerContent, ComposerEditorHandle } from "./composer-editor";
 import { isComposerSessionBusy, useComposerSession } from "./composer-session";
-import type { ComposerAsset, ComposerAssetIntent } from "./composer-session";
+import type {
+  ComposerAsset,
+  ComposerAssetIntent,
+  ForwardedAttachment,
+} from "./composer-session";
 import { isInlineComposerImage } from "./composer-upload-client";
 import {
   draftAttachments,
@@ -76,7 +81,7 @@ export function useComposerCore(input: {
   /** Which of the mailbox's signatures a new message opens with. */
   signature: "new" | "reply";
   /** Files that go with the message without being uploaded, e.g. a forward's. */
-  reservedAssets?: readonly { size: number }[];
+  forwardedAttachments?: readonly ForwardedAttachment[];
 }) {
   const editor = useRef<ComposerEditorHandle>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -99,7 +104,7 @@ export function useComposerCore(input: {
 
   const { session, snapshot } = useComposerSession(
     input.mailbox?.id ?? "",
-    input.reservedAssets,
+    input.forwardedAttachments,
     start.assets
   );
 
@@ -153,13 +158,24 @@ export function useComposerCore(input: {
 
   const busy = isComposerSessionBusy(snapshot.phase);
 
-  const limitError = session.limitError();
+  const attachmentLimit = session.limitError();
+  const limitError = composerBodyLimitError(content) ?? attachmentLimit;
 
   const uploadsPending = activeAssets.some(
     (asset) => asset.status === "uploading"
   );
 
   const uploadsFailed = activeAssets.some((asset) => asset.status === "error");
+
+  const unfinishedUpload = uploadsPending
+    ? "Wait for attachments to finish uploading"
+    : uploadsFailed
+      ? "Retry or remove failed attachments"
+      : null;
+
+  const closeUploadError = unfinishedUpload
+    ? `${unfinishedUpload} before closing`
+    : null;
 
   return {
     editor,
@@ -176,18 +192,14 @@ export function useComposerCore(input: {
     limitError,
     uploadsPending,
     uploadsFailed,
+    closeUploadError,
     /** Why the message's files keep it from being sent, if they do. */
-    uploadsError:
+    uploadsError: attachmentLimit ?? unfinishedUpload,
+    /** The editor footer shows content limits and attachment delivery errors. */
+    statusError:
       limitError ??
-      (uploadsPending
-        ? "Wait for attachments to finish uploading"
-        : uploadsFailed
-          ? "Retry or remove failed attachments"
-          : null),
-    /** The status line under the editor's files: a limit, or a failed delivery check. */
-    attachmentError:
-      limitError ??
-      (activeAssets.length > 0 && snapshot.planError
+      ((activeAssets.length > 0 || snapshot.forwardedAttachments.length > 0) &&
+      snapshot.planError
         ? "Could not check attachment delivery"
         : null),
     /** The finished uploads a draft keeps, as of now. */
@@ -201,6 +213,8 @@ export function useComposerCore(input: {
     editorProps: {
       session,
       initialHtml: start.html,
+      originalBody:
+        start.content.editorHtml === null ? start.content : undefined,
       onChange: setContent,
       onAssetsChange: session.setDocumentAssetIds,
       onAddInlineFiles: (files: File[], position?: number) =>
@@ -219,7 +233,7 @@ export function useComposerCore(input: {
         (asset) =>
           !snapshot.linkedAssetIds.has(asset.id) || asset.status !== "uploaded"
       ),
-      linkedIds: snapshot.linkedAssetIds,
+      linkedForwardedIds: snapshot.linkedForwardedIds,
       progress: session.progress,
       disabled: busy,
       onRemove: removeAsset,

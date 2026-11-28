@@ -13,7 +13,7 @@ export type HeaderField = {
   value: string;
 };
 
-export function headerBlock(raw: string) {
+function headerBlock(raw: string) {
   const separator = /\r?\n\r?\n/u.exec(raw);
   const end = separator?.index ?? raw.length;
 
@@ -21,7 +21,7 @@ export function headerBlock(raw: string) {
 }
 
 /** Header fields of the top-level entity, in their original (topmost first) order. */
-export function headerFields(raw: string): HeaderField[] {
+export function headerFields(raw: string) {
   const unfolded = headerBlock(raw).replaceAll(/\r?\n[\t ]+/gu, " ");
 
   return unfolded.split(/\r?\n/gu).flatMap((line) => {
@@ -55,7 +55,7 @@ export type CommentScan = {
  * Removes RFC 5322 comments (which may nest and contain quoted pairs) while
  * leaving quoted strings intact.
  */
-export function scanComments(value: string): CommentScan {
+export function scanComments(value: string) {
   let text = "";
   let comment = "";
   const comments: string[] = [];

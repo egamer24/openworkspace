@@ -5,6 +5,7 @@ import type {
 import { required } from "@open-workspace/core/shared";
 import { consumeWebhooks } from "@open-workspace/core/testing/worker";
 import type { TestHook } from "@open-workspace/core/testing/worker";
+import { archiveMailboxNow } from "@open-workspace/email/worker/mail/archive.ts";
 import {
   deferEmailSentWebhook,
   submitOutgoing,
@@ -13,12 +14,12 @@ import {
   discardPreparedObjects,
   prepareOutgoingEmail,
 } from "@open-workspace/email/worker/mail/outbound.ts";
+import { receiveEmail } from "@open-workspace/email/worker/mail/receive.ts";
 import {
   createComposerUploadIntent,
   discardComposerUploads,
   finalizeComposerUpload,
   loadComposerUpload,
-  loadComposerUploadMetadata,
   storeComposerUploadContent,
 } from "@open-workspace/email/worker/mail/uploads.ts";
 import { workspaceFeedbackSummary } from "@open-workspace/email/worker/mail/workspace-safety.ts";
@@ -38,16 +39,16 @@ type Outcome<T> =
   | { ok: true; value: T }
   | { ok: false; error: { name: string; message: string } };
 
-async function outcome<T>(run: () => Promise<T>): Promise<Outcome<T>> {
+async function outcome<T>(run: () => Promise<T>) {
   try {
-    return { ok: true, value: await run() };
+    return { ok: true, value: await run() } satisfies Outcome<T>;
   } catch (error) {
     const thrown = error instanceof Error ? error : new Error(String(error));
 
     return {
       ok: false,
       error: { name: thrown.constructor.name, message: thrown.message },
-    };
+    } satisfies Outcome<T>;
   }
 }
 
@@ -88,14 +89,36 @@ export type UploadCall =
       stream?: boolean;
     };
 
-/** A request's `ctx.waitUntil` stand-in that keeps the deferred tasks. */
-function deferrals() {
-  const tasks: Promise<unknown>[] = [];
+/**
+ * A bucket whose deletes wait for `release`: how many were asked for, and
+ * `settled`, which waits for them. The code under test hands its cleanup
+ * to `waitUntil`, so a delete asked for and still held when the call
+ * returned is one the response didn't wait for.
+ */
+function heldDeletes(bucket: R2Bucket) {
+  const held = gate();
+  const deletes: Promise<void>[] = [];
 
-  return { tasks, defer: (task: Promise<unknown>) => void tasks.push(task) };
+  return {
+    bucket: bucketWith(bucket, {
+      delete: (keys) => {
+        const deleted = held.opened.then(() => bucket.delete(keys));
+        deletes.push(deleted);
+
+        return deleted;
+      },
+    }),
+    asked: () => deletes.length,
+    release: held.release,
+    settled: () => Promise.allSettled(deletes),
+  };
 }
 
 export const hooks = {
+  /** What a mailbox's deletion archives first; the raw copies it keeps. */
+  "mailFlow.archiveMailboxNow": async ({ env }, mailboxId: string) => [
+    ...(await archiveMailboxNow(env, mailboxId)),
+  ],
   /** One function of uploads.ts, on the real bindings. */
   "mailFlow.uploads": ({ env }, call: UploadCall) => {
     switch (call.fn) {
@@ -115,7 +138,7 @@ export const hooks = {
 
       case "loadMetadata": {
         return outcome(() =>
-          loadComposerUploadMetadata({ ...call.input, env })
+          loadComposerUpload({ ...call.input, env }, { unfinished: true })
         );
       }
 
@@ -146,38 +169,29 @@ export const hooks = {
   },
 
   /**
-   * Finalizes while the bucket's deletes wait: the upload, what was deferred,
-   * and the upload as loaded meanwhile; then lets the deletes through.
+   * Finalizes while the bucket's deletes wait: the upload, how many deletes
+   * it left waiting, and the upload as loaded meanwhile; then lets the
+   * deletes through.
    */
   "mailFlow.uploads.finalizeWithBlockedCleanup": async (
     { env },
     input: { mailboxId: string; userId: string; uploadId: string }
   ) => {
-    const deletes = gate();
-    const { tasks, defer } = deferrals();
-
-    const storage = bucketWith(env.MAIL_STORAGE, {
-      delete: async (keys) => {
-        await deletes.opened;
-
-        return env.MAIL_STORAGE.delete(keys);
-      },
-    });
+    const deletes = heldDeletes(env.MAIL_STORAGE);
 
     try {
       const upload = await finalizeComposerUpload({
         ...input,
-        env: { ...env, MAIL_STORAGE: storage },
-        defer,
+        env: { ...env, MAIL_STORAGE: deletes.bucket },
       });
 
-      const deferred = tasks.length;
+      const deferred = deletes.asked();
       const loaded = await loadComposerUpload({ ...input, env });
 
       return { upload, deferred, loaded };
     } finally {
       deletes.release();
-      await Promise.all(tasks);
+      await deletes.settled();
     }
   },
 
@@ -295,29 +309,18 @@ export const hooks = {
 
   /**
    * submitOutgoing while the bucket's deletes (composer cleanup) wait: whether
-   * it returned within `timeoutMs`, what it deferred, and what a replay of
-   * the same submission returns and defers. Then lets the deletes through and
-   * removes the stored message objects.
+   * it returned within `timeoutMs`, how many deletes it left waiting, and
+   * what a replay of the same submission returns and leaves waiting. Then
+   * lets the deletes through and removes the stored message objects.
    */
   "mailFlow.outbound.submitWithBlockedCleanup": async (
     { env },
-    input: Omit<Parameters<typeof submitOutgoing>[0], "env" | "defer">,
+    input: Omit<Parameters<typeof submitOutgoing>[0], "env">,
     timeoutMs: number
   ) => {
-    const deletes = gate();
-    const { tasks, defer } = deferrals();
-
-    const blockingEnv: Env = {
-      ...env,
-      MAIL_STORAGE: bucketWith(env.MAIL_STORAGE, {
-        delete: async (keys) => {
-          await deletes.opened;
-          await env.MAIL_STORAGE.delete(keys);
-        },
-      }),
-    };
-
-    const submission = submitOutgoing({ ...input, env: blockingEnv, defer });
+    const deletes = heldDeletes(env.MAIL_STORAGE);
+    const blockingEnv: Env = { ...env, MAIL_STORAGE: deletes.bucket };
+    const submission = submitOutgoing({ ...input, env: blockingEnv });
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
@@ -328,23 +331,23 @@ export const hooks = {
         }),
       ]);
 
-      const deferredFirst = tasks.length;
+      const deferredFirst = deletes.asked();
 
       const replay =
         raced === "returned"
-          ? await submitOutgoing({ ...input, env: blockingEnv, defer })
+          ? await submitOutgoing({ ...input, env: blockingEnv })
           : null;
 
       return {
         raced,
         deferredFirst,
         replayInserted: replay?.inserted,
-        deferredAfterReplay: tasks.length,
+        deferredAfterReplay: deletes.asked(),
       };
     } finally {
       if (timer) clearTimeout(timer);
       deletes.release();
-      await Promise.all(tasks);
+      await deletes.settled();
       const result = await submission;
       await env.MAIL_STORAGE.delete([
         ...result.email.attachmentsJson.map((file) => file.r2Key),
@@ -355,28 +358,24 @@ export const hooks = {
 
   /**
    * deferEmailSentWebhook for a submitted and an unconfirmed message, with a
-   * webhooks queue that always fails: how many tasks were deferred, how the
-   * first one settled, and how often the queue was tried.
+   * webhooks queue that always fails: the event of each try, once the
+   * retries are done (they run after the call returns, in `waitUntil`).
    */
   "mailFlow.webhooks.emailSentWithFailingQueue": async ({ env }) => {
-    let sends = 0;
+    const tries: string[] = [];
+    const thirdTry = gate();
 
     const failing: Env = {
       ...env,
-      WEBHOOKS: fakeQueue(() => {
-        sends += 1;
+      WEBHOOKS: fakeQueue<WebhookDispatchJob>(([message]) => {
+        tries.push(required(message, "one event per send").body.eventId);
+
+        if (tries.length === 3) thirdTry.release();
         throw new Error("Queue unavailable");
       }),
     };
 
-    const { tasks, defer } = deferrals();
     const timelineAt = new Date("2026-08-24T12:00:00.000Z");
-    deferEmailSentWebhook({
-      env: failing,
-      mailboxId: "mbx_webhook_state",
-      email: { id: "msg_submitted", timelineAt, transportState: "submitted" },
-      defer,
-    });
     deferEmailSentWebhook({
       env: failing,
       mailboxId: "mbx_webhook_state",
@@ -385,16 +384,16 @@ export const hooks = {
         timelineAt,
         transportState: "unconfirmed",
       },
-      defer,
     });
-    const deferred = tasks.length;
-    const [first] = tasks;
+    deferEmailSentWebhook({
+      env: failing,
+      mailboxId: "mbx_webhook_state",
+      email: { id: "msg_submitted", timelineAt, transportState: "submitted" },
+    });
 
-    const settled = await outcome(() =>
-      required(first, "deferEmailSentWebhook deferred a task")
-    );
+    await Promise.race([thirdTry.opened, scheduler.wait(5000)]);
 
-    return { deferred, settled, sends };
+    return tries;
   },
 
   /**
@@ -431,6 +430,47 @@ export const hooks = {
     await consumeWebhooks(batch, recording);
 
     return { ...outcomeOf, sent };
+  },
+
+  /**
+   * Inbound mail as Email Routing hands it over, with mail storage failing
+   * every write under `failPutsUnder` (one mailbox's prefix, say). The
+   * rejection and the error the handler threw, if any.
+   */
+  "mailFlow.receiveEmail": async (
+    { env },
+    input: { from: string; to: string; raw: string; failPutsUnder: string }
+  ) => {
+    let rejection: string | undefined;
+    const bytes = new TextEncoder().encode(input.raw);
+
+    const message: ForwardableEmailMessage = {
+      from: input.from,
+      to: input.to,
+      raw: new Blob([bytes]).stream(),
+      headers: new Headers(),
+      rawSize: bytes.byteLength,
+      setReject: (reason) => void (rejection = reason),
+      forward: () => Promise.reject(new Error("must not forward")),
+      reply: () => Promise.reject(new Error("must not reply")),
+    };
+
+    const storage = bucketWith(env.MAIL_STORAGE, {
+      put: (
+        key: string,
+        value: Parameters<R2Bucket["put"]>[1],
+        putOptions?: R2PutOptions
+      ) =>
+        key.startsWith(input.failPutsUnder)
+          ? Promise.reject(new Error("Simulated mail storage failure"))
+          : env.MAIL_STORAGE.put(key, value, putOptions),
+    });
+
+    const result = await outcome(() =>
+      receiveEmail(message, { ...env, MAIL_STORAGE: storage })
+    );
+
+    return { rejection, error: result.ok ? null : result.error.message };
   },
 
   "mailFlow.workspaceFeedbackSummary": (

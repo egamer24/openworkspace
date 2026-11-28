@@ -1,4 +1,10 @@
-import { Button, useConfirm } from "@open-workspace/core/ui";
+import {
+  Button,
+  cn,
+  restoreFocus,
+  useConfirm,
+  useDelayedPending,
+} from "@open-workspace/core/ui";
 import {
   ChevronUp,
   CircleAlert,
@@ -6,16 +12,21 @@ import {
   LoaderCircle,
   RotateCw,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useQueryState } from "nuqs";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { baseSubject } from "../../shared/mail";
 import { ConversationLoadingSkeleton } from "./conversation-loading-skeleton";
-import { ConversationMessage } from "./conversation-message";
+import {
+  ConversationHeading,
+  ConversationMessage,
+} from "./conversation-message";
 import { ConversationReply, ReplyActionIcon } from "./conversation-reply";
 import type { ReplyHandle, SentReply } from "./conversation-reply";
+import { mailSearchParams } from "./mail-search-params";
 import { actionButtonLabel } from "./message-actions";
-import type { SenderHandlers } from "./message-actions";
+import type { MessageHandlers } from "./message-actions";
 import {
   OriginalMessageSheet,
   originalSourceUrl,
@@ -27,18 +38,33 @@ import type {
   ConversationSummary,
   Mailbox,
   MessageDetail,
+  ReplySource,
+  ReplyAction,
   ReplyActionMode,
 } from "./types";
-import { useDiscardDraft, useDrafts } from "./use-drafts";
+import { useDiscardDraft } from "./use-drafts";
+import type { SavedDraft } from "./use-drafts";
 import { useResendMessage, useSetMessageRead } from "./use-mail-data";
+
+/** How long a sent reply's box waits for the reply to show in the thread. */
+const SENT_REPLY_WAIT_MS = 5000;
 
 type ReplySelection = {
   parentId: string;
   mode: ReplyActionMode;
+  /** The saved draft it reopened, if it did. */
+  draftId?: string;
 };
 
 export function ConversationView({
   messages,
+  matchId,
+  matchQuoted,
+  pinnedId,
+  replyDraft,
+  replyDraftSource,
+  refreshing,
+  openFromDrafts,
   messageCount,
   hasOlderMessages,
   loadingOlder,
@@ -55,6 +81,13 @@ export function ConversationView({
   summary,
 }: {
   messages: MessageDetail[];
+  matchId?: string;
+  matchQuoted: boolean;
+  pinnedId?: string;
+  replyDraft: SavedDraft | null;
+  replyDraftSource: ReplySource | null;
+  refreshing: boolean;
+  openFromDrafts: boolean;
   messageCount: number;
   hasOlderMessages: boolean;
   loadingOlder: boolean;
@@ -62,7 +95,6 @@ export function ConversationView({
   loading: boolean;
   error?: string;
   mailbox?: Mailbox;
-  folderName: string;
   onRetry: () => void;
   onLoadOlder: () => void;
   onForward: (message: MessageDetail) => void;
@@ -78,30 +110,75 @@ export function ConversationView({
     null
   );
 
-  const [originalMessageId, setOriginalMessageId] = useState<string | null>(
-    null
+  // The original-message sheet is ?original=<message id>, opened as an
+  // entry of its own, so the system Back button closes it.
+  const [originalMessageId, setOriginalMessageId] = useQueryState(
+    "original",
+    mailSearchParams.original
+  );
+
+  // The shortcut opens it where the conversation is now.
+  const openOriginal = useEffectEvent(
+    (id: string) => void setOriginalMessageId(id)
   );
 
   const replyRegion = useRef<HTMLDivElement>(null);
   const reply = useRef<ReplyHandle>(null);
-  const drafts = useDrafts(mailbox?.canSend ? mailbox.id : undefined);
   const discardDraft = useDiscardDraft();
-  const openConversationId = messages.at(-1)?.conversationId;
 
-  // The conversation has one reply box, so the person has at most one reply
-  // draft here; it reopens in the reply box, once per visit.
-  const replyDraft = drafts.data?.find(
-    (draft) =>
-      draft.kind === "reply" && draft.conversationId === openConversationId
-  );
+  function replyParent(id?: string | null) {
+    const parent =
+      messages.find((message) => message.id === id) ??
+      (replyDraftSource?.id === id ? replyDraftSource : null);
 
-  const replyDraftParent = messages.find(
-    (message) =>
-      message.id === replyDraft?.sourceEmailId &&
-      message.replyPlan.actions.length > 0
-  );
+    return parent?.replyPlan.actions.length ? parent : null;
+  }
+
+  const replyDraftParent = replyParent(replyDraft?.sourceEmailId);
 
   const [openedDraftId, setOpenedDraftId] = useState<string | null>(null);
+
+  // While reopening a cached reply, keep its box in place. If a different
+  // revision comes back, start the editable session from that revision.
+  const [checkingVersion, setCheckingVersion] = useState(
+    refreshing && replyDraft ? replyDraft.version : null
+  );
+
+  const [editorRevision, setEditorRevision] = useState(0);
+
+  if (checkingVersion !== null && !refreshing) {
+    setCheckingVersion(null);
+
+    if (replyDraft && replyDraft.version !== checkingVersion) {
+      setEditorRevision(replyDraft.version);
+      setOpenedDraftId(null);
+      setReplySelection(null);
+    }
+  }
+
+  // A sent reply's box, kept (inert) until the message is in the thread,
+  // then both change at once: the conversation keeps its height and scroll.
+  const [sentReplyId, setSentReplyId] = useState<string | null>(null);
+  // The sent box's height, which the Reply buttons in its place keep: the
+  // reply shows above them and nothing scrolls back up as the box goes.
+  const [sentBoxHeight, setSentBoxHeight] = useState<number | null>(null);
+
+  if (sentReplyId && messages.some((message) => message.id === sentReplyId)) {
+    setSentReplyId(null);
+    setReplySelection(null);
+  }
+
+  // Not shown soon (the conversation couldn't be read again): the box goes.
+  useEffect(() => {
+    if (!sentReplyId) return;
+
+    const timer = setTimeout(() => {
+      setSentReplyId(null);
+      setReplySelection(null);
+    }, SENT_REPLY_WAIT_MS);
+
+    return () => clearTimeout(timer);
+  }, [sentReplyId]);
 
   if (
     replyDraft?.replyMode &&
@@ -113,7 +190,16 @@ export function ConversationView({
     setReplySelection({
       parentId: replyDraftParent.id,
       mode: replyDraft.replyMode,
+      draftId: replyDraft.id,
     });
+  }
+
+  // The reopened draft was discarded elsewhere (the Drafts list, another
+  // tab): its reply box closes rather than save into a draft that's gone.
+  const reopenedDraftId = replySelection?.draftId;
+
+  if (reopenedDraftId && !sentReplyId && replyDraft?.id !== reopenedDraftId) {
+    setReplySelection(null);
   }
 
   const canShowOriginal = (message: MessageDetail) =>
@@ -123,17 +209,20 @@ export function ConversationView({
   const shortcutTarget = [...messages].reverse().find(canShowOriginal);
   const shortcutTargetId = shortcutTarget?.id;
   const resendMessage = useResendMessage();
-  const setMessageRead = useSetMessageRead();
+  const setMessageRead = useSetMessageRead({ mailboxId: mailbox?.id });
 
-  // Bring the composer into view and focus it whenever a reply target is picked.
+  // Picking Reply or opening a Drafts row takes the person to the editor.
+  // Reopening an ordinary conversation keeps the reader where it opened.
   useEffect(() => {
-    if (!replySelection) return;
+    if (!replySelection || checkingVersion !== null) return;
+
+    if (replySelection.draftId && !openFromDrafts) return;
     const region = replyRegion.current;
     region?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     region
       ?.querySelector<HTMLElement>("[data-composer-editor-content]")
       ?.focus({ preventScroll: true });
-  }, [replySelection]);
+  }, [replySelection, checkingVersion, openFromDrafts]);
 
   useEffect(() => {
     if (!shortcutTargetId) return;
@@ -150,7 +239,7 @@ export function ConversationView({
       }
 
       event.preventDefault();
-      setOriginalMessageId(targetId);
+      openOriginal(targetId);
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -158,9 +247,16 @@ export function ConversationView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [shortcutTargetId]);
   const { confirm, dialog: confirmDialog } = useConfirm();
+  const placeholders = useDelayedPending(loading);
 
-  if (loading) {
-    return <ConversationLoadingSkeleton summary={summary} />;
+  if (loading || placeholders) {
+    return (
+      <ConversationLoadingSkeleton
+        summary={summary}
+        mailbox={mailbox}
+        placeholders={placeholders}
+      />
+    );
   }
 
   if (error) {
@@ -195,12 +291,7 @@ export function ConversationView({
   const { conversationId } = latest;
   const conversationSubject = baseSubject(latest.subject) || "(no subject)";
 
-  const selectedParent =
-    messages.find(
-      (message) =>
-        message.id === replySelection?.parentId &&
-        message.replyPlan.actions.length > 0
-    ) ?? null;
+  const selectedParent = replyParent(replySelection?.parentId);
 
   const selectedMode =
     selectedParent && replySelection ? replySelection.mode : null;
@@ -243,7 +334,9 @@ export function ConversationView({
 
       try {
         if (open) await open.discard();
-        else if (hidden && mailbox) await discardDraft(mailbox.id, hidden.id);
+        else if (hidden && mailbox) {
+          await discardDraft(mailbox.id, hidden.id, hidden.version);
+        }
       } catch (discardError) {
         toast.error(
           discardError instanceof Error
@@ -255,18 +348,28 @@ export function ConversationView({
       }
     }
 
-    setReplySelection(next);
+    setSentBoxHeight(null);
+    setReplySelection(
+      replacing ? next : { ...next, draftId: replySelection?.draftId }
+    );
   }
 
   function handleSent(result: SentReply) {
-    setReplySelection(null);
-
     // A detached reply starts its own conversation, and a reply from mail kept
     // out of its conversation as spam takes it back there: either way the
     // open one is not where the reply is (it may be gone).
     if (result.detached || result.conversationId !== conversationId) {
+      setReplySelection(null);
       onOpenConversation(result.conversationId);
+
+      return;
     }
+
+    // Here, the box stays until the reply shows in its place
+    // (`sentReplyId`), so nothing above it moves; focus goes to Reply.
+    setSentReplyId(result.messageId);
+    setSentBoxHeight(replyRegion.current?.offsetHeight ?? null);
+    restoreFocus(() => replyRegion.current?.querySelector("button"));
   }
 
   async function resend(message: MessageDetail) {
@@ -320,54 +423,77 @@ export function ConversationView({
     });
   }
 
-  return (
-    <article className="mx-auto w-full max-w-[60rem] pb-10">
-      {confirmDialog}
-      <header className="px-4 pt-5 pb-4 sm:px-6 sm:pt-6">
-        <h1 className="text-[1.3125rem] leading-[1.3] font-semibold tracking-[-0.018em] text-balance [overflow-wrap:anywhere]">
-          {conversationSubject}
-        </h1>
-        {messageCount > 1 && (
-          <p className="text-muted-foreground mt-1 text-xs">
-            {messageCount} messages
-          </p>
+  function replyToMessage(message: MessageDetail, action: ReplyAction) {
+    void startReply({ parentId: message.id, mode: action.mode });
+  }
+
+  const canSend = Boolean(mailbox?.canSend);
+
+  const send: MessageHandlers["send"] = canSend
+    ? { reply: replyToMessage, forward: onForward, resend }
+    : undefined;
+
+  const earlierButton = hasOlderMessages ? (
+    <div className="border-border flex justify-center border-b py-2">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="text-muted-foreground"
+        disabled={loadingOlder}
+        onClick={onLoadOlder}
+      >
+        {loadingOlder ? (
+          <LoaderCircle className="animate-spin" />
+        ) : (
+          <ChevronUp />
         )}
-      </header>
+        {olderMessagesError
+          ? "Retry earlier messages"
+          : "Load earlier messages"}
+      </Button>
+    </div>
+  ) : null;
+
+  return (
+    <article className="group/conversation mx-auto w-full max-w-[60rem] pb-10">
+      {confirmDialog}
+      <ConversationHeading
+        subject={conversationSubject}
+        messageCount={messageCount}
+      />
 
       <div className="border-border border-y">
-        {hasOlderMessages ? (
-          <div className="border-border flex justify-center border-b py-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="text-muted-foreground"
-              disabled={loadingOlder}
-              onClick={onLoadOlder}
-            >
-              {loadingOlder ? (
-                <LoaderCircle className="animate-spin" />
-              ) : (
-                <ChevronUp />
-              )}
-              {olderMessagesError
-                ? "Retry earlier messages"
-                : "Load earlier messages"}
-            </Button>
-          </div>
-        ) : null}
+        {!pinnedId && earlierButton}
 
         {messages.map((message, index) => {
-          const previous = messages[index - 1];
+          const previous =
+            messages[index - 1]?.id === pinnedId
+              ? undefined
+              : messages[index - 1];
+
+          const target =
+            message.id === matchId
+              ? matchQuoted
+                ? "quote"
+                : "message"
+              : undefined;
+
           const audience = previous ? audienceChange(previous, message) : null;
 
           return (
             <div key={message.id} className="contents">
               {audience && <AudienceChange text={audience} />}
               <ConversationMessage
+                key={target ?? "normal"}
                 message={message}
                 mailbox={mailbox}
-                defaultExpanded={message === latest || !message.isRead}
+                searchTarget={target}
+                defaultExpanded={
+                  message.id === matchId ||
+                  message === latest ||
+                  !message.isRead
+                }
                 collapsible={messages.length > 1}
                 showViewedBy={mailbox?.kind === "shared"}
                 resendPending={
@@ -376,15 +502,9 @@ export function ConversationView({
                 }
                 handlers={{
                   onViewed: () => markViewed(message.id),
-                  onReply: (action) =>
-                    void startReply({
-                      parentId: message.id,
-                      mode: action.mode,
-                    }),
-                  onForward: () => onForward(message),
-                  onResend: () => resend(message),
+                  send,
                   onShowOriginal: canShowOriginal(message)
-                    ? () => setOriginalMessageId(message.id)
+                    ? () => void setOriginalMessageId(message.id)
                     : undefined,
                   originalUrl:
                     mailbox && message.hasOriginal
@@ -407,15 +527,36 @@ export function ConversationView({
                       : undefined,
                 }}
               />
+              {message.id === pinnedId && earlierButton}
             </div>
           );
         })}
       </div>
 
-      <div ref={replyRegion} className="scroll-mb-4 px-4 pt-4 sm:px-6">
-        {selectedParent && selectedMode ? (
+      <div
+        // The reply box and the buttons in its place are blocks of their
+        // own: one replaces the other, nothing on screen moves.
+        key={selectedParent && selectedMode ? "reply" : "actions"}
+        ref={replyRegion}
+        inert={Boolean(sentReplyId) || checkingVersion !== null}
+        style={
+          sentBoxHeight === null ? undefined : { minHeight: sentBoxHeight }
+        }
+        className={cn(
+          "scroll-mb-4 px-4 pt-4 sm:px-6",
+          // The reply buttons show once the bodies above are laid out,
+          // rather than under their placeholders and then pushed down.
+          !(selectedParent && selectedMode) &&
+            "group-has-[[data-body-placeholder]]/conversation:invisible"
+        )}
+      >
+        {canSend && selectedParent && selectedMode ? (
           <ConversationReply
-            key={selectedParent.id}
+            key={
+              reopenedDraftId
+                ? `${reopenedDraftId}:${editorRevision}`
+                : selectedParent.id
+            }
             ref={reply}
             mailbox={mailbox}
             parent={selectedParent}
@@ -424,17 +565,18 @@ export function ConversationView({
               setReplySelection({
                 parentId: selectedParent.id,
                 mode,
+                draftId: replySelection?.draftId,
               })
             }
             onCancel={() => setReplySelection(null)}
             onSent={handleSent}
             draft={
-              replyDraft?.sourceEmailId === selectedParent.id
+              replyDraft && replyDraft.id === reopenedDraftId
                 ? replyDraft
                 : undefined
             }
           />
-        ) : mailbox?.canSend ? (
+        ) : canSend ? (
           <div className="flex flex-wrap items-center gap-2">
             {replyTarget?.replyPlan.actions.map((action) => (
               <Button
@@ -442,12 +584,7 @@ export function ConversationView({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() =>
-                  void startReply({
-                    parentId: replyTarget.id,
-                    mode: action.mode,
-                  })
-                }
+                onClick={() => replyToMessage(replyTarget, action)}
               >
                 <ReplyActionIcon mode={action.mode} />
                 {actionButtonLabel(action)}
@@ -470,7 +607,7 @@ export function ConversationView({
           message={
             messages.find((message) => message.id === originalMessageId) ?? null
           }
-          onClose={() => setOriginalMessageId(null)}
+          onClose={() => void setOriginalMessageId(null)}
         />
       )}
     </article>
@@ -481,20 +618,20 @@ function senderHandlers(
   message: MessageDetail,
   actions: SenderActions,
   reportable: boolean,
-  /** Whether "Filter messages like this" may make a rule here. */
-  canFilter: boolean
-): SenderHandlers {
+  canOrganize: boolean
+) {
   return {
     onUnsubscribe: canUnsubscribe(message)
       ? () => actions.open("unsubscribe", message)
       : undefined,
-    onBlock: () => actions.open("block", message),
-    onFilter: canFilter ? () => actions.open("filter", message) : undefined,
-    onUnblock: () => actions.unblockSender(message),
+    onBlock: canOrganize ? () => actions.open("block", message) : undefined,
+    onFilter: canOrganize ? () => actions.open("filter", message) : undefined,
+    onUnblock: canOrganize ? () => actions.unblockSender(message) : undefined,
     onReportSpam: reportable ? () => actions.reportSpam(message) : undefined,
-    onTrust: message.sender?.trustedAt
-      ? undefined
-      : () => actions.trustSender(message),
+    onTrust:
+      !canOrganize || message.sender?.trustedAt
+        ? undefined
+        : () => actions.trustSender(message),
   };
 }
 

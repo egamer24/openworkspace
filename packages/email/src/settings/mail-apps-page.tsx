@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   buttonVariants,
+  DelayedFallback,
   Input,
   Label,
   cn,
@@ -153,49 +154,57 @@ export function MailAppsSettings() {
           <SectionTitle title="Your mailboxes in the app">
             Every mailbox you can open shows up as its own account.
           </SectionTitle>
-          {mailboxes.isLoading ? (
-            <div className="text-muted-foreground flex items-center gap-2 py-2 text-sm">
-              <LoaderCircle className="size-4 animate-spin" /> Loading
-              mailboxes…
-            </div>
-          ) : mailboxes.isError ? (
-            <p className="text-destructive text-sm">
-              Could not load your mailboxes.
-            </p>
-          ) : (
-            <ul
-              className="divide-border/70 border-border/70 divide-y border-y"
-              aria-label="Accounts a mail app sees"
-            >
-              {items.map((mailbox) => (
-                <li key={mailbox.id} className="flex items-center gap-3 py-2.5">
-                  <span className="bg-surface-sunken text-muted-foreground grid size-8 shrink-0 place-items-center rounded-lg">
-                    {mailbox.kind === "shared" ? (
-                      <UsersRound className="size-4" />
-                    ) : (
-                      <Inbox className="size-4" />
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">
-                      {mailbox.address}
-                    </p>
-                    <p className="text-muted-foreground truncate text-xs">
-                      {mailbox.displayName}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 gap-1">
-                    <Badge variant="outline">
-                      {mailbox.kind === "shared" ? "Shared" : "Yours"}
-                    </Badge>
-                    {mailbox.canSend ? null : (
-                      <Badge variant="outline">Read only</Badge>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+          <DelayedFallback
+            pending={mailboxes.isLoading}
+            fallback={
+              <div className="text-muted-foreground flex items-center gap-2 py-2 text-sm">
+                <LoaderCircle className="size-4 animate-spin" /> Loading
+                mailboxes…
+              </div>
+            }
+          >
+            {mailboxes.isError ? (
+              <p className="text-destructive text-sm">
+                Could not load your mailboxes.
+              </p>
+            ) : (
+              <ul
+                className="divide-border/70 border-border/70 divide-y border-y"
+                aria-label="Accounts a mail app sees"
+              >
+                {items.map((mailbox) => (
+                  <li
+                    key={mailbox.id}
+                    className="flex items-center gap-3 py-2.5"
+                  >
+                    <span className="bg-surface-sunken text-muted-foreground grid size-8 shrink-0 place-items-center rounded-lg">
+                      {mailbox.kind === "shared" ? (
+                        <UsersRound className="size-4" />
+                      ) : (
+                        <Inbox className="size-4" />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">
+                        {mailbox.address}
+                      </p>
+                      <p className="text-muted-foreground truncate text-xs">
+                        {mailbox.displayName}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 gap-1">
+                      <Badge variant="outline">
+                        {mailbox.kind === "shared" ? "Shared" : "Yours"}
+                      </Badge>
+                      {mailbox.canSend ? null : (
+                        <Badge variant="outline">Read only</Badge>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </DelayedFallback>
         </section>
 
         <section>

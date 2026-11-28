@@ -314,7 +314,7 @@ export type EmailEnv = Cloudflare.InferEnv<
  * MX and SPF records, sends every address to the Worker, onboards the domain
  * to Email Sending, and queues its delivery events.
  */
-export function Email(props: EmailInfraProps = {}): WorkspaceModuleInfra {
+export function Email(props: EmailInfraProps = {}) {
   const resources = emailResources();
 
   const {
@@ -397,5 +397,5 @@ export function Email(props: EmailInfraProps = {}): WorkspaceModuleInfra {
           });
         }
       }),
-  };
+  } satisfies WorkspaceModuleInfra;
 }

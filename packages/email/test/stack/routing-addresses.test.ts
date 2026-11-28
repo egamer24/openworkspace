@@ -69,6 +69,7 @@ async function createAddress(json: AddressInput) {
 function rawMessage(input: {
   from: string;
   to: string;
+  cc?: string;
   messageId: string;
   failsDmarc?: boolean;
   dmarcPolicy?: "none" | "reject";
@@ -84,6 +85,7 @@ function rawMessage(input: {
     `Authentication-Results: mx.cloudflare.net; dmarc=${dmarc} header.from=${domain} policy.dmarc=${policy}; spf=${dmarc} smtp.mailfrom=${input.from}`,
     `From: Sender <${input.from}>`,
     `To: ${input.to}`,
+    ...(input.cc ? [`Cc: ${input.cc}`] : []),
     `Subject: Routed ${input.messageId}`,
     `Message-ID: <${input.messageId}>`,
     "",
@@ -94,6 +96,7 @@ function rawMessage(input: {
 function deliver(input: {
   from?: string;
   to: string;
+  cc?: string;
   messageId: string;
   failsDmarc?: boolean;
   dmarcPolicy?: "none" | "reject";
@@ -187,55 +190,130 @@ describe("an alias", () => {
     );
   });
 
-  it("is where a reply comes from", async () => {
-    const source = required(
-      await received(primaryId, "alias-1@outside.test"),
-      "the alias's mail arrived"
+  it("continues archived mail sent from an alias to the original recipient", async () => {
+    const response = await worker.fetch(
+      new Request(
+        `${origin}/api/mail/import/mailboxes/${primaryId}/messages?sourceId=archived-invoice&placement=archive`,
+        {
+          method: "POST",
+          headers: {
+            cookie: adminCookie,
+            origin,
+            "content-type": "message/rfc822",
+          },
+          body: rawMessage({
+            from: "Billing@example.test",
+            to: "client@outside.test",
+            messageId: "archived-invoice@example.test",
+          }),
+        }
+      )
+    );
+
+    expect(response.status).toBe(201);
+
+    const { conversationId } = await readJson(
+      response,
+      z.looseObject({ conversationId: z.string() })
     );
 
     const conversation = await call(
       adminCookie,
-      `/api/mail/conversations/${source.conversationId}?mailboxId=${primaryId}`
+      `/api/mail/conversations/${conversationId}?mailboxId=${primaryId}`
     );
 
-    expect(conversation.status).toBe(200);
     expect(await conversation.json()).toMatchObject({
       messages: [
         {
+          direction: "outgoing",
           replyPlan: {
-            actions: [{ mode: "reply", to: ["client@outside.test"] }],
+            actions: [{ mode: "continue", to: ["client@outside.test"] }],
           },
         },
       ],
     });
-
-    const reply = await call(
-      adminCookie,
-      `/api/mail/messages/${source.id}/replies`,
-      {
-        method: "POST",
-        json: {
-          requestId: crypto.randomUUID(),
-          mailboxId: primaryId,
-          mode: "reply",
-          cc: [],
-          bcc: [],
-          bodyText: "Paid, thanks.",
-        },
-      }
-    );
-
-    expect(reply.status).toBe(201);
-
-    const { messageId } = await readJson(
-      reply,
-      z.looseObject({ messageId: z.string() })
-    );
-
-    expect(await mailbox(primaryId).getEmail(messageId)).toMatchObject({
-      fromJson: [{ address: "billing@example.test", name: "Billing" }],
-    });
   });
+
+  it.each(["delivery", "import"])(
+    "is where a reply comes from after %s",
+    async (sourceType) => {
+      const id =
+        sourceType === "import"
+          ? "imported-alias@outside.test"
+          : "alias-1@outside.test";
+
+      if (sourceType === "import") {
+        const response = await worker.fetch(
+          new Request(
+            `${origin}/api/mail/import/mailboxes/${primaryId}/messages?sourceId=alias&placement=inbox`,
+            {
+              method: "POST",
+              headers: {
+                cookie: adminCookie,
+                origin,
+                "content-type": "message/rfc822",
+              },
+              body: rawMessage({
+                from: "client@outside.test",
+                to: "billing@example.test",
+                messageId: id,
+              }),
+            }
+          )
+        );
+
+        expect(response.status).toBeLessThan(300);
+      }
+
+      const source = required(
+        await received(primaryId, id),
+        "the alias's mail arrived"
+      );
+
+      const conversation = await call(
+        adminCookie,
+        `/api/mail/conversations/${source.conversationId}?mailboxId=${primaryId}`
+      );
+
+      expect(conversation.status).toBe(200);
+      expect(await conversation.json()).toMatchObject({
+        messages: [
+          {
+            replyPlan: {
+              actions: [{ mode: "reply", to: ["client@outside.test"] }],
+            },
+          },
+        ],
+      });
+
+      const reply = await call(
+        adminCookie,
+        `/api/mail/messages/${source.id}/replies`,
+        {
+          method: "POST",
+          json: {
+            requestId: crypto.randomUUID(),
+            mailboxId: primaryId,
+            mode: "reply",
+            cc: [],
+            bcc: [],
+            bodyText: "Paid, thanks.",
+          },
+        }
+      );
+
+      expect(reply.status).toBe(201);
+
+      const { messageId } = await readJson(
+        reply,
+        z.looseObject({ messageId: z.string() })
+      );
+
+      expect(await mailbox(primaryId).getEmail(messageId)).toMatchObject({
+        fromJson: [{ address: "billing@example.test", name: "Billing" }],
+      });
+    }
+  );
 });
 
 describe("plus addressing", () => {
@@ -262,18 +340,50 @@ describe("the catch-all", () => {
     const inboxId = await createAddress({
       address: "support@example.test",
       displayName: "Support",
-      ownerUserId: null,
-      teamId,
+      ownerUserId: adminId,
+      teamId: null,
       delivery: "inbox",
       catchAll: true,
     });
 
     expect(
-      (await deliver({ to: "nobody@example.test", messageId: "caught@x.test" }))
-        .rejection
+      (
+        await deliver({
+          to: "nobody@example.test",
+          cc: "colleague@outside.test",
+          messageId: "caught@x.test",
+        })
+      ).rejection
     ).toBeUndefined();
-    expect(await received(inboxId, "caught@x.test")).toMatchObject({
-      envelopeTo: "nobody@example.test",
+
+    const caught = required(
+      await received(inboxId, "caught@x.test"),
+      "catch-all delivery"
+    );
+
+    expect(caught.envelopeTo).toBe("nobody@example.test");
+
+    const conversation = await call(
+      adminCookie,
+      `/api/mail/conversations/${caught.conversationId}?mailboxId=${inboxId}`
+    );
+
+    expect(await conversation.json()).toMatchObject({
+      messages: [
+        {
+          replyPlan: {
+            defaultMode: "reply_all",
+            actions: [
+              { mode: "reply", to: ["client@outside.test"], cc: [] },
+              {
+                mode: "reply_all",
+                to: ["client@outside.test"],
+                cc: ["colleague@outside.test"],
+              },
+            ],
+          },
+        },
+      ],
     });
 
     // A real address, and a plus address of one, still win.

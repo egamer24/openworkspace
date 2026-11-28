@@ -13,13 +13,25 @@ import type { LucideIcon } from "lucide-react";
 
 import type { MessageDetail, RecipientDeliveryStatus } from "./types";
 
+/** What the indicator reads: a message's, or the list row's for its latest message. */
+type DeliveryFacts = Pick<
+  MessageDetail,
+  | "direction"
+  | "toAddresses"
+  | "ccAddresses"
+  | "bccAddresses"
+  | "transportState"
+  | "transportError"
+  | "deliveryStatuses"
+>;
+
 type Indicator = {
   Icon: LucideIcon;
   label: string;
   tone: "muted" | "warning" | "danger";
 };
 
-function recipients(message: MessageDetail) {
+function recipients(message: DeliveryFacts) {
   return [
     ...new Set(
       [
@@ -31,20 +43,25 @@ function recipients(message: MessageDetail) {
   ];
 }
 
-function deliveryIndicator(
-  message: MessageDetail,
-  totalRecipients: number
-): Indicator {
+function deliveryIndicator(message: DeliveryFacts, totalRecipients: number) {
   if (message.transportState === "unconfirmed") {
-    return { Icon: CircleAlert, label: "Unconfirmed", tone: "warning" };
+    return {
+      Icon: CircleAlert,
+      label: "Unconfirmed",
+      tone: "warning",
+    } satisfies Indicator;
   }
 
   if (message.transportState === "failed") {
-    return { Icon: CircleAlert, label: "Not sent", tone: "danger" };
+    return {
+      Icon: CircleAlert,
+      label: "Not sent",
+      tone: "danger",
+    } satisfies Indicator;
   }
 
   if (!message.deliveryStatuses.length) {
-    return { Icon: Check, label: "Sent", tone: "muted" };
+    return { Icon: Check, label: "Sent", tone: "muted" } satisfies Indicator;
   }
 
   const delivered = message.deliveryStatuses.filter(
@@ -69,11 +86,15 @@ function deliveryIndicator(
             ? "Not delivered"
             : "Marked as spam",
       tone: delivered > 0 ? "warning" : "danger",
-    };
+    } satisfies Indicator;
   }
 
   if (totalRecipients > 0 && delivered >= totalRecipients) {
-    return { Icon: CheckCheck, label: "Delivered", tone: "muted" };
+    return {
+      Icon: CheckCheck,
+      label: "Delivered",
+      tone: "muted",
+    } satisfies Indicator;
   }
 
   return {
@@ -83,7 +104,7 @@ function deliveryIndicator(
         ? `${delivered}/${totalRecipients} delivered`
         : "Delivering",
     tone: "muted",
-  };
+  } satisfies Indicator;
 }
 
 const recipientStatusIcons: Record<
@@ -156,7 +177,7 @@ export function DeliveryIndicator({
   message,
   className,
 }: {
-  message: MessageDetail;
+  message: DeliveryFacts;
   className?: string;
 }) {
   if (message.direction !== "outgoing") return null;

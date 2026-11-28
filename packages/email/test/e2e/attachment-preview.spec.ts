@@ -99,7 +99,10 @@ test("previews, searches and translates PDF pages without downloading", async ({
     const message = body.messages.find((item) => item.id === "msg_demo_01");
 
     if (message) message.attachments = attachments;
-    await route.fulfill({ response, json: body });
+    await route.fulfill({
+      response,
+      json: { ...body, translationEnabled: true },
+    });
   });
   await page.route("**/api/mail/messages/*/attachments/**", async (route) => {
     const { pathname } = new URL(route.request().url());

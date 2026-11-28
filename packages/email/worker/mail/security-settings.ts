@@ -1,9 +1,5 @@
-import {
-  configuredMailDomains,
-  createDb,
-  mailboxes,
-  users,
-} from "@open-workspace/core/module";
+import { configuredMailDomains, createDb } from "@open-workspace/core/module";
+import { mailboxes, users } from "@open-workspace/core/schema";
 import { inArray, isNotNull } from "drizzle-orm";
 
 import { protectedNames } from "./impersonation";
@@ -13,13 +9,11 @@ import { DQS_KEY_PATTERN } from "./spamhaus";
 /** Workspace-wide inputs for sender checks, read from D1 once per request or delivery. */
 export type WorkspaceIdentity = {
   domains: string[];
-  /** Normalized internal person name → display form. */
+  /** Internal person names by confusable skeleton → display form. */
   names: Map<string, string>;
 };
 
-export async function workspaceIdentity(
-  binding: D1Database
-): Promise<WorkspaceIdentity> {
+export async function workspaceIdentity(binding: D1Database) {
   const db = createDb(binding);
 
   const [userRows, mailboxRows] = await db.batch([

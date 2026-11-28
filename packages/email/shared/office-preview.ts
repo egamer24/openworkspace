@@ -24,10 +24,6 @@ export function officePreviewExtension(filename: string) {
   return extension && OFFICE_EXTENSIONS.has(extension) ? extension : null;
 }
 
-export function officePreviewKey(sourceKey: string) {
-  return `${sourceKey}.preview.pdf`;
-}
-
 export type OfficePreviewJob = {
   mailboxId: string;
   messageId: string;

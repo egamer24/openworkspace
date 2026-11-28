@@ -1,7 +1,5 @@
-import {
-  MAX_OFFICE_PREVIEW_BYTES,
-  officePreviewKey,
-} from "../../shared/office-preview";
+import { MAX_OFFICE_PREVIEW_BYTES } from "../../shared/office-preview";
+import { officePreviewKey } from "./storage-keys";
 
 export type OfficeConversionResult = "ready" | "failed";
 
@@ -10,7 +8,7 @@ export async function convertOfficeDocument(
   send: (request: Request) => Promise<Response>,
   sourceKey: string,
   extension: string
-): Promise<OfficeConversionResult> {
+) {
   const source = await bucket.get(sourceKey);
 
   if (!source) return "failed";

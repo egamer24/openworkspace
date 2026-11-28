@@ -250,7 +250,10 @@ describe("OIDC user lifecycle", () => {
     );
     expect(
       await mailboxObject.setMessageRead(userId, realtimeMessageId, true)
-    ).toEqual({ version: expect.any(Number) });
+    ).toEqual({
+      previousVersion: expect.any(Number),
+      version: expect.any(Number),
+    });
     await expect(socketClosed).resolves.toBe(1008);
 
     const remainingPushSubscriptions = await env.DB.prepare(

@@ -21,7 +21,7 @@ type ConsumedPushJob = {
 /** One job through the Worker's push consumer, with the push queue's producer recorded. */
 function consumePushJob(
   body: MailboxPushJob,
-  options: { vapid?: Record<string, string>; failFetch?: string } = {}
+  options: { vapid?: Record<string, string> } = {}
 ) {
   return hooks.call<ConsumedPushJob>("realtime.consumePushJob", body, options);
 }
@@ -103,21 +103,17 @@ async function registerPushTarget() {
   };
 }
 
-function deliverJob(
-  mailboxId: string,
-  targetSubscriptionId: string
-): MailboxPushJob {
+function deliverJob(mailboxId: string, targetSubscriptionId: string) {
   return {
     type: "deliver",
     mailboxId,
-    conversationId: "conv_push_deliver",
     messageId: `msg_${crypto.randomUUID()}`,
     occurredAt: Date.now(),
     sender: "Sender",
     subject: "Delivered",
     targetSubscriptionId,
     mailboxDisplayName: "Mailbox",
-  };
+  } satisfies MailboxPushJob;
 }
 
 describe("push notification jobs", () => {
@@ -129,7 +125,6 @@ describe("push notification jobs", () => {
         body: {
           type: "dispatch",
           mailboxId: "mbx_stale_push",
-          conversationId: "conv_stale_push",
           messageId: "msg_stale_push",
           occurredAt: Date.now() - 15 * 60 * 1000 - 1,
           sender: "Sender",
@@ -157,7 +152,6 @@ describe("push notification jobs", () => {
     const queued = await consumePushJob({
       type: "dispatch",
       mailboxId: expired.mailboxId,
-      conversationId: "conv_push_dispatch",
       messageId: "msg_push_dispatch",
       occurredAt: Date.now(),
       sender: "Sender",
@@ -225,24 +219,30 @@ describe("push notification jobs", () => {
 
   it("keeps a subscription after a local delivery error", async () => {
     const { mailboxId, subscriptionId } = await registerPushTarget();
+    // An uncompressed point that isn't on the P-256 curve: encrypting for it
+    // fails here, before anything is sent.
+    const offCurve = Buffer.from([4, ...Array.from({ length: 64 }, () => 0)]);
+    await env.DB.prepare(
+      "UPDATE push_subscriptions SET p256dh = ? WHERE id = ?"
+    )
+      .bind(offCurve.toString("base64url"), subscriptionId)
+      .run();
+    internet.reset();
 
-    const queued = await consumePushJob(
-      {
-        type: "deliver",
-        mailboxId,
-        conversationId: "conv_push_local_error",
-        messageId: "msg_push_local_error",
-        occurredAt: Date.now(),
-        sender: "Sender",
-        subject: "Local failure",
-        targetSubscriptionId: subscriptionId,
-        mailboxDisplayName: "Mailbox",
-      },
-      { failFetch: "Local push failure" }
-    );
+    const queued = await consumePushJob({
+      type: "deliver",
+      mailboxId,
+      messageId: "msg_push_local_error",
+      occurredAt: Date.now(),
+      sender: "Sender",
+      subject: "Local failure",
+      targetSubscriptionId: subscriptionId,
+      mailboxDisplayName: "Mailbox",
+    });
 
     expect(queued.ack).toBe(1);
     expect(queued.retry).toBe(0);
+    expect(internet.requests).toEqual([]);
     await expect(
       env.DB.prepare("SELECT id FROM push_subscriptions WHERE id = ?")
         .bind(subscriptionId)
@@ -255,7 +255,6 @@ describe("push notification jobs", () => {
       {
         type: "dispatch",
         mailboxId: "mbx_invalid_vapid",
-        conversationId: "conv_invalid_vapid",
         messageId: "msg_invalid_vapid",
         occurredAt: Date.now(),
         sender: "Sender",

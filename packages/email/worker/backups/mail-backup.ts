@@ -1,27 +1,51 @@
 import {
   createDb,
+  restoredReaderIds,
   mailboxAddressSql,
-  mailboxes,
 } from "@open-workspace/core/module";
 import type {
   BackupSnapshot,
   Database,
   ModuleBackup,
 } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  transportStates,
+  deliveryStatuses,
+  MAX_COMPOSER_ATTACHMENT_BYTES,
+  MAX_COMPOSER_ATTACHMENT_COUNT,
+} from "../../shared/mail";
 import type { MailboxState } from "../../shared/mail";
 import { importPlacements } from "../../shared/mail-import";
-import type { ImportPlacement } from "../../shared/mail-import";
-import { importRawMessage } from "../mail/import-routes";
+import { IMPORT_MAIL_SCOPE } from "../../shared/permissions";
+import {
+  importCopyKey,
+  importedEmailId,
+  importedConversationId,
+  importRawMessage,
+} from "../mail/import";
 import { prepareOutboundDelivery } from "../mail/outbound-delivery";
+import { messagePrefix } from "../mail/storage-keys";
 import { mailboxStub } from "../mailbox";
+import type { StoredAttachment } from "../mailbox/model";
 import type { Email } from "../mailbox/schema";
 import { serializeEml } from "./eml";
 import {
+  backupFileParts,
+  linkedAttachment,
+  restoreFileParts,
+  stageBackupPart,
+} from "./file-parts";
+import type { BackupFile } from "./file-parts";
+import {
   mailboxAt,
   mailboxPieces,
+  writeMailboxDrafts,
+  pieceScopes,
+  userRef,
   userRefs,
   restorePiece,
   WORKSPACE_FOLDER,
@@ -53,47 +77,55 @@ const BATCH_MAILBOXES = 10;
 
 const EML = { extension: "eml", contentType: "message/rfc822" };
 
-/** One message in a snapshot: what `import backup` sends back with it. */
-type MailBackupLine = {
-  /** The message's id in the mailbox, its source id on restore. */
-  id: string;
-  /** Its object, `<sha256>.eml`. */
-  object: string;
-  placement: ImportPlacement;
-  /** The custom folder of a conversation in the Inbox. */
-  folder: string | null;
-  /** Read by anyone who can open the mailbox; sent mail is read. */
-  seen: boolean;
-  /** The conversation: messages with the same thread are restored as one. */
-  thread: string;
-  direction: "incoming" | "outgoing";
-  received_at: string;
-  subject: string;
-};
+/** The mail index row written to each snapshot and read by the restore route. */
+const mailBackupLine = z.object({
+  attachments: z
+    .array(linkedAttachment)
+    .max(MAX_COMPOSER_ATTACHMENT_COUNT)
+    .refine(
+      (files) =>
+        files.reduce((n, f) => n + f.file.size, 0) <=
+        MAX_COMPOSER_ATTACHMENT_BYTES
+    )
+    .optional(),
+  id: z.string().min(1).max(200),
+  object: z.string(),
+  subject: z.string(),
+  placement: z.enum(importPlacements),
+  folder: z.string().trim().min(1).max(80).nullable(),
+  readers: z.array(userRef),
+  transport: z.object({
+    transportState: z.enum(transportStates),
+    transportError: z.string().nullable(),
+    deliveryStatusJson: z.array(
+      z.object({
+        recipient: z.string(),
+        status: z.enum(deliveryStatuses),
+        eventId: z.string(),
+        eventAt: z.number(),
+        smtpCode: z.string().nullable(),
+        detail: z.string().nullable(),
+      })
+    ),
+  }),
+  thread: z.string().min(1).max(200),
+  direction: z.enum(["incoming", "outgoing"]),
+  envelopeTo: z.string().optional(),
+  listId: z.string().optional(),
+  listPostAddress: z.string().optional(),
+  received_at: z.iso.datetime(),
+});
 
-/** Where a message goes on restore: the place, and the custom folder in the Inbox. */
-type BackupPlace = { placement: ImportPlacement; folder: string | null };
+type MailBackupLine = z.infer<typeof mailBackupLine>;
 
-/**
- * Where a message goes on restore, from its conversation's state: Archive,
- * Spam and Trash hold the whole conversation; in an active conversation,
- * received mail is in the Inbox (and its custom folder) and sent mail is
- * Sent, which leaves the conversation's place to the rest.
- */
-function backupPlacement(input: {
-  direction: "incoming" | "outgoing";
-  mailboxState: MailboxState;
-  folderName: string | null;
-}): BackupPlace {
-  if (input.mailboxState !== "active") {
-    return { placement: input.mailboxState, folder: null };
-  }
+/** Sent is a message direction. The custom folder belongs to the conversation in every state. */
+function backupPlacement(
+  state: MailboxState,
+  direction: "incoming" | "outgoing"
+) {
+  if (state !== "active") return state;
 
-  if (input.direction === "outgoing") {
-    return { placement: "sent", folder: null };
-  }
-
-  return { placement: "inbox", folder: input.folderName };
+  return direction === "outgoing" ? "sent" : "inbox";
 }
 
 /**
@@ -104,27 +136,16 @@ function backupPlacement(input: {
  */
 type MessageBytes = { bytes: Uint8Array<ArrayBuffer>; final: boolean };
 
-/**
- * Outgoing mail rebuilt from its fields, every file attached: also those
- * that went out as download links, which the message as sent only links to
- * (they would be gone after a restore).
- */
 async function sentMessageBytes(
   env: Env,
   email: Email,
   error: (message: string) => void
-): Promise<MessageBytes> {
+) {
   let delivery: Awaited<ReturnType<typeof prepareOutboundDelivery>>;
   let complete = true;
 
   try {
-    delivery = await prepareOutboundDelivery(env, {
-      ...email,
-      attachmentsJson: email.attachmentsJson.map((attachment) => ({
-        ...attachment,
-        delivery: "attached" as const,
-      })),
-    });
+    delivery = await prepareOutboundDelivery(env, email);
   } catch (cause) {
     // A missing attachment must not cost the backup the message itself.
     error(
@@ -161,39 +182,42 @@ async function sentMessageBytes(
 
   return {
     bytes,
-    // A send that failed never gets one, and won't change any more.
+    // Failed mail can be cached until the next delivery attempt.
     final:
       complete &&
       (email.direction !== "outgoing" ||
         Boolean(email.messageIdHeader) ||
         email.transportState === "failed"),
-  };
+  } satisfies MessageBytes;
 }
 
 async function messageBytes(
   env: Env,
-  email: Email,
+  stub: ReturnType<typeof mailboxStub>,
+  id: string,
+  rawMimeR2Key: string | null,
   error: (message: string) => void
-): Promise<MessageBytes> {
-  // The copy as sent links to these files instead of holding them.
-  const linksFiles = email.attachmentsJson.some(
-    (attachment) => attachment.delivery === "download_link"
-  );
-
-  if (email.rawMimeR2Key && !(email.direction === "outgoing" && linksFiles)) {
-    const object = await env.MAIL_STORAGE.get(email.rawMimeR2Key);
+) {
+  if (rawMimeR2Key) {
+    const object = await env.MAIL_STORAGE.get(rawMimeR2Key);
 
     if (object) {
-      return { bytes: new Uint8Array(await object.arrayBuffer()), final: true };
+      return {
+        bytes: new Uint8Array(await object.arrayBuffer()),
+        final: true,
+      } satisfies MessageBytes;
     }
 
-    error(`${email.id}: raw message is missing, rebuilt from its fields`);
-
-    // Rebuilt only for now: the next snapshot looks for the original again.
-    return { ...(await sentMessageBytes(env, email, error)), final: false };
+    error(`${id}: raw message is missing, rebuilt from its fields`);
   }
 
-  return sentMessageBytes(env, email, error);
+  const email = await stub.getEmail(id);
+
+  if (!email) return null;
+  const message = await sentMessageBytes(env, email, error);
+
+  // If an archived original was missing, look for it again next snapshot.
+  return rawMimeR2Key ? { ...message, final: false } : message;
 }
 
 /** The next address after `afterId` that keeps mail (a mailing list keeps none). */
@@ -221,6 +245,10 @@ const cursorSchema = z.union([
     after: z.string().nullable(),
     /** Set once its mail is written: the next of its settings pieces. */
     settings: z.number().optional(),
+    drafts: z
+      .object({ userId: z.string(), id: z.string() })
+      .nullable()
+      .optional(),
   }),
 ]);
 
@@ -259,6 +287,7 @@ async function exportMail(env: Env, snapshot: BackupSnapshot) {
 
   let after = position?.after ?? null;
   let settings = position?.settings;
+  let draftsAfter = position?.drafts;
   let rowsLeft = BATCH_ROWS;
   let newLeft = BATCH_NEW;
 
@@ -267,12 +296,19 @@ async function exportMail(env: Env, snapshot: BackupSnapshot) {
     mailbox && visited < BATCH_MAILBOXES && rowsLeft > 0 && newLeft > 0;
     visited += 1
   ) {
-    if (settings === undefined) {
+    if (settings === undefined && draftsAfter === undefined) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one mailbox after another, within the batch's budget
-      const page = await messagePage(env, snapshot, mailbox, after, {
-        rows: rowsLeft,
-        new: newLeft,
-      });
+      const page = await messagePage(
+        env,
+        snapshot,
+        mailbox,
+        after,
+        {
+          rows: rowsLeft,
+          new: newLeft,
+        },
+        (refs ??= userRefs(db))
+      );
 
       rowsLeft -= page.rows;
       newLeft -= page.new;
@@ -288,30 +324,54 @@ async function exportMail(env: Env, snapshot: BackupSnapshot) {
       settings = 0;
     }
 
-    // oxlint-disable-next-line eslint/no-await-in-loop -- see above
-    const pieces = await mailboxPieces(
+    if (settings !== undefined) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      const pieces = await mailboxPieces(
+        env,
+        mailbox.id,
+        (refs ??= userRefs(db))
+      );
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      const written = await writePieces(
+        snapshot,
+        mailbox.address,
+        pieces,
+        settings,
+        newLeft
+      );
+
+      newLeft -= written.stored;
+
+      if (written.next !== null) {
+        return JSON.stringify({
+          mailbox: mailbox.id,
+          address: mailbox.address,
+          after: null,
+          settings: written.next,
+        });
+      }
+    }
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- resume this mailbox before visiting the next
+    const drafts = await writeMailboxDrafts(
       env,
-      mailbox.id,
-      (refs ??= userRefs(db))
-    );
-
-    // oxlint-disable-next-line eslint/no-await-in-loop -- see above
-    const written = await writePieces(
       snapshot,
-      mailbox.address,
-      pieces,
-      settings,
-      newLeft
+      mailbox,
+      (refs ??= userRefs(db)),
+      draftsAfter ?? null,
+      newLeft,
+      BATCH_NEW
     );
 
-    newLeft -= written.stored;
+    newLeft -= drafts.stored;
 
-    if (written.next !== null) {
+    if (drafts.more) {
       return JSON.stringify({
         mailbox: mailbox.id,
         address: mailbox.address,
         after: null,
-        settings: written.next,
+        drafts: drafts.last,
       });
     }
 
@@ -319,6 +379,7 @@ async function exportMail(env: Env, snapshot: BackupSnapshot) {
     mailbox = await nextMailbox(db, mailbox.id);
     after = null;
     settings = undefined;
+    draftsAfter = undefined;
   }
 
   if (!mailbox) return JSON.stringify({ workspace: true, skip: 0 });
@@ -340,34 +401,74 @@ async function messagePage(
   snapshot: BackupSnapshot,
   mailbox: { id: string; address: string },
   after: string | null,
-  budget: { rows: number; new: number }
+  budget: { rows: number; new: number },
+  refs: ReturnType<typeof userRefs>
 ) {
   const stub = mailboxStub(env, mailbox.id);
 
-  const { rows, full, more } = await stub.listBackupEmails(
-    after,
-    budget.rows,
-    budget.new
-  );
+  const [{ rows, more, cost }, ref] = await Promise.all([
+    stub.listBackupEmails(after, budget.rows, budget.new),
+    refs,
+  ]);
 
-  const stored: { id: string; sha256: string }[] = [];
+  const stored: Parameters<typeof stub.setBackupHashes>[0] = [];
   const lines: MailBackupLine[] = [];
 
   for (const row of rows) {
     let sha256 = row.backupSha256;
+    let { attachments } = row;
 
-    if (!sha256) {
-      const email = full.find((candidate) => candidate.id === row.id);
-
-      if (!email) continue;
-
+    if (row.pending) {
       try {
         // oxlint-disable-next-line eslint/no-await-in-loop -- one message in memory at a time; a message may be 25 MiB
-        const message = await messageBytes(env, email, snapshot.error);
+        const message = await messageBytes(
+          env,
+          stub,
+          row.id,
+          row.pending.rawMimeR2Key,
+          snapshot.error
+        );
+
+        if (!message) continue;
         // oxlint-disable-next-line eslint/no-await-in-loop -- see above
         sha256 = await snapshot.putObject(message.bytes, EML);
 
-        if (message.final) stored.push({ id: row.id, sha256 });
+        attachments = [];
+        const files: Record<string, BackupFile> = {};
+        let complete = message.final;
+
+        for (const attachment of row.pending.linked) {
+          try {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- one attachment at a time per Worker
+            const file = await backupFileParts(
+              env.MAIL_STORAGE,
+              attachment.r2Key,
+              snapshot
+            );
+
+            files[attachment.id] = file;
+            attachments.push({
+              downloadTokenHash: attachment.downloadTokenHash,
+              filename: attachment.filename,
+              contentType: attachment.contentType,
+              file,
+            });
+          } catch (cause) {
+            complete = false;
+            snapshot.error(
+              `${row.id} ${attachment.filename}: ${String(cause)}; kept message without this file`
+            );
+          }
+        }
+
+        if (complete) {
+          stored.push({
+            id: row.id,
+            source: row.pending.source,
+            sha256,
+            files: attachments.length ? files : undefined,
+          });
+        }
       } catch (cause) {
         // Left out of this snapshot; the next one tries again.
         snapshot.error(
@@ -380,10 +481,20 @@ async function messagePage(
     lines.push({
       id: row.id,
       object: `${sha256}.${EML.extension}`,
-      ...backupPlacement(row),
-      seen: row.direction === "outgoing" || row.seen,
+      attachments: attachments.length ? attachments : undefined,
+      placement: backupPlacement(row.mailboxState, row.direction),
+      folder: row.folderName,
+      readers: row.readers.map(ref),
+      transport: {
+        transportState: row.transportState,
+        transportError: row.transportError,
+        deliveryStatusJson: row.deliveryStatusJson,
+      },
       thread: row.conversationId,
       direction: row.direction,
+      envelopeTo: row.envelopeTo ?? undefined,
+      listId: row.listId ?? undefined,
+      listPostAddress: row.listPostAddress ?? undefined,
       received_at: row.timelineAt.toISOString(),
       subject: row.subject,
     });
@@ -395,7 +506,7 @@ async function messagePage(
 
   return {
     rows: rows.length,
-    new: full.length,
+    new: cost,
     last: more ? (rows.at(-1)?.id ?? null) : null,
   };
 }
@@ -418,25 +529,24 @@ export async function forgetBackupHashes(env: Env, mailboxId: string) {
   }
 }
 
-const restoreLineSchema = z.object({
-  id: z.string().min(1).max(200),
-  placement: z.enum(importPlacements),
-  folder: z.string().trim().min(1).max(80).nullable(),
-  seen: z.boolean(),
-  thread: z.string().min(1).max(200),
-  direction: z.enum(["incoming", "outgoing"]),
-  received_at: z.iso.datetime(),
-});
-
 export const mailBackup: ModuleBackup = {
   export: exportMail,
+  /** A message goes in as `import` puts one into any mailbox; a piece as its routes write it. */
+  restoreScopes: (item) => pieceScopes(item) ?? [IMPORT_MAIL_SCOPE],
   /** Adds a message to the mailbox at its folder's address, unless it is there. */
   async restore(c, item) {
+    const part = await stageBackupPart(
+      c.env.MAIL_STORAGE,
+      c.get("user").id,
+      item
+    );
+
+    if (part) return part;
     const piece = await restorePiece(c, item);
 
     if (piece) return piece;
     const { folder, line, object } = item;
-    const parsed = restoreLineSchema.safeParse(line);
+    const parsed = mailBackupLine.safeParse(line);
 
     if (!parsed.success || !object) {
       return { status: "skipped", reason: "not a message line" };
@@ -447,24 +557,88 @@ export const mailBackup: ModuleBackup = {
 
     if (!mailbox) return { status: "skipped", reason: `no mailbox ${folder}` };
 
-    const result = await importRawMessage({
-      env: c.env,
-      mailbox,
-      raw: object,
-      importKey: `backup:${message.id}`,
-      receivedAt: Date.parse(message.received_at),
-      placement: message.placement,
-      folderName: message.folder,
-      seen: message.seen,
-      thread: `backup:${message.thread}`,
-      direction: message.direction,
-      original: { emailId: message.id, conversationId: message.thread },
-    });
+    const files: StoredAttachment[] = [];
+    const importKey = `backup:${message.id}`;
+    const thread = `backup:${message.thread}`;
+    const stub = mailboxStub(c.env, mailbox.id);
+    const keys: string[] = [];
 
-    if (result.status === "unprocessable") {
-      return { status: "skipped", reason: result.reason };
+    try {
+      if (message.attachments?.length) {
+        const restoredId = await importedEmailId(importKey);
+
+        if (
+          await stub.findImported(
+            restoredId,
+            { emailId: message.id, conversationId: message.thread },
+            await importedConversationId(thread),
+            importCopyKey(object, message.direction)
+          )
+        ) {
+          return { status: "exists" };
+        }
+
+        for (const [index, attachment] of message.attachments.entries()) {
+          const id = `att_${restoredId}_linked_${index}`;
+          // Concurrent restores of different snapshots must never overwrite the winner's file.
+          const r2Key = `${messagePrefix(mailbox.id, restoredId)}attachments/${id}_${crypto.randomUUID()}`;
+          keys.push(r2Key);
+          // oxlint-disable-next-line eslint/no-await-in-loop -- stream one attachment before opening the next
+          await restoreFileParts(
+            c.env.MAIL_STORAGE,
+            c.get("user").id,
+            r2Key,
+            attachment.file,
+            { httpMetadata: { contentType: attachment.contentType } }
+          );
+          files.push({
+            id,
+            r2Key,
+            filename: attachment.filename,
+            contentType: attachment.contentType,
+            size: attachment.file.size,
+            disposition: "attachment",
+            delivery: "download_link",
+            contentId: null,
+            // The hash identifies the old URL in the saved MIME. A restored
+            // file gets a usable link only when someone sends the message again.
+            downloadExpiresAt: null,
+            downloadTokenHash: attachment.downloadTokenHash,
+          });
+        }
+      }
+
+      const result = await importRawMessage({
+        env: c.env,
+        mailbox,
+        raw: object,
+        importKey,
+        linkedFiles: files,
+        receivedAt: Date.parse(message.received_at),
+        placement: message.placement,
+        folderName: message.folder,
+        seenBy: await restoredReaderIds(c.env.DB, message.readers),
+        thread,
+        direction: message.direction,
+        original: {
+          emailId: message.id,
+          conversationId: message.thread,
+          envelopeTo: message.envelopeTo ?? null,
+          listId: message.listId ?? null,
+          listPostAddress: message.listPostAddress ?? null,
+          ...message.transport,
+        },
+      });
+
+      if (result.status === "imported") keys.length = 0;
+
+      if (result.status === "unprocessable") {
+        return { status: "skipped", reason: result.reason };
+      }
+
+      return { status: result.status === "duplicate" ? "exists" : "restored" };
+    } finally {
+      if (keys.length) await stub.forgetDraftFiles(keys);
     }
-
-    return { status: result.status === "duplicate" ? "exists" : "restored" };
   },
 };

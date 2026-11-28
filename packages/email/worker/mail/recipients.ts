@@ -10,7 +10,7 @@ export type RecipientFields = {
  * A destination can occupy only one visible/hidden role. Precedence follows
  * what recipients can observe: To, then Cc, then Bcc.
  */
-export function dedupeRecipientFields(input: RecipientFields): RecipientFields {
+export function dedupeRecipientFields(input: RecipientFields) {
   const seen = new Set<string>();
 
   const take = (values: string[]) => {

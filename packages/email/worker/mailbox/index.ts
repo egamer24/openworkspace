@@ -1,100 +1,50 @@
-import {
-  aiObjectRunner,
-  aiModel,
-  createId,
-  normalizeMailboxAddress,
-  deferWebhookTask,
-  queueWebhookEvent,
-} from "@open-workspace/core/module";
-import type { AiModel } from "@open-workspace/core/module";
+import { aiModel, inJsonList } from "@open-workspace/core/module";
 import { DurableObject } from "cloudflare:workers";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  lte,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, desc, eq, isNotNull, or, min, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 
 import migrations from "../../drizzle/mailbox/migrations.js";
-import { DRAFTS_FOLDER_ID, sortFolders } from "../../shared/folder-order";
+import { conversationFolder } from "../../shared/folder-order";
 import { mailboxRealtimeUpdate } from "../../shared/mail";
 import type { MailboxPushJob } from "../../shared/mail";
 import { blockPatternsFor } from "../../shared/mail-feedback";
 import type { Unsubscription } from "../../shared/mail-feedback";
-import {
-  officePreviewExtension,
-  officePreviewKey,
-} from "../../shared/office-preview";
-import {
-  EMAIL_RECEIVED_EVENT,
-  EMAIL_WEBHOOK_SOURCE,
-  emailWebhookEventId,
-} from "../../shared/webhooks";
-import {
-  classifyInboundEmail,
-  EmailAiClassificationError,
-  MAILBOX_AI_MAX_ATTEMPTS,
-} from "../mail/ai-classification";
-import { keysAwaitingArchive, sendArchived } from "../mail/archive";
-import { classificationSignals } from "../mail/classification-signals";
-import type { ClassificationSignals } from "../mail/classification-signals";
-import { deliveryFacts } from "../mail/delivery-facts";
-import {
-  inboundMessageId,
-  MissingRawMimeError,
-  prepareInboundEmail,
-  prepareUnprocessableInboundEmail,
-  rawMessageId,
-  readInboundRawMime,
-  UnprocessableInboundEmailError,
-} from "../mail/inbound";
+import type { JmapStateMessage } from "../jmap/push-types";
+import type { DraftSenders } from "../mail/draft-sender";
 import { listActiveMailboxSessions } from "../mail/mailbox-directory";
-import { messageSecurity } from "../mail/message-security";
-import { emailListKey } from "../mail/message-view";
-import { prepareOutboundDelivery } from "../mail/outbound-delivery";
+import { hasNewRecipients } from "../mail/outbound-threading";
 import { suggestParticipants } from "../mail/participants";
 import type { ParticipantSource } from "../mail/participants";
-import type { RuleInput, RuleOutcome } from "../mail/rules";
-import { buildEmailSearchQuery } from "../mail/search";
-import { spamhausDqsKey, workspaceIdentity } from "../mail/security-settings";
-import type { WorkspaceIdentity } from "../mail/security-settings";
-import { collectSenderIntel } from "../mail/sender-intel";
-import { mailboxOwnsObject, rawMessageKey } from "../mail/storage-keys";
-import {
-  workspaceBlockPatterns,
-  workspaceFeedbackSummary,
-} from "../mail/workspace-safety";
-import { indexInsertedEmail } from "./email-index";
+import type { RecipientFields } from "../mail/recipients";
+import type { RuleInput } from "../mail/rules";
+import { officePreviewKey } from "../mail/storage-keys";
+import { storeEmail } from "./email-index";
 import type { MailboxState } from "./folder-model";
-import { mergedPlacement, requestedPlacement } from "./import-placement";
-import { decideDelivery } from "./inbound-decision";
-import { readInboxCounts, writeInboxCounts } from "./inbox-counts";
+import {
+  advanceInboxCountsVersion,
+  readInboxCounts,
+  writeInboxCounts,
+} from "./inbox-counts";
 import type { InboxCounts } from "./inbox-counts";
-import type {
-  jmapChanges as jmapChangeLog,
-  queryAllEmails as queryAllJmapEmails,
-  queryEmails as queryJmapEmails,
-} from "./jmap-store";
-import { bumpJmapState, currentSeq, jmapState } from "./jmap-store";
+import { bumpJmapState, currentSeq, jmapState } from "./jmap-change-log";
+import type { jmapChanges as jmapChangeLog } from "./jmap-change-log";
+import { jmapEmails } from "./jmap-email-rows";
+import type { MailboxChange } from "./jmap-placement";
+import type { queryEmails as queryJmapEmails } from "./jmap-store";
 import * as autoReplies from "./mailbox-auto-reply";
+import * as mailboxBackup from "./mailbox-backup";
 import * as mailboxDrafts from "./mailbox-drafts";
 import * as mailboxFolders from "./mailbox-folders";
+import * as mailboxImport from "./mailbox-import";
+import * as mailboxInbound from "./mailbox-inbound";
 import * as mailboxJmap from "./mailbox-jmap";
+import * as mailboxOutbound from "./mailbox-outbound";
 import * as mailboxRules from "./mailbox-rules";
 import * as senderSafety from "./mailbox-senders";
+import * as mailboxStorage from "./mailbox-storage";
+import * as mailboxViews from "./mailbox-views";
 import type {
-  EmailAiClassification,
-  EmailScreening,
   MailboxAiConfiguration,
   RecipientDeliveryStatus,
   SenderIntel,
@@ -102,105 +52,76 @@ import type {
 import {
   dispatchOfficePreviewJobs,
   hasPendingOfficePreviews,
-  insertOfficePreviewJobs,
   nextOfficePreviewAttempt,
   prepareOfficePreviews,
 } from "./office-preview-jobs";
-import { isRetentionFolder, retentionDays, retentionRules } from "./retention";
+import {
+  blocksForLeavingSpam,
+  fileConversations,
+  placeConversations,
+} from "./placement";
 import type { RetentionFolder } from "./retention";
 import {
-  autoReplyLog,
-  autoReplySettings,
   conversations,
   drafts,
   emailReadStates,
+  pendingInbound,
+  pendingObjectDeletions,
   emails,
   folders,
   systemFolderOrder,
-  mailboxAiConfiguration,
-  mailRules,
-  pendingInbound,
-  pendingObjectDeletions,
+  senderFeedback,
   senders,
+  unsubscriptions,
 } from "./schema";
-import type {
-  AutoReplySettings,
-  Email,
-  NewEmail,
-  NewFolder,
-  PendingInbound,
-} from "./schema";
+import type { NewEmail, NewFolder } from "./schema";
+import { setSenderBlocked } from "./senders";
 import {
-  recordCorrespondents,
-  senderFeedbackSummary,
-  senderHistory,
-  senderStatuses,
-  setSenderBlocked,
-  workspaceBlockFor,
-} from "./senders";
+  withSpamUndo,
+  undoSpam,
+  nextSpamUndoExpiry,
+  expireSpamUndo,
+} from "./spam-undo";
 import type {
   AutoReplyInput,
   ConversationCursorPosition,
-  ConversationListItem,
   ConversationPage,
-  ConversationRow,
-  ConversationSnapshotCountRow,
   ConversationUpdate,
   DraftInput,
-  FolderCountRow,
-  FolderCounts,
-  FolderListItem,
-  FolderListRow,
   ImportMessageInput,
   ImportOriginal,
-  ImportMessageResult,
   InboundDeliveryInput,
-  InboundScreening,
-  MailFolder,
   MailboxBackupSettings,
   MailboxDatabase,
   MailboxSocketAttachment,
-  SaveDraftResult,
-  SubmitOutgoingResult,
+  SendingDraft,
   TransportUpdate,
   MailboxContext,
 } from "./support";
 import {
   ALARM_WAKE_DELAY_MS,
-  ARCHIVE_WAIT_MS,
   COUNTS_VERSION_KEY,
-  FOLDER_AGGREGATE_JOIN_PREDICATE,
-  IMPORTED_FOLDERS_KEY,
-  IMPORT_ANNOUNCE_DELAY_MS,
+  WEB_VERSION_KEY,
   IMPORT_PENDING_KEY,
-  INBOUND_ALARM_BATCH_SIZE,
   JMAP_SOCKET_TAG,
-  MAX_RULES,
-  MAX_UNFINISHED_INBOUND_ATTEMPTS,
-  OBJECT_DELETION_ALARM_BATCH_SIZE,
   PRESENCE_TTL_MS,
-  RETENTION_BATCH_SIZE,
   SESSION_SOCKET_TAG,
-  errorMessage,
   folderMembership,
-  headerDate,
-  isPastRetryAge,
-  retryDelay,
   schema,
   socketAttachment,
-  stringListJson,
   visibilitySchema,
 } from "./support";
 
 export class MailboxDO extends DurableObject<Env> {
   private readonly db: MailboxDatabase;
   private readonly state: DurableObjectState;
-  private readonly bindings: Env;
   private readonly context: MailboxContext;
+  /** Messages being handed to Email Sending now; one send each at a time. */
+  private readonly sending = new Set<string>();
   private recentParticipantSources: ParticipantSource[] | null = null;
   /** The running D1 write of the inbox counts; see `syncInboxCounts`. */
   private countsWrite: Promise<void> | null = null;
-  private countsDirty = false;
+  private pendingCounts: "recount" | "version" | null = null;
   /** What the last successful write stored, so the next writes only what changed. */
   private writtenCounts: InboxCounts | null = null;
   /** The D1 bookmark after that write; realtime messages pass it on. */
@@ -214,14 +135,13 @@ export class MailboxDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.state = ctx;
-    this.bindings = env;
     this.db = drizzle(ctx.storage, { schema });
+
     this.context = {
       db: this.db,
       state: ctx,
       env,
-      publishUpdate: () => this.publishUpdate(),
-      announceJmapState: (push) => this.announceJmapState(push),
+      announce: (options) => this.announce(options),
       scheduleAlarm: (at) => this.scheduleAlarm(at),
       scheduleRetention: () => this.scheduleRetention(),
       getEmail: (id) => this.getEmail(id),
@@ -230,6 +150,14 @@ export class MailboxDO extends DurableObject<Env> {
       forgetParticipants: () => {
         this.recentParticipantSources = null;
       },
+      getEmailByMessageId: (messageIdHeader) =>
+        this.getEmailByMessageId(messageIdHeader),
+      classificationModel: () => this.classificationModel(),
+      noteAttemptAlarm: (at) => {
+        this.attemptAlarmAt = at;
+      },
+      version: () => this.version(),
+      sending: this.sending,
     };
     ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
@@ -322,13 +250,16 @@ export class MailboxDO extends DurableObject<Env> {
     await this.state.storage.deleteAll();
   }
 
-  async shouldSuppressPush(messageId: string, userId: string) {
+  async pushDestination(messageId: string, userId: string) {
     const messageState = this.db
       .select({
-        messageId: emails.id,
+        conversationId: conversations.id,
+        mailboxState: conversations.mailboxState,
+        folderId: conversations.folderId,
         readByUserId: emailReadStates.userId,
       })
       .from(emails)
+      .innerJoin(conversations, eq(emails.conversationId, conversations.id))
       .leftJoin(
         emailReadStates,
         and(
@@ -339,10 +270,20 @@ export class MailboxDO extends DurableObject<Env> {
       .where(eq(emails.id, messageId))
       .get();
 
-    if (!messageState || messageState.readByUserId) return true;
+    if (messageState?.mailboxState !== "active" || messageState.readByUserId) {
+      return null;
+    }
+
     const visibleAfter = Date.now() - PRESENCE_TTL_MS;
 
-    return (await this.authorizedSockets({ userId, visibleAfter })).length > 0;
+    if ((await this.authorizedSockets({ userId, visibleAfter })).length) {
+      return null;
+    }
+
+    return {
+      conversationId: messageState.conversationId,
+      folder: conversationFolder(messageState),
+    };
   }
 
   private async authorizedSockets(filter?: {
@@ -389,7 +330,7 @@ export class MailboxDO extends DurableObject<Env> {
     ];
 
     const validSessions = await listActiveMailboxSessions(
-      this.bindings.DB,
+      this.env.DB,
       mailboxId,
       sessionIds,
       Date.now()
@@ -457,10 +398,14 @@ export class MailboxDO extends DurableObject<Env> {
   /**
    * The change counter that realtime updates carry (`update:<version>`).
    * Reads return it so clients can tell whether their data already has a
-   * change they are told about.
+   * change they are told about. It moves only with an announcement web
+   * clients hear: a change only JMAP sees (a draft's autosave) would make
+   * a client's next own change look like someone else's.
    */
   private version() {
-    return currentSeq(this.state.storage.sql);
+    return (
+      this.state.storage.kv.get<number>(WEB_VERSION_KEY) ?? currentSeq(this.db)
+    );
   }
 
   /**
@@ -470,8 +415,11 @@ export class MailboxDO extends DurableObject<Env> {
    * at the latest counts. Settles once D1 has them (failures are logged and
    * retried by the next change or start).
    */
-  private syncInboxCounts(): Promise<void> {
-    this.countsDirty = true;
+  private syncInboxCounts(recount = true) {
+    // A version-only announcement must never downgrade a pending recount.
+    this.pendingCounts = recount
+      ? "recount"
+      : (this.pendingCounts ?? "version");
 
     if (!this.countsWrite) {
       // Started after the assignment, so its `finally` clears this one.
@@ -486,24 +434,23 @@ export class MailboxDO extends DurableObject<Env> {
     const mailboxId = this.state.id.name;
 
     try {
-      // countsDirty is set again by writes while the await below is pending.
-      // oxlint-disable-next-line no-unmodified-loop-condition
-      while (mailboxId && this.countsDirty) {
-        this.countsDirty = false;
+      if (!mailboxId) return;
+
+      while (this.pendingCounts) {
+        const recount = this.pendingCounts === "recount";
+        this.pendingCounts = null;
         const version = this.version();
-        const counts = readInboxCounts(this.state.storage.sql);
-        // oxlint-disable-next-line eslint/no-await-in-loop -- writes the counts again until no write raced this one; each write needs the previous counts
-        this.countsBookmark = await writeInboxCounts(this.bindings.DB, {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- commit versions to D1 in order
+        this.countsBookmark = await this.writeInboxVersion(
           mailboxId,
           version,
-          counts,
-          previous: this.writtenCounts,
-        });
-        this.writtenCounts = counts;
+          recount
+        );
         this.state.storage.kv.put(COUNTS_VERSION_KEY, version);
       }
     } catch (error) {
       // The stored version stays behind, so the next start writes them again.
+      this.pendingCounts = "recount";
       this.writtenCounts = null;
       console.error("Could not write mailbox counts to D1", error);
     } finally {
@@ -511,27 +458,73 @@ export class MailboxDO extends DurableObject<Env> {
     }
   }
 
-  private publishUpdate() {
-    bumpJmapState(this.state.storage);
-    const countsWritten = this.syncInboxCounts();
-    this.state.waitUntil(
-      this.broadcastUpdate(countsWritten).catch((error) => {
-        console.error("Could not authorize realtime delivery", error);
-      })
-    );
-    this.announceJmapState();
+  private async writeInboxVersion(
+    mailboxId: string,
+    version: number,
+    recount: boolean
+  ) {
+    if (!recount) {
+      const advanced = await advanceInboxCountsVersion(
+        this.env.DB,
+        mailboxId,
+        version
+      );
+
+      if (advanced) return advanced.bookmark;
+      // The row is missing in D1. Rebuild the counts and all per-person rows.
+      this.writtenCounts = null;
+    }
+
+    const counts = readInboxCounts(this.db);
+
+    const bookmark = await writeInboxCounts(this.env.DB, {
+      mailboxId,
+      version,
+      counts,
+      previous: this.writtenCounts,
+    });
+
+    this.writtenCounts = counts;
+
+    return bookmark;
+  }
+
+  /** See `MailboxContext.announce`. */
+  private announce({
+    web = true,
+    push = true,
+    delivered = false,
+    inboxChanged = true,
+  } = {}) {
+    bumpJmapState(this.db);
+    let countsWritten = Promise.resolve();
+
+    if (web) {
+      this.state.storage.kv.put(WEB_VERSION_KEY, currentSeq(this.db));
+      countsWritten = this.syncInboxCounts(inboxChanged);
+      this.state.waitUntil(
+        this.broadcastUpdate(countsWritten).catch((error) => {
+          console.error("Could not authorize realtime delivery", error);
+        })
+      );
+    }
+
+    this.announceJmapState(push, delivered);
+
+    return countsWritten;
   }
 
   /** Tells JMAP EventSource streams and (unless `push` is false) push subscribers the new state. */
-  private announceJmapState(push = true) {
+  private announceJmapState(push: boolean, delivered: boolean) {
     const mailboxId = this.state.id.name;
 
     if (!mailboxId) return;
-    const state = jmapState(this.state.storage);
+    const state = jmapState(this.db);
+    const message: JmapStateMessage = { state, delivered };
 
     for (const socket of this.state.getWebSockets(JMAP_SOCKET_TAG)) {
       try {
-        socket.send(state);
+        socket.send(JSON.stringify(message));
       } catch {
         socket.close(1011, "Could not deliver realtime event");
       }
@@ -543,141 +536,15 @@ export class MailboxDO extends DurableObject<Env> {
       type: "jmap-state",
       mailboxId,
       state,
+      delivered,
       occurredAt: Date.now(),
     };
 
     this.state.waitUntil(
-      this.bindings.PUSH_NOTIFICATIONS.send(job).catch((error) => {
+      this.env.PUSH_NOTIFICATIONS.send(job).catch((error) => {
         console.error("Could not queue JMAP push", error);
       })
     );
-  }
-
-  private queueIncomingNotification(email: Email) {
-    if (email.direction !== "incoming") return;
-    const sender = email.fromJson[0];
-
-    const job: MailboxPushJob = {
-      type: "dispatch",
-      mailboxId: this.state.id.name ?? "unknown-mailbox",
-      conversationId: email.conversationId,
-      messageId: email.id,
-      occurredAt: Date.now(),
-      sender: sender?.name || sender?.address || "Unknown sender",
-      subject: email.subject,
-    };
-
-    return this.bindings.PUSH_NOTIFICATIONS.send(job);
-  }
-
-  private retryStoredInboundNotification(
-    job: PendingInbound,
-    now: number,
-    cause: unknown
-  ) {
-    if (isPastRetryAge(job, now)) {
-      this.db.delete(pendingInbound).where(eq(pendingInbound.id, job.id)).run();
-      console.error(
-        `Stopped retrying notification for inbound delivery ${job.id}`,
-        cause
-      );
-
-      return;
-    }
-
-    const attempts = job.attempts + 1;
-    this.db
-      .update(pendingInbound)
-      .set({
-        attempts,
-        nextAttemptAt: new Date(now + retryDelay(attempts)),
-      })
-      .where(eq(pendingInbound.id, job.id))
-      .run();
-    console.error(
-      `Could not queue notification for inbound delivery ${job.id}`,
-      cause
-    );
-  }
-
-  /**
-   * What follows storing a delivery: its webhook, the update, the push
-   * notification and the auto-reply, then the delivery is done. Until then
-   * the pending row stays, so a killed alarm runs these again; the
-   * auto-reply log keeps a sender to one reply.
-   *
-   * `autoReply` is the message's MIME to answer, `"read"` to read it again
-   * (a retry), or null for an unreadable message, which isn't answered.
-   */
-  private async finishStoredInbound(
-    job: PendingInbound,
-    email: Email,
-    now: number,
-    announce: boolean,
-    autoReply: ArrayBuffer | "read" | null
-  ) {
-    try {
-      const mailboxId = this.state.id.name ?? "unknown-mailbox";
-      deferWebhookTask(
-        (task) => this.state.waitUntil(task),
-        () =>
-          queueWebhookEvent(this.bindings, {
-            eventId: emailWebhookEventId(
-              EMAIL_RECEIVED_EVENT,
-              mailboxId,
-              email.id
-            ),
-            eventType: EMAIL_RECEIVED_EVENT,
-            occurredAt: email.timelineAt.getTime(),
-            source: {
-              kind: EMAIL_WEBHOOK_SOURCE,
-              mailboxId,
-              messageId: email.id,
-            },
-          })
-      );
-
-      if (announce) this.publishUpdate();
-
-      const conversation = this.db
-        .select({ mailboxState: conversations.mailboxState })
-        .from(conversations)
-        .where(eq(conversations.id, email.conversationId))
-        .all()[0];
-
-      // Only Inbox and custom folders notify: at delivery a conversation is
-      // elsewhere only because spam screening or a rule put it there. Mail a
-      // rule marked read for everyone doesn't notify either.
-      const markedRead = this.db
-        .select({ emailId: emailReadStates.emailId })
-        .from(emailReadStates)
-        .where(eq(emailReadStates.emailId, email.id))
-        .limit(1)
-        .all()[0];
-
-      if (conversation?.mailboxState === "active" && !markedRead) {
-        await this.queueIncomingNotification(email);
-      }
-
-      if (autoReply) {
-        // Never able to fail the delivery.
-        await (
-          autoReply === "read"
-            ? readInboundRawMime(this.bindings, job)
-            : Promise.resolve(autoReply)
-        )
-          .then((rawMime) =>
-            autoReplies.maybeAutoReply(this.context, job, email, rawMime)
-          )
-          .catch((error) => {
-            console.error(`Auto-reply check failed for ${email.id}`, error);
-          });
-      }
-
-      this.db.delete(pendingInbound).where(eq(pendingInbound.id, job.id)).run();
-    } catch (error) {
-      this.retryStoredInboundNotification(job, now, error);
-    }
   }
 
   listConversations(
@@ -686,162 +553,24 @@ export class MailboxDO extends DurableObject<Env> {
     limit: number,
     cursor: ConversationCursorPosition | null,
     search: string | undefined,
-    unreadOnly = false
-  ): ConversationPage | null {
-    if (folderId === DRAFTS_FOLDER_ID) {
-      return {
-        items: [],
-        drafts:
-          cursor || unreadOnly
-            ? []
-            : mailboxDrafts.searchDrafts(this.context, userId, search),
-        next: null,
-        version: this.version(),
-      };
-    }
-
-    const folder = mailboxFolders.getFolder(this.context, folderId);
-
-    if (!folder) return null;
-    const membership = folderMembership(folder);
-    const searchQuery = search ? buildEmailSearchQuery(search) : undefined;
-
-    if (search && !searchQuery) {
-      return { items: [], drafts: [], next: null, version: this.version() };
-    }
-
-    const predicates = [membership.predicate];
-    const bindings: (string | number)[] = [...membership.bindings];
-
-    if (unreadOnly) {
-      predicates.push(`exists (
-        select 1
-        from emails unread_message
-        where unread_message.conversation_id = c.id
-          and unread_message.direction = 'incoming'
-          and not exists (
-            select 1
-            from email_read_states unread_state
-            where unread_state.user_id = ?
-              and unread_state.email_id = unread_message.id
-          )
-      )`);
-      bindings.push(userId);
-    }
-
-    if (searchQuery) {
-      // Folder membership belongs to the conversation, while a match can be in
-      // any message in that conversation.
-      predicates.push(`c.id in (
-        select conversation_id
-        from email_search
-        where email_search match ?
-      )`);
-      bindings.push(searchQuery);
-    }
-
-    if (cursor) {
-      predicates.push(
-        "(c.timeline_at < ? or (c.timeline_at = ? and c.latest_email_id < ?))"
-      );
-      bindings.push(cursor.timelineAt, cursor.timelineAt, cursor.emailId);
-    }
-
-    bindings.push(limit + 1);
-
-    const rows = this.state.storage.sql
-      .exec<ConversationRow>(
-        `
-      select
-        c.latest_email_id as email_id,
-        c.timeline_at,
-        c.has_incoming,
-        (
-          select count(*)
-          from emails message
-          where message.conversation_id = c.id
-        ) as message_count,
-        (
-          select count(*)
-          from emails message
-          where message.conversation_id = c.id
-            and message.direction = 'incoming'
-            and not exists (
-              select 1
-              from email_read_states read_state
-              where read_state.user_id = ?
-                and read_state.email_id = message.id
-            )
-        ) as unread_count
-      from conversations c
-      where ${predicates.join(" and ")}
-      order by c.timeline_at desc, c.latest_email_id desc
-      limit ?
-    `,
-        userId,
-        ...bindings
-      )
-      .toArray();
-
-    const pageRows = rows.slice(0, limit);
-    const emailIds = pageRows.map((row) => row.email_id);
-
-    const emailRows = emailIds.length
-      ? this.db.select().from(emails).where(inArray(emails.id, emailIds)).all()
-      : [];
-
-    const emailsById = new Map(emailRows.map((email) => [email.id, email]));
-
-    const replyDrafts = new Set(
-      emailRows.length
-        ? this.db
-            .select({ conversationId: drafts.conversationId })
-            .from(drafts)
-            .where(
-              and(
-                eq(drafts.userId, userId),
-                eq(drafts.kind, "reply"),
-                inArray(
-                  drafts.conversationId,
-                  emailRows.map((email) => email.conversationId)
-                )
-              )
-            )
-            .all()
-            .map((row) => row.conversationId)
-        : []
+    unreadOnly = false,
+    draftSenders?: DraftSenders
+  ) {
+    const page: ConversationPage | null = mailboxViews.listConversations(
+      this.context,
+      userId,
+      folderId,
+      limit,
+      cursor,
+      search,
+      unreadOnly,
+      draftSenders
     );
 
-    const items = pageRows.flatMap((row): ConversationListItem[] => {
-      const email = emailsById.get(row.email_id);
-
-      return email
-        ? [
-            {
-              email,
-              messageCount: Number(row.message_count),
-              unreadCount: Number(row.unread_count),
-              hasIncoming: Boolean(row.has_incoming),
-              hasDraft: replyDrafts.has(email.conversationId),
-            },
-          ]
-        : [];
-    });
-
-    const last = pageRows.at(-1);
-
-    return {
-      items,
-      drafts: [],
-      next:
-        rows.length > limit && last
-          ? { timelineAt: Number(last.timeline_at), emailId: last.email_id }
-          : null,
-      version: this.version(),
-    };
+    return page;
   }
 
-  getFolder(id: string): MailFolder | null {
+  getFolder(id: string) {
     return mailboxFolders.getFolder(this.context, id);
   }
 
@@ -869,7 +598,11 @@ export class MailboxDO extends DurableObject<Env> {
     return mailboxRules.createRule(this.context, input);
   }
 
-  updateRule(id: string, input: RuleInput) {
+  setRuleEnabled(id: string, enabled: boolean) {
+    return mailboxRules.setRuleEnabled(this.context, id, enabled);
+  }
+
+  updateRule(id: string, input: Omit<RuleInput, "enabled">) {
     return mailboxRules.updateRule(this.context, id, input);
   }
 
@@ -897,8 +630,30 @@ export class MailboxDO extends DurableObject<Env> {
     return mailboxDrafts.listDrafts(this.context, userId);
   }
 
+  /** The person's drafts with the mailbox version they reflect, for clients that refresh by it. */
+  versionedDrafts(userId: string) {
+    return {
+      drafts: mailboxDrafts.listDrafts(this.context, userId),
+      version: this.version(),
+    };
+  }
+
   getDraft(userId: string, id: string) {
     return mailboxDrafts.getDraft(this.context, userId, id);
+  }
+
+  draftForEditor(userId: string, id: string) {
+    return mailboxDrafts.draftForEditor(this.context, userId, id);
+  }
+
+  getDraftAttachments(userId: string, id: string) {
+    return (
+      this.db
+        .select({ files: drafts.attachments })
+        .from(drafts)
+        .where(and(eq(drafts.userId, userId), eq(drafts.id, id)))
+        .get()?.files ?? []
+    );
   }
 
   saveDraft(
@@ -906,7 +661,7 @@ export class MailboxDO extends DurableObject<Env> {
     input: DraftInput,
     expectedVersion: number,
     copiedKeys: string[] = []
-  ): Promise<SaveDraftResult> {
+  ) {
     return mailboxDrafts.saveDraft(
       this.context,
       userId,
@@ -916,8 +671,28 @@ export class MailboxDO extends DurableObject<Env> {
     );
   }
 
-  deleteDraft(userId: string, id: string) {
-    return mailboxDrafts.deleteDraft(this.context, userId, id);
+  discardDrafts(userId: string, selected: { id: string; version: number }[]) {
+    return mailboxDrafts.discardDrafts(this.context, userId, selected);
+  }
+
+  deleteDraft(userId: string, id: string, version?: number) {
+    return mailboxDrafts.deleteDraft(this.context, userId, id, version);
+  }
+
+  holdsDraftFile(userId: string, key: string) {
+    return !!this.db
+      .select({ id: drafts.id })
+      .from(drafts)
+      .where(
+        and(
+          eq(drafts.userId, userId),
+          sql`exists (
+        select 1 from json_each(${drafts.attachments}) where value ->> 'r2Key' = ${key}
+      )`
+        )
+      )
+      .limit(1)
+      .get();
   }
 
   forgetDraftFiles(objectKeys: string[]) {
@@ -932,324 +707,73 @@ export class MailboxDO extends DurableObject<Env> {
     return mailboxJmap.jmapChanges(this.context, input);
   }
 
-  jmapMailboxes(userId: string) {
-    return mailboxJmap.jmapMailboxes(this.context, userId);
+  jmapMailboxes(userId: string, withCounts = true) {
+    return mailboxJmap.jmapMailboxes(this.context, userId, withCounts);
   }
 
   jmapQueryEmails(input: Parameters<typeof queryJmapEmails>[1]) {
     return mailboxJmap.jmapQueryEmails(this.context, input);
   }
 
-  jmapQueryChanges(
-    input: Parameters<typeof queryAllJmapEmails>[1] & {
-      sinceQueryState: string;
-    }
-  ) {
+  jmapQueryChanges(input: Parameters<typeof mailboxJmap.jmapQueryChanges>[1]) {
     return mailboxJmap.jmapQueryChanges(this.context, input);
   }
 
-  jmapEmails(userId: string, ids: string[]) {
-    return mailboxJmap.jmapEmails(this.context, userId, ids);
+  jmapEmails(userId: string, ids: string[], properties?: string[] | null) {
+    return jmapEmails(this.context, userId, ids, properties);
   }
 
   jmapThreads(ids: string[], userId: string) {
     return mailboxJmap.jmapThreads(this.context, ids, userId);
   }
 
-  jmapMoveEmails(emailIds: string[], target: string) {
-    return mailboxJmap.jmapMoveEmails(this.context, emailIds, target);
+  jmapChangeMailboxes(
+    changes: { emailId: string; change: MailboxChange }[],
+    by: { userId: string; trustSenders: boolean }
+  ) {
+    return mailboxJmap.jmapChangeMailboxes(this.context, changes, by);
   }
 
-  /**
-   * A page of messages in id order for a backup snapshot: up to `limit`
-   * rows with their place, read state and stored hash, cut after the
-   * `newLimit`-th message with no hash, whose full rows come along to be
-   * read and stored. `more` is whether messages follow the page.
-   */
   listBackupEmails(afterId: string | null, limit: number, newLimit: number) {
-    const page = this.db
-      .select({
-        id: emails.id,
-        conversationId: emails.conversationId,
-        direction: emails.direction,
-        subject: emails.subject,
-        timelineAt: emails.timelineAt,
-        backupSha256: emails.backupSha256,
-        mailboxState: conversations.mailboxState,
-        folderName: folders.name,
-        seen: sql<number>`exists (
-          select 1 from ${emailReadStates}
-          where ${emailReadStates.emailId} = ${emails.id}
-        )`.mapWith(Boolean),
-      })
-      .from(emails)
-      .innerJoin(conversations, eq(conversations.id, emails.conversationId))
-      .leftJoin(folders, eq(folders.id, conversations.folderId))
-      .where(afterId ? gt(emails.id, afterId) : undefined)
-      .orderBy(asc(emails.id))
-      .limit(limit + 1)
-      .all();
-
-    let more = page.length > limit;
-    let rows = page.slice(0, limit);
-    const unknown = rows.filter((row) => !row.backupSha256);
-    const cut = unknown[newLimit - 1];
-
-    if (cut && unknown.length > newLimit) {
-      rows = rows.slice(0, rows.indexOf(cut) + 1);
-      more = true;
-    }
-
-    const ids = rows.flatMap((row) => (row.backupSha256 ? [] : [row.id]));
-    const full: Email[] = [];
-
-    // A statement binds at most 100 parameters.
-    for (let index = 0; index < ids.length; index += 90) {
-      full.push(
-        ...this.db
-          .select()
-          .from(emails)
-          .where(inArray(emails.id, ids.slice(index, index + 90)))
-          .all()
-      );
-    }
-
-    return { rows, full, more };
+    return mailboxBackup.listBackupEmails(
+      this.context,
+      afterId,
+      limit,
+      newLimit
+    );
   }
 
-  /** What a backup keeps of the mailbox beside its mail (worker/backups/mail-backup.ts). */
+  listBackupDrafts(after: mailboxBackup.BackupDraftKey | null) {
+    return mailboxBackup.listBackupDrafts(this.context, after);
+  }
+
   backupSettings() {
-    return {
-      folders: this.db.select().from(folders).all(),
-      systemFolderOrder: this.db.select().from(systemFolderOrder).all(),
-      rules: this.db
-        .select()
-        .from(mailRules)
-        .orderBy(asc(mailRules.position))
-        .all(),
-      autoReply: autoReplies.getAutoReply(this.context),
-      autoReplyLog: this.db.select().from(autoReplyLog).all(),
-      ai: this.db.select().from(mailboxAiConfiguration).get() ?? null,
-      // Blocks and "Not spam"; the counters come back with the mail.
-      senders: this.db
-        .select({
-          address: senders.address,
-          domain: senders.domain,
-          blockedAt: senders.blockedAt,
-          trustedAt: senders.trustedAt,
-        })
-        .from(senders)
-        .where(or(isNotNull(senders.blockedAt), isNotNull(senders.trustedAt)))
-        .all(),
-      drafts: this.db.select().from(drafts).all(),
-    };
+    return mailboxBackup.backupSettings(this.context);
   }
 
-  /**
-   * Adds what `settings` holds that the mailbox lacks; nothing here is
-   * changed. Folders match by name, rules by id (their folders follow the
-   * names), a sender's block or trust only where the sender has neither, and
-   * the auto-reply, its log and the AI instructions only if none is set.
-   * Whether anything was added.
-   */
   restoreSettings(settings: MailboxBackupSettings) {
-    let added = 0;
-
-    this.ctx.storage.transactionSync(() => {
-      const folderIds = new Map<string, string>();
-
-      // Folders a person placed keep their place; new ones, and those the
-      // restore's own message lines just created, take the saved one.
-      const imported = new Set(
-        this.state.storage.kv.get<string[]>(IMPORTED_FOLDERS_KEY)
-      );
-
-      const before = new Set(
-        this.db
-          .select({ id: folders.id })
-          .from(folders)
-          .all()
-          .map((row) => row.id)
-          .filter((id) => !imported.has(id))
-      );
-
-      for (const folder of settings.folders) {
-        const placed = this.importFolder(folder.name);
-
-        if (!("id" in placed)) continue;
-        folderIds.set(folder.id, placed.id);
-
-        if (!before.has(placed.id)) {
-          this.db
-            .update(folders)
-            .set({ sortOrder: folder.sortOrder })
-            .where(eq(folders.id, placed.id))
-            .run();
-          added += 1;
-        }
-      }
-
-      this.state.storage.kv.delete(IMPORTED_FOLDERS_KEY);
-
-      for (const row of settings.systemFolderOrder) {
-        added += this.db
-          .insert(systemFolderOrder)
-          .values(row)
-          .onConflictDoNothing()
-          .returning()
-          .all().length;
-      }
-
-      const rules = this.db
-        .select({ id: mailRules.id, position: mailRules.position })
-        .from(mailRules)
-        .all();
-
-      const ruleIds = new Set(rules.map((rule) => rule.id));
-      let position = Math.max(0, ...rules.map((rule) => rule.position));
-
-      for (const rule of settings.rules) {
-        if (ruleIds.has(rule.id) || ruleIds.size >= MAX_RULES) continue;
-        ruleIds.add(rule.id);
-        position += 1;
-        this.db
-          .insert(mailRules)
-          .values({
-            ...rule,
-            position,
-            // A folder deleted before the backup keeps its old id: still "deleted".
-            actionsJson: rule.actionsJson.map((action) =>
-              action.type === "moveToFolder"
-                ? {
-                    ...action,
-                    folderId: folderIds.get(action.folderId) ?? action.folderId,
-                  }
-                : action
-            ),
-          })
-          .run();
-        added += 1;
-      }
-
-      const autoReply = settings.autoReply
-        ? this.db
-            .insert(autoReplySettings)
-            .values({ ...settings.autoReply, id: 1 })
-            .onConflictDoNothing()
-            .returning()
-            .all()
-        : [];
-
-      if (autoReply.length) {
-        added += 1;
-
-        for (const row of settings.autoReplyLog) {
-          this.db.insert(autoReplyLog).values(row).onConflictDoNothing().run();
-        }
-      }
-
-      if (settings.ai) {
-        added += this.db
-          .insert(mailboxAiConfiguration)
-          .values(settings.ai)
-          .onConflictDoNothing()
-          .returning()
-          .all().length;
-      }
-
-      for (const sender of settings.senders) {
-        added += this.db
-          .insert(senders)
-          .values(sender)
-          .onConflictDoUpdate({
-            target: senders.address,
-            set: {
-              blockedAt: sql`excluded.blocked_at`,
-              trustedAt: sql`excluded.trusted_at`,
-            },
-            setWhere: and(isNull(senders.blockedAt), isNull(senders.trustedAt)),
-          })
-          .returning()
-          .all().length;
-      }
-    });
-
-    if (added) {
-      this.recentParticipantSources = null;
-      this.publishUpdate();
-    }
-
-    return added > 0;
+    return mailboxBackup.restoreSettings(this.context, settings);
   }
 
-  /**
-   * Adds a person's draft unless they have one with its id. A reply or
-   * forward whose message isn't here (by its id, or `importedSourceId`, the
-   * id the restored copy got) becomes a new message with the same contents.
-   */
   restoreDraft(
     userId: string,
     input: DraftInput,
-    importedSourceId: string | null
+    restoredSource: Parameters<typeof mailboxBackup.restoreDraft>[3]
   ) {
-    const source = input.sourceEmailId
-      ? (this.getEmail(input.sourceEmailId) ??
-        (importedSourceId ? this.getEmail(importedSourceId) : null))
-      : null;
-
-    const draft: DraftInput = source
-      ? {
-          ...input,
-          sourceEmailId: source.id,
-          conversationId: source.conversationId,
-        }
-      : {
-          ...input,
-          kind: "compose",
-          sourceEmailId: null,
-          conversationId: null,
-          replyMode: null,
-        };
-
-    const result = mailboxDrafts.writeDraft(
+    return mailboxBackup.restoreDraft(
       this.context,
       userId,
-      draft,
-      0,
-      mailboxDrafts.getDraft(this.context, userId, input.id)
+      input,
+      restoredSource
     );
-
-    if (result.status === "saved") {
-      mailboxDrafts.announceDrafts(this.context, true);
-    }
-
-    return result.status;
   }
 
-  /** Records the hashes of messages a backup stored. */
-  /**
-   * Forgets every backup hash: the address stopped keeping mail, so its
-   * objects may be swept once no kept snapshot names them, and the hashes
-   * would then name objects that are gone.
-   */
   clearBackupHashes() {
-    this.db
-      .update(emails)
-      .set({ backupSha256: null })
-      .where(isNotNull(emails.backupSha256))
-      .run();
+    return mailboxBackup.clearBackupHashes(this.context);
   }
 
-  setBackupHashes(hashes: { id: string; sha256: string }[]) {
-    this.ctx.storage.transactionSync(() => {
-      for (const { id, sha256 } of hashes) {
-        this.db
-          .update(emails)
-          .set({ backupSha256: sha256 })
-          .where(eq(emails.id, id))
-          .run();
-      }
-    });
+  setBackupHashes(hashes: mailboxBackup.BackupHash[]) {
+    return mailboxBackup.setBackupHashes(this.context, hashes);
   }
 
   getEmail(id: string) {
@@ -1269,43 +793,32 @@ export class MailboxDO extends DurableObject<Env> {
     );
   }
 
-  getConversation(conversationId: string) {
-    return this.db
-      .select()
+  hasNewConversationRecipients(
+    conversationId: string,
+    ownAddress: string,
+    recipients: RecipientFields
+  ) {
+    const history = this.db
+      .select({
+        fromJson: emails.fromJson,
+        toJson: emails.toJson,
+        ccJson: emails.ccJson,
+        bccJson: emails.bccJson,
+        listPostAddress: emails.listPostAddress,
+      })
       .from(emails)
       .where(eq(emails.conversationId, conversationId))
-      .orderBy(asc(emails.timelineAt), asc(emails.id))
       .all();
+
+    return hasNewRecipients({ ownAddress, history, ...recipients });
+  }
+
+  getConversation(conversationId: string) {
+    return mailboxViews.getConversation(this.context, conversationId);
   }
 
   getConversationSnapshot(conversationId: string) {
-    const conversation = this.db
-      .select({
-        mailboxState: conversations.mailboxState,
-        folderId: conversations.folderId,
-      })
-      .from(conversations)
-      .where(eq(conversations.id, conversationId))
-      .all()[0];
-
-    if (!conversation) return null;
-
-    return {
-      mailboxState: conversation.mailboxState,
-      folderId: conversation.folderId,
-      messages: this.getConversation(conversationId),
-      readStates: this.db
-        .select({
-          emailId: emailReadStates.emailId,
-          userId: emailReadStates.userId,
-          readAt: emailReadStates.readAt,
-        })
-        .from(emailReadStates)
-        .innerJoin(emails, eq(emailReadStates.emailId, emails.id))
-        .where(eq(emails.conversationId, conversationId))
-        .orderBy(asc(emailReadStates.readAt))
-        .all(),
-    };
+    return mailboxViews.getConversationSnapshot(this.context, conversationId);
   }
 
   getConversationPageSnapshot(
@@ -1314,167 +827,49 @@ export class MailboxDO extends DurableObject<Env> {
     limit: number,
     cursor: ConversationCursorPosition | null
   ) {
-    const conversation = this.db
-      .select({
-        mailboxState: conversations.mailboxState,
-        folderId: conversations.folderId,
-        hasIncoming: conversations.hasIncoming,
-        hasOutgoing: conversations.hasOutgoing,
-      })
-      .from(conversations)
-      .where(eq(conversations.id, conversationId))
-      .all()[0];
-
-    if (!conversation) return null;
-
-    const pageLimit = Math.max(1, Math.min(limit, 25));
-    const cursorDate = cursor ? new Date(cursor.timelineAt) : null;
-
-    const predicate =
-      cursor && cursorDate
-        ? and(
-            eq(emails.conversationId, conversationId),
-            or(
-              lt(emails.timelineAt, cursorDate),
-              and(
-                eq(emails.timelineAt, cursorDate),
-                lt(emails.id, cursor.emailId)
-              )
-            )
-          )
-        : eq(emails.conversationId, conversationId);
-
-    const descending = this.db
-      .select()
-      .from(emails)
-      .where(predicate)
-      .orderBy(desc(emails.timelineAt), desc(emails.id))
-      .limit(pageLimit + 1)
-      .all();
-
-    const page = descending.slice(0, pageLimit);
-    const oldest = page.at(-1);
-    const messageIds = page.map((email) => email.id);
-
-    const counts = this.state.storage.sql
-      .exec<ConversationSnapshotCountRow>(
-        `
-      select
-        count(*) as message_count,
-        coalesce(sum(
-          case
-            when message.direction = 'incoming' and not exists (
-              select 1
-              from email_read_states read_state
-              where read_state.user_id = ?
-                and read_state.email_id = message.id
-            ) then 1
-            else 0
-          end
-        ), 0) as unread_count
-      from emails message
-      where message.conversation_id = ?
-    `,
-        userId,
-        conversationId
-      )
-      .one();
-
-    return {
-      mailboxState: conversation.mailboxState,
-      folderId: conversation.folderId,
-      hasIncoming: conversation.hasIncoming,
-      hasOutgoing: conversation.hasOutgoing,
-      messageCount: Number(counts.message_count),
-      unreadCount: Number(counts.unread_count),
-      messages: page.reverse(),
-      next:
-        descending.length > pageLimit && oldest
-          ? { timelineAt: oldest.timelineAt.getTime(), emailId: oldest.id }
-          : null,
-      readStates: messageIds.length
-        ? this.db
-            .select({
-              emailId: emailReadStates.emailId,
-              userId: emailReadStates.userId,
-              readAt: emailReadStates.readAt,
-            })
-            .from(emailReadStates)
-            .where(inArray(emailReadStates.emailId, messageIds))
-            .orderBy(asc(emailReadStates.readAt))
-            .all()
-        : [],
-    };
-  }
-
-  /**
-   * Everything the reader needs from this mailbox in one call: a page of the
-   * conversation with read states, plus sender history and block, trust and
-   * unsubscribe state for its incoming senders.
-   */
-  getConversationView(
-    conversationId: string,
-    userId: string,
-    limit: number,
-    cursor: ConversationCursorPosition | null
-  ) {
-    const snapshot = this.getConversationPageSnapshot(
+    return mailboxViews.getConversationPageSnapshot(
+      this.context,
       conversationId,
       userId,
       limit,
       cursor
     );
-
-    if (!snapshot) return null;
-
-    const incoming = snapshot.messages.filter(
-      (message) => message.direction === "incoming"
-    );
-
-    const senderAddresses = incoming.flatMap((message) =>
-      message.fromJson[0] ? [message.fromJson[0].address] : []
-    );
-
-    return {
-      ...snapshot,
-      history: senderSafety.getSenderHistory(this.context, senderAddresses),
-      safety: senderSafety.getMessageSafetyContext(
-        this.context,
-        senderAddresses,
-        incoming.flatMap((message) => emailListKey(message) ?? [])
-      ),
-      version: this.version(),
-    };
   }
 
-  /** One message with its sender's history and safety state, for re-deriving its security summary. */
+  getConversationView(
+    conversationId: string,
+    userId: string,
+    limit: number,
+    cursor: ConversationCursorPosition | null,
+    includeReplyDraft: boolean,
+    matchId?: string
+  ) {
+    return mailboxViews.getConversationView(
+      this.context,
+      conversationId,
+      userId,
+      limit,
+      cursor,
+      includeReplyDraft,
+      matchId
+    );
+  }
+
   getMessageSenderView(emailId: string) {
-    const email = this.getEmail(emailId);
-
-    if (!email) return null;
-
-    const sender =
-      email.direction === "incoming" ? email.fromJson[0]?.address : undefined;
-
-    const senderAddresses = sender ? [sender] : [];
-    const listKey = emailListKey(email);
-
-    return {
-      email,
-      history: senderSafety.getSenderHistory(this.context, senderAddresses),
-      safety: senderSafety.getMessageSafetyContext(
-        this.context,
-        senderAddresses,
-        listKey ? [listKey] : []
-      ),
-    };
+    return mailboxViews.getMessageSenderView(this.context, emailId);
   }
 
   getAttachment(emailId: string, attachmentId: string) {
-    const email = this.getEmail(emailId);
+    return mailboxViews.getAttachment(this.context, emailId, attachmentId);
+  }
 
+  getRawMimeKey(emailId: string) {
     return (
-      email?.attachmentsJson.find((file) => file.id === attachmentId) ?? null
+      this.db
+        .select({ key: emails.rawMimeR2Key })
+        .from(emails)
+        .where(eq(emails.id, emailId))
+        .get()?.key ?? null
     );
   }
 
@@ -1484,26 +879,20 @@ export class MailboxDO extends DurableObject<Env> {
     sourceKey: string,
     status: "ready" | "failed"
   ) {
-    const email = this.getEmail(emailId);
+    const attachments = mailboxViews.emailAttachments(this.context, emailId);
 
-    const file = email?.attachmentsJson.find(
+    const file = attachments.find(
       (attachment) =>
         attachment.id === attachmentId && attachment.r2Key === sourceKey
     );
 
-    if (!email || !file) {
-      // Conversion may finish after permanent deletion already removed its objects.
-      // Persist cleanup before the queue acknowledges, so an R2 outage cannot orphan the PDF.
-      const cleanupAt = new Date();
-      await this.scheduleAlarm(cleanupAt.getTime() + ALARM_WAKE_DELAY_MS);
-      this.db
-        .insert(pendingObjectDeletions)
-        .values({
-          objectKey: officePreviewKey(sourceKey),
-          nextAttemptAt: cleanupAt,
-        })
-        .onConflictDoNothing()
-        .run();
+    if (!file) {
+      // Conversion may finish after permanent deletion already removed its
+      // objects: queue the PDF before the queue acknowledges, so an R2
+      // outage can't orphan it.
+      await mailboxStorage.forgetObjects(this.context, [
+        officePreviewKey(sourceKey),
+      ]);
 
       return false;
     }
@@ -1512,7 +901,7 @@ export class MailboxDO extends DurableObject<Env> {
     this.db
       .update(emails)
       .set({
-        attachmentsJson: email.attachmentsJson.map((attachment) =>
+        attachmentsJson: attachments.map((attachment) =>
           attachment.id === attachmentId
             ? { ...attachment, pdfPreviewStatus: status }
             : attachment
@@ -1520,7 +909,7 @@ export class MailboxDO extends DurableObject<Env> {
       })
       .where(eq(emails.id, emailId))
       .run();
-    this.publishUpdate();
+    void this.announce({ inboxChanged: false });
 
     return true;
   }
@@ -1538,219 +927,75 @@ export class MailboxDO extends DurableObject<Env> {
       .limit(500)
       .all();
 
-    const flagged = this.state.storage.sql
-      .exec<{ address: string }>(
-        "select address from senders where blocked_at is not null or reported_at is not null"
-      )
-      .toArray()
-      .map((row) => row.address);
-
-    const excluded = new Set(flagged);
-
-    return suggestParticipants(
+    const candidates = suggestParticipants(
       this.recentParticipantSources,
       ownAddress,
-      query,
+      query
+    );
+
+    if (!candidates.length) return [];
+
+    const patterns = candidates.flatMap((row) => blockPatternsFor(row.address));
+
+    const flagged = this.db
+      .select({ address: senders.address })
+      .from(senders)
+      .where(
+        and(
+          inJsonList(senders.address, patterns),
+          or(isNotNull(senders.blockedAt), isNotNull(senders.reportedAt))
+        )
+      )
+      .all();
+
+    const excluded = new Set(flagged.map((row) => row.address));
+
+    return candidates
+      .filter(
+        (row) =>
+          !blockPatternsFor(row.address).some((pattern) =>
+            excluded.has(pattern)
+          )
+      )
+      .slice(0, limit);
+  }
+
+  listFolders(userId: string) {
+    return mailboxViews.listFolders(this.context, userId);
+  }
+
+  startupView(
+    userId: string,
+    folderId: string,
+    limit: number,
+    draftSenders?: DraftSenders
+  ) {
+    return mailboxViews.startupView(
+      this.context,
+      userId,
+      folderId,
       limit,
-      (address) =>
-        blockPatternsFor(address).some((pattern) => excluded.has(pattern))
+      draftSenders
     );
   }
 
-  listFolders(userId: string): FolderListItem[] {
-    const rows = this.state.storage.sql
-      .exec<FolderListRow>(
-        `
-      with folder_rows(id, name, kind, system_type, sort_order) as (
-        select
-          json_extract(value, '$.id'),
-          json_extract(value, '$.name'),
-          'system',
-          json_extract(value, '$.systemType'),
-          json_extract(value, '$.sortOrder')
-        from json_each(?)
-        union all
-        select id, name, 'custom', null, sort_order
-        from folders
-      ),
-      conversation_unread as (
-        select
-          c.id,
-          c.mailbox_state,
-          c.folder_id,
-          c.has_incoming,
-          c.has_outgoing,
-          coalesce(sum(case
-            when message.id is not null and read_state.email_id is null then 1
-            else 0
-          end), 0) as unread_count
-        from conversations c
-        left join emails message
-          on message.conversation_id = c.id
-          and message.direction = 'incoming'
-        left join email_read_states read_state
-          on read_state.user_id = ?
-          and read_state.email_id = message.id
-        group by
-          c.id,
-          c.mailbox_state,
-          c.folder_id,
-          c.has_incoming,
-          c.has_outgoing
-      )
-      select
-        folder.id,
-        folder.name,
-        folder.kind,
-        folder.system_type,
-        folder.sort_order,
-        count(conversation.id) as total_count,
-        coalesce(sum(conversation.unread_count), 0) as unread_count
-      from folder_rows folder
-      left join conversation_unread conversation on
-        ${FOLDER_AGGREGATE_JOIN_PREDICATE}
-      group by
-        folder.id,
-        folder.name,
-        folder.kind,
-        folder.system_type,
-        folder.sort_order
-    `,
-        JSON.stringify(mailboxFolders.systemFolders(this.context)),
-        userId
-      )
-      .toArray();
-
-    const sent = mailboxFolders
-      .systemFolders(this.context)
-      .find((folder) => folder.id === "sent");
-
-    const [draftCount] = this.db
-      .select({ value: sql<number>`count(*)` })
-      .from(drafts)
-      .where(eq(drafts.userId, userId))
-      .all();
-
-    return sortFolders([
-      ...rows.map((row): FolderListItem => ({
-        id: row.id,
-        name: row.name,
-        kind: row.kind,
-        systemType: row.system_type,
-        sortOrder: Number(row.sort_order),
-        totalCount: Number(row.total_count),
-        unreadCount: Number(row.unread_count),
-      })),
-      {
-        id: DRAFTS_FOLDER_ID,
-        name: "Drafts",
-        kind: "system",
-        systemType: DRAFTS_FOLDER_ID,
-        // Folder positions are steps of 10 apart, so this is right after Sent.
-        sortOrder: (sent?.sortOrder ?? 0) + 1,
-        totalCount: Number(draftCount?.value ?? 0),
-        unreadCount: 0,
-      },
-    ]);
-  }
-
-  /**
-   * What the mail screen shows first, in one call: the folders and the first
-   * page of `folderId` (null for no such folder).
-   */
-  startupView(userId: string, folderId: string, limit: number) {
-    return {
-      folders: this.folderView(userId),
-      conversations: this.listConversations(
-        userId,
-        folderId,
-        limit,
-        null,
-        undefined
-      ),
-    };
-  }
-
-  /** `listFolders` with the change counter it reflects. */
   folderView(userId: string) {
-    return {
-      folders: this.listFolders(userId),
-      version: this.version(),
-      retention: retentionDays(this.bindings),
-    };
+    return mailboxViews.folderView(this.context, userId);
   }
 
-  getFolderCounts(userId: string, folderId: string): FolderCounts | null {
-    const folder = mailboxFolders.getFolder(this.context, folderId);
-
-    return folder ? this.countFolder(userId, folder) : null;
+  getFolderCounts(userId: string, folderId: string) {
+    return mailboxViews.getFolderCounts(this.context, userId, folderId);
   }
 
-  private countFolder(userId: string, folder: MailFolder): FolderCounts {
-    const membership = folderMembership(folder);
-
-    const counts = this.state.storage.sql
-      .exec<FolderCountRow>(
-        `
-      select
-        count(*) as total_count,
-        coalesce(sum((
-          select count(*)
-          from emails message
-          where message.conversation_id = c.id
-            and message.direction = 'incoming'
-            and not exists (
-              select 1
-              from email_read_states read_state
-              where read_state.user_id = ?
-                and read_state.email_id = message.id
-            )
-        )), 0) as unread_count
-      from conversations c
-      where ${membership.predicate}
-    `,
-        userId,
-        ...membership.bindings
-      )
-      .one();
-
-    return {
-      totalCount: Number(counts.total_count),
-      unreadCount: Number(counts.unread_count),
-    };
-  }
-
-  /** Sets one person's read state; the change counter after it, or false for no such message. */
   setMessageRead(userId: string, emailId: string, isRead: boolean) {
-    const email = this.getEmail(emailId);
+    return mailboxViews.setMessageRead(this.context, userId, emailId, isRead);
+  }
 
-    if (!email) return false;
-
-    if (isRead) {
-      const readAt = new Date();
-      this.db
-        .insert(emailReadStates)
-        .values({ userId, emailId, readAt })
-        .onConflictDoUpdate({
-          target: [emailReadStates.userId, emailReadStates.emailId],
-          set: { readAt },
-        })
-        .run();
-    } else {
-      this.db
-        .delete(emailReadStates)
-        .where(
-          and(
-            eq(emailReadStates.userId, userId),
-            eq(emailReadStates.emailId, emailId)
-          )
-        )
-        .run();
-    }
-
-    this.publishUpdate();
-
-    return { version: this.version() };
+  setReadStates(
+    userId: string,
+    changes: { emailId: string; isRead: boolean }[]
+  ) {
+    return mailboxViews.setReadStates(this.context, userId, changes);
   }
 
   bulkSetConversationRead(
@@ -1758,121 +1003,16 @@ export class MailboxDO extends DurableObject<Env> {
     conversationIds: string[],
     isRead: boolean
   ) {
-    const candidates = [...new Set(conversationIds)];
-
-    if (!candidates.length) return 0;
-    const candidatesJson = stringListJson(candidates);
-
-    const existingIds = this.db
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(
-        and(
-          sql`${conversations.id} in (
-          select cast(value as text) from json_each(${candidatesJson})
-        )`,
-          eq(conversations.hasIncoming, true)
-        )
-      )
-      .all()
-      .map((conversation) => conversation.id);
-
-    if (!existingIds.length) return 0;
-    const existingIdsJson = stringListJson(existingIds);
-
-    if (isRead) {
-      this.db.run(sql`
-        insert into email_read_states (user_id, email_id, read_at)
-        select ${userId}, id, ${Date.now()}
-        from emails
-        where conversation_id in (
-          select cast(value as text) from json_each(${existingIdsJson})
-        ) and direction = 'incoming'
-        on conflict (user_id, email_id) do update set read_at = excluded.read_at
-      `);
-    } else {
-      this.db.run(sql`
-        delete from email_read_states
-        where user_id = ${userId}
-          and email_id in (
-            select message.id
-            from emails message
-            where message.conversation_id in (
-              select cast(value as text) from json_each(${existingIdsJson})
-            )
-              and message.direction = 'incoming'
-              and not exists (
-                select 1
-                from emails newer
-                where newer.conversation_id = message.conversation_id
-                  and newer.direction = 'incoming'
-                  and (
-                    newer.timeline_at > message.timeline_at
-                    or (
-                      newer.timeline_at = message.timeline_at
-                      and newer.id > message.id
-                    )
-                  )
-              )
-          )
-      `);
-    }
-
-    this.publishUpdate();
-
-    return existingIds.length;
+    return mailboxViews.bulkSetConversationRead(
+      this.context,
+      userId,
+      conversationIds,
+      isRead
+    );
   }
 
-  async enqueueInbound(input: InboundDeliveryInput) {
-    const receivedAt = new Date(input.receivedAt);
-
-    if (Number.isNaN(receivedAt.getTime())) {
-      throw new Error("Inbound delivery has an invalid receipt time");
-    }
-
-    if (this.state.id.name && this.state.id.name !== input.mailboxId) {
-      throw new Error("Inbound delivery targeted the wrong mailbox object");
-    }
-
-    const queuedAt = new Date();
-    // Keep the alarm just ahead of the due time. Scheduling it for "now" can
-    // wake it on the setAlarm await before the synchronous insert below runs.
-    const alarmAt = queuedAt.getTime() + ALARM_WAKE_DELAY_MS;
-    await this.scheduleAlarm(alarmAt);
-    const messageId = inboundMessageId(input.id);
-
-    const queued = this.db.transaction((tx) => {
-      const existing = tx
-        .select({ id: emails.id })
-        .from(emails)
-        .where(eq(emails.id, messageId))
-        .all()[0];
-
-      if (existing) return false;
-
-      const result = tx
-        .insert(pendingInbound)
-        .values({
-          id: input.id,
-          rawObjectKey: input.rawObjectKey,
-          envelopeFrom: input.envelopeFrom,
-          envelopeTo: input.envelopeTo,
-          listAddress: input.listAddress ?? null,
-          receivedAt,
-          nextAttemptAt: queuedAt,
-        })
-        .onConflictDoNothing()
-        .returning({ id: pendingInbound.id })
-        .all();
-
-      return result.length > 0;
-    });
-
-    // An alarm finishing meanwhile may have dropped its own wake (see
-    // `scheduleRemainingWork`) before it could see this row.
-    if (queued) await this.scheduleAlarm(alarmAt);
-
-    return { messageId, queued };
+  enqueueInbound(input: InboundDeliveryInput) {
+    return mailboxInbound.enqueueInbound(this.context, input);
   }
 
   async insertEmail(input: NewEmail) {
@@ -1883,18 +1023,7 @@ export class MailboxDO extends DurableObject<Env> {
     }
 
     this.db.transaction((tx) => {
-      const inserted = tx
-        .insert(emails)
-        .values(email)
-        .onConflictDoNothing()
-        .returning({ id: emails.id })
-        .all();
-
-      if (inserted.length) {
-        indexInsertedEmail(this.state.storage.sql, email.id);
-        insertOfficePreviewJobs(this.state.storage.sql, email);
-        recordCorrespondents(this.state.storage.sql, email);
-      }
+      storeEmail(tx, this.state.storage.sql, email);
     });
     this.recentParticipantSources = null;
     void this.syncInboxCounts();
@@ -1902,612 +1031,32 @@ export class MailboxDO extends DurableObject<Env> {
     return this.getEmail(email.id);
   }
 
-  /**
-   * The message an import already stored: the one `importId` made, or one
-   * with the same Message-ID (from another source, or delivered here).
-   */
   findImported(
-    importId: string,
-    messageIdHeader: string | null,
-    original: ImportOriginal | null
+    emailId: string,
+    original: Pick<ImportOriginal, "emailId" | "conversationId"> | null,
+    conversationId: string | null,
+    copy?: mailboxImport.ImportCopyKey | null
   ) {
-    const existing =
-      this.getEmail(inboundMessageId(importId)) ??
-      (original ? this.getEmail(original.emailId) : null) ??
-      (messageIdHeader ? this.getEmailByMessageId(messageIdHeader) : null);
-
-    return existing
-      ? { id: existing.id, conversationId: existing.conversationId }
-      : null;
-  }
-
-  /**
-   * Stores one existing message (raw MIME already in R2) as delivery would,
-   * with its place, read state, date and thread given by the importer. No
-   * AI, sender checks, webhooks or push: imported mail is history. The
-   * conversation and search index are kept as for any message; counts,
-   * realtime and JMAP state are announced once for the batch
-   * (`finishImport`, or the alarm when the importer never says it finished).
-   * Idempotent by `importId` and by Message-ID.
-   */
-  async importMessage(input: ImportMessageInput): Promise<ImportMessageResult> {
-    const id = inboundMessageId(input.importId);
-
-    const known =
-      this.getEmail(id) ??
-      (input.original ? this.getEmail(input.original.emailId) : null);
-
-    if (known) {
-      return {
-        status: "duplicate",
-        id: known.id,
-        conversationId: known.conversationId,
-      };
-    }
-
-    const object = await this.bindings.MAIL_STORAGE.get(input.rawObjectKey);
-
-    if (!object) throw new MissingRawMimeError();
-    const rawMime = await object.arrayBuffer();
-    const messageIdHeader = rawMessageId(rawMime);
-
-    const copy = messageIdHeader
-      ? this.getEmailByMessageId(messageIdHeader)
-      : null;
-
-    if (copy) {
-      // Nothing will point at this upload.
-      await this.bindings.MAIL_STORAGE.delete(input.rawObjectKey);
-
-      return {
-        status: "duplicate",
-        id: copy.id,
-        conversationId: copy.conversationId,
-      };
-    }
-
-    const receivedAt = new Date(
-      input.receivedAt ?? headerDate(rawMime) ?? Date.now()
-    );
-
-    let parsed: NewEmail;
-
-    try {
-      parsed = (
-        await prepareInboundEmail({
-          env: this.bindings,
-          mailboxId: this.state.id.name ?? "unknown-mailbox",
-          job: {
-            id: input.importId,
-            rawObjectKey: input.rawObjectKey,
-            envelopeFrom: "",
-            envelopeTo: input.mailboxAddress,
-            listAddress: null,
-            receivedAt,
-          },
-          rawMime,
-          resolveParent: (inReplyTo, references) =>
-            this.resolveParent(inReplyTo, references),
-        })
-      ).email;
-    } catch (error) {
-      if (!(error instanceof UnprocessableInboundEmailError)) throw error;
-      await this.bindings.MAIL_STORAGE.delete(input.rawObjectKey);
-
-      return { status: "unprocessable", reason: error.message };
-    }
-
-    const own = normalizeMailboxAddress(input.mailboxAddress);
-
-    const direction =
-      input.direction ??
-      (parsed.fromJson[0] &&
-      normalizeMailboxAddress(parsed.fromJson[0].address) === own
-        ? "outgoing"
-        : "incoming");
-
-    // A restored message rejoins its conversation when that is still here.
-    const originalConversation =
-      input.original &&
-      this.db
-        .select({ id: conversations.id })
-        .from(conversations)
-        .where(eq(conversations.id, input.original.conversationId))
-        .all()[0]?.id;
-
-    const imported: NewEmail = {
-      ...parsed,
-      conversationId:
-        originalConversation ?? input.conversationId ?? parsed.conversationId,
-      direction,
-      // Not an SMTP delivery to this workspace.
-      envelopeFrom: null,
-      envelopeTo: null,
-    };
-
-    // Mail this mailbox sent went out already, unauthenticated by anyone here.
-    if (direction === "outgoing") {
-      imported.transportState = "submitted";
-      imported.authenticationResultsJson = null;
-      imported.listUnsubscribeJson = null;
-    }
-
-    const email = prepareOfficePreviews(imported);
-
-    const stored = this.db.transaction((tx) => {
-      const before =
-        tx
-          .select({
-            mailboxState: conversations.mailboxState,
-            folderId: conversations.folderId,
-          })
-          .from(conversations)
-          .where(eq(conversations.id, email.conversationId))
-          .all()[0] ?? null;
-
-      let folderId: string | null = null;
-      let folderSkipped: "limit" | "invalid" | null = null;
-
-      if (input.placement === "inbox" && input.folderName) {
-        const folder = this.importFolder(input.folderName);
-
-        if ("id" in folder) folderId = folder.id;
-        else folderSkipped = folder.skipped;
-      }
-
-      const inserted = tx
-        .insert(emails)
-        .values(email)
-        .onConflictDoNothing()
-        .returning({ id: emails.id })
-        .all();
-
-      if (!inserted.length) return null;
-      indexInsertedEmail(this.state.storage.sql, email.id);
-      insertOfficePreviewJobs(this.state.storage.sql, email);
-      recordCorrespondents(this.state.storage.sql, email);
-
-      const placement = mergedPlacement(
-        before,
-        requestedPlacement(input.placement, folderId)
-      );
-
-      if (placement) {
-        // The new message just moved the conversation to Inbox, so compare
-        // with where it was before.
-        const entered =
-          isRetentionFolder(placement.mailboxState) &&
-          before?.mailboxState !== placement.mailboxState;
-
-        tx.update(conversations)
-          .set({
-            ...placement,
-            stateChangedAt: entered ? new Date() : undefined,
-          })
-          .where(eq(conversations.id, email.conversationId))
-          .run();
-      }
-
-      if (direction === "incoming") {
-        for (const userId of new Set(input.seenBy)) {
-          tx.insert(emailReadStates)
-            .values({ userId, emailId: email.id, readAt: receivedAt })
-            .onConflictDoNothing()
-            .run();
-        }
-      }
-
-      return { folderSkipped };
-    });
-
-    if (!stored) {
-      const existing = this.getEmail(id);
-
-      return {
-        status: "duplicate",
-        id,
-        conversationId: existing?.conversationId ?? email.conversationId,
-      };
-    }
-
-    this.recentParticipantSources = null;
-    this.state.storage.kv.put(IMPORT_PENDING_KEY, true);
-    await this.scheduleAlarm(
-      Date.now() +
-        (hasPendingOfficePreviews(email)
-          ? ALARM_WAKE_DELAY_MS
-          : IMPORT_ANNOUNCE_DELAY_MS)
-    );
-
-    return {
-      status: "imported",
-      id,
-      conversationId: email.conversationId,
-      folderSkipped: stored.folderSkipped,
-    };
-  }
-
-  /** The custom folder with this name (any case), created when missing; why not, when it cannot be. */
-  private importFolder(
-    name: string
-  ): { id: string } | { skipped: "limit" | "invalid" } {
-    const normalized = name.trim().toLocaleLowerCase("en-US");
-
-    const existing = this.db
-      .select({ id: folders.id, name: folders.name })
-      .from(folders)
-      .all()
-      .find((folder) => folder.name.toLocaleLowerCase("en-US") === normalized);
-
-    if (existing) return { id: existing.id };
-
-    const created = mailboxFolders.insertFolder(
+    return mailboxImport.findImported(
       this.context,
-      createId("fld"),
-      name
+      emailId,
+      original,
+      conversationId,
+      copy
     );
-
-    if (created.status === "ok") {
-      // Placed by an import, not by a person: a restored settings line may
-      // still put it where it was (restoreSettings).
-      this.state.storage.kv.put(IMPORTED_FOLDERS_KEY, [
-        ...(this.state.storage.kv.get<string[]>(IMPORTED_FOLDERS_KEY) ?? []),
-        created.folder.id,
-      ]);
-
-      return { id: created.folder.id };
-    }
-
-    // A system folder's name ("Sent", "Archive") is no custom folder.
-    return { skipped: created.status === "limit" ? "limit" : "invalid" };
   }
 
-  /**
-   * Announces what imports stored since the last time: writes the inbox
-   * counts to D1 once, bumps the JMAP state, and tells open apps to refresh.
-   * Push subscribers are not told; imported mail is not new mail.
-   */
-  async finishImport() {
-    if (this.state.storage.kv.get<boolean>(IMPORT_PENDING_KEY)) {
-      this.state.storage.kv.delete(IMPORT_PENDING_KEY);
-      bumpJmapState(this.state.storage);
-      const countsWritten = this.syncInboxCounts();
-      this.state.waitUntil(
-        this.broadcastUpdate(countsWritten).catch((error) => {
-          console.error("Could not authorize realtime delivery", error);
-        })
-      );
-      this.announceJmapState(false);
-      await countsWritten;
-    }
-
-    return { version: this.version() };
+  importMessage(input: ImportMessageInput) {
+    return mailboxImport.importMessage(this.context, input);
   }
 
-  /**
-   * DNS intelligence and receiver signals for a parsed delivery, gathered
-   * before AI classification so the model can use them. Fails open.
-   */
-  private async inboundSenderSignals(email: NewEmail, links: string[]) {
-    let identity: WorkspaceIdentity = { domains: [], names: new Map() };
-    let dqsKey: string | null = null;
-    let workspaceBlocks = new Map<string, number>();
-
-    try {
-      [identity, dqsKey, workspaceBlocks] = await Promise.all([
-        workspaceIdentity(this.bindings.DB),
-        spamhausDqsKey(this.bindings),
-        workspaceBlockPatterns(this.bindings.DB),
-      ]);
-    } catch (error) {
-      console.error(
-        "Could not read workspace identity for sender checks",
-        error
-      );
-    }
-
-    const stored = email.authenticationResultsJson;
-    const authentication = stored ?? null;
-    const from = email.fromJson[0] ?? { address: "", name: null };
-    const storage = this.state.storage.sql;
-
-    const status = from.address
-      ? senderStatuses(storage, [from.address]).get(
-          from.address.toLocaleLowerCase()
-        )
-      : undefined;
-
-    const block =
-      workspaceBlockFor(from.address, workspaceBlocks) ?? status?.block ?? null;
-
-    const trusted = Boolean(status?.trustedAt) && !block;
-    let intel: SenderIntel | null = null;
-
-    try {
-      intel = await collectSenderIntel({
-        authentication,
-        fromAddress: from.address,
-        linkDomains: links,
-        workspaceDomains: identity.domains,
-        dqsKey,
-        bucket: this.bindings.MAIL_STORAGE,
-      });
-    } catch (error) {
-      console.error(
-        `Could not collect sender intelligence for ${email.id}`,
-        error
-      );
-    }
-
-    const history = senderHistory(storage, [from.address]).get(
-      from.address.toLocaleLowerCase()
-    );
-
-    const delivery = deliveryFacts({
-      authentication,
-      deliveredTo: email.envelopeTo ?? null,
-      to: (email.toJson ?? []).map((item) => item.address),
-      cc: (email.ccJson ?? []).map((item) => item.address),
-      listId: email.listId ?? null,
-      workspaceDomains: identity.domains,
-      isKnownAddressee: (address) => this.isKnownAddressee(address),
-    });
-
-    const security = messageSecurity({
-      fromAddress: from.address,
-      fromName: from.name,
-      authentication,
-      listUnsubscribe: null,
-      workspaceDomains: identity.domains,
-      internalNames: identity.names,
-      intel,
-      // Counted as if this message were already stored.
-      history: {
-        inboundCount: (history?.inboundCount ?? 0) + 1,
-        outboundCount: history?.outboundCount ?? 0,
-      },
-      replyTo: (email.replyToJson ?? []).map((item) => item.address),
-      listId: email.listId ?? null,
-      delivery,
-      trusted,
-    });
-
-    const screening: InboundScreening = { block, trusted };
-
-    let workspaceFeedback: Awaited<
-      ReturnType<typeof workspaceFeedbackSummary>
-    > | null = null;
-
-    const mailboxId = this.state.id.name;
-
-    if (from.address && mailboxId && !block) {
-      try {
-        workspaceFeedback = await workspaceFeedbackSummary(
-          this.bindings.DB,
-          mailboxId,
-          from.address
-        );
-      } catch (error) {
-        console.error(
-          `Could not read workspace feedback for ${email.id}`,
-          error
-        );
-      }
-    }
-
-    return {
-      intel,
-      delivery,
-      screening,
-      signals: classificationSignals({
-        authentication,
-        intel,
-        firstTimeSender: security.firstTimeSender,
-        warnings: security.warnings,
-        feedback: from.address
-          ? senderFeedbackSummary(storage, from.address)
-          : null,
-        workspaceFeedback,
-        delivery,
-      }),
-    };
-  }
-
-  /** Mail written to this address already reached the mailbox from at least two senders. */
-  private isKnownAddressee(address: string) {
-    const [row] = this.state.storage.sql
-      .exec<{ senders: number }>(
-        `
-      select count(distinct lower(json_extract(message.from_json, '$[0].address'))) as senders
-      from emails message
-      where message.direction = 'incoming'
-        and exists (
-          select 1 from json_each(message.to_json) recipient
-          where lower(json_extract(recipient.value, '$.address')) = ?1
-          union all
-          select 1 from json_each(message.cc_json) recipient
-          where lower(json_extract(recipient.value, '$.address')) = ?1
-        )
-    `,
-        address.toLocaleLowerCase()
-      )
-      .toArray();
-
-    return Number(row?.senders ?? 0) >= 2;
+  finishImport() {
+    return mailboxImport.finishImport(this.context);
   }
 
   /** The model from openworkspace.json; tests substitute one on the instance. */
-  protected classificationModel(): Promise<AiModel | null> {
-    return aiModel(this.bindings, "classification");
-  }
-
-  private async classifyInbound(
-    rawMime: ArrayBuffer,
-    signals: ClassificationSignals | null,
-    offerFolders: boolean
-  ) {
-    let ai: AiModel | null;
-
-    try {
-      ai = await this.classificationModel();
-    } catch (error) {
-      throw new EmailAiClassificationError(
-        "The classification model is misconfigured",
-        { cause: error }
-      );
-    }
-
-    if (!ai) return null;
-    const configuration = mailboxRules.aiConfiguration(this.context);
-
-    // A rule already decided where the message goes: the model only
-    // judges spam.
-    const customFolders = offerFolders
-      ? this.db
-          .select({ id: folders.id, name: folders.name })
-          .from(folders)
-          .orderBy(asc(folders.sortOrder), asc(folders.name))
-          .all()
-      : [];
-
-    return classifyInboundEmail({
-      rawMime,
-      folders: customFolders,
-      configuration,
-      signals,
-      model: ai.id,
-      run: aiObjectRunner(ai),
-    });
-  }
-
-  /**
-   * Stores an incoming message where decideDelivery puts it, in one
-   * transaction with its conversation's placement and a rule's "Mark read"
-   * for `readers`, so a retry never finds the message stored but not filed.
-   */
-  private insertClassifiedInboundEmail(
-    input: NewEmail,
-    screening: InboundScreening,
-    rules: RuleOutcome | null,
-    classification: EmailAiClassification | null,
-    readers: readonly string[]
-  ) {
-    const prepared = prepareOfficePreviews(input);
-
-    const stored = this.db.transaction((tx) => {
-      const folderExists = (folderId: string) =>
-        tx
-          .select({ id: folders.id })
-          .from(folders)
-          .where(eq(folders.id, folderId))
-          .all().length > 0;
-
-      // The conversation its threading headers name (the sender chose them).
-      const parent = tx
-        .select({
-          state: conversations.mailboxState,
-          folderId: conversations.folderId,
-        })
-        .from(conversations)
-        .where(eq(conversations.id, prepared.conversationId))
-        .all()[0];
-
-      const startsConversation = !tx
-        .select({ id: emails.id })
-        .from(emails)
-        .where(
-          and(
-            eq(emails.conversationId, prepared.conversationId),
-            eq(emails.direction, "incoming")
-          )
-        )
-        .limit(1)
-        .all()[0];
-
-      // AI sorting's folder, if it still exists.
-      const sorted =
-        classification?.folderId && !folderExists(classification.folderId)
-          ? { ...classification, folderId: null }
-          : classification;
-
-      const placement = decideDelivery({
-        blocked: Boolean(screening.block),
-        trusted: screening.trusted,
-        authenticated: input.authenticationResultsJson?.verdict === "verified",
-        rules,
-        classification: sorted,
-        parent: parent ?? null,
-        startsConversation,
-        folderExists,
-      });
-
-      // Spam or Trash kept apart records the conversation it named, to
-      // rejoin it when moved out (rejoinSplitConversations).
-      const email = placement.split
-        ? {
-            ...prepared,
-            conversationId: createId("conv"),
-            splitFromConversationId:
-              placement.state === "spam" || placement.state === "trash"
-                ? prepared.conversationId
-                : null,
-          }
-        : prepared;
-
-      const inserted = tx
-        .insert(emails)
-        .values({
-          ...email,
-          aiClassificationJson: sorted,
-        })
-        .onConflictDoNothing()
-        .returning()
-        .all()[0];
-
-      if (!inserted) return null;
-      indexInsertedEmail(this.state.storage.sql, inserted.id);
-      insertOfficePreviewJobs(this.state.storage.sql, email);
-      recordCorrespondents(this.state.storage.sql, email);
-
-      const before = placement.split ? undefined : parent?.state;
-
-      const enteredSpamOrTrash =
-        (placement.state === "spam" || placement.state === "trash") &&
-        before !== placement.state;
-
-      const filed = {
-        mailboxState: placement.state,
-        folderId: placement.folderId,
-      };
-
-      tx.update(conversations)
-        // Retention counts from entering Trash or Spam.
-        .set(
-          enteredSpamOrTrash ? { ...filed, stateChangedAt: new Date() } : filed
-        )
-        .where(eq(conversations.id, email.conversationId))
-        .run();
-
-      if (placement.markRead) {
-        const readAt = new Date();
-
-        for (const userId of new Set(readers)) {
-          tx.insert(emailReadStates)
-            .values({ userId, emailId: inserted.id, readAt })
-            .onConflictDoNothing()
-            .run();
-        }
-      }
-
-      return (
-        tx.select().from(emails).where(eq(emails.id, inserted.id)).all()[0] ??
-        null
-      );
-    });
-
-    this.recentParticipantSources = null;
-
-    return stored;
+  protected classificationModel() {
+    return aiModel(this.env, "classification");
   }
 
   setEmailSenderIntel(
@@ -2543,7 +1092,7 @@ export class MailboxDO extends DurableObject<Env> {
     target: string | null;
     detail: string | null;
     userId: string;
-  }): Unsubscription {
+  }) {
     return senderSafety.recordUnsubscription(this.context, input);
   }
 
@@ -2567,116 +1116,20 @@ export class MailboxDO extends DurableObject<Env> {
     return senderSafety.setSenderTrusted(this.context, address, trusted);
   }
 
-  latestIncomingEmails(conversationIds: string[]) {
-    return senderSafety.latestIncomingEmails(this.context, conversationIds);
+  reportSpam(input: Parameters<typeof senderSafety.reportSpam>[1]) {
+    return senderSafety.reportSpam(this.context, input);
   }
 
-  reportMessage(input: { emailId: string; userId: string }) {
-    return senderSafety.reportMessage(this.context, input);
-  }
-
-  markNotSpam(input: { emailId: string; userId: string }) {
+  markNotSpam(input: Parameters<typeof senderSafety.markNotSpam>[1]) {
     return senderSafety.markNotSpam(this.context, input);
   }
 
-  submitOutgoing(input: NewEmail) {
-    return this.state.blockConcurrencyWhile(async () => {
-      if (
-        input.direction !== "outgoing" ||
-        input.transportState !== "unconfirmed"
-      ) {
-        throw new Error("Only unconfirmed outgoing messages can be submitted");
-      }
-
-      if (!input.requestFingerprint) {
-        throw new Error("An outgoing request fingerprint is required");
-      }
-
-      const email = prepareOfficePreviews(input);
-
-      if (hasPendingOfficePreviews(email)) {
-        await this.scheduleAlarm(Date.now() + ALARM_WAKE_DELAY_MS);
-      }
-
-      const submission = this.db.transaction((tx): SubmitOutgoingResult => {
-        const existing = tx
-          .select()
-          .from(emails)
-          .where(eq(emails.id, email.id))
-          .all()[0];
-
-        if (existing) {
-          const sameRequest =
-            existing.direction === "outgoing" &&
-            existing.requestFingerprint === email.requestFingerprint;
-
-          return {
-            outcome: sameRequest ? "existing" : "conflict",
-            email: existing,
-          };
-        }
-
-        tx.insert(emails).values(email).run();
-        indexInsertedEmail(this.state.storage.sql, email.id);
-        insertOfficePreviewJobs(this.state.storage.sql, email);
-        recordCorrespondents(this.state.storage.sql, email);
-        // A reply sent from here brings its conversation out of Spam, and
-        // mail kept out of a conversation as spam rejoins it.
-        senderSafety.rejoinSplitConversations(this.context, [
-          email.conversationId,
-        ]);
-
-        const inserted = tx
-          .select()
-          .from(emails)
-          .where(eq(emails.id, email.id))
-          .all()[0];
-
-        if (!inserted) throw new Error("Outgoing message was not persisted");
-
-        return { outcome: "inserted", email: inserted };
-      });
-
-      if (submission.outcome !== "inserted") return submission;
-      this.recentParticipantSources = null;
-
-      const result = {
-        ...submission,
-        email: await this.deliverOutgoing(submission.email.id),
-      };
-
-      this.publishUpdate();
-
-      return result;
-    });
+  submitOutgoing(input: NewEmail, userId: string, draft?: SendingDraft) {
+    return mailboxOutbound.submitOutgoing(this.context, input, userId, draft);
   }
 
-  resendOutgoing(id: string) {
-    return this.state.blockConcurrencyWhile(async () => {
-      const result = this.db
-        .update(emails)
-        .set({
-          transportState: "unconfirmed",
-          messageIdHeader: null,
-          transportError: null,
-          deliveryStatusJson: [],
-        })
-        .where(
-          and(
-            eq(emails.id, id),
-            eq(emails.direction, "outgoing"),
-            inArray(emails.transportState, ["failed", "unconfirmed"])
-          )
-        )
-        .returning({ id: emails.id })
-        .all();
-
-      if (!result.length) return null;
-      const email = await this.deliverOutgoing(id);
-      this.publishUpdate();
-
-      return email;
-    });
+  resendOutgoing(id: string, origin: string) {
+    return mailboxOutbound.resendOutgoing(this.context, id, origin);
   }
 
   async seedMailbox(
@@ -2710,29 +1163,19 @@ export class MailboxDO extends DurableObject<Env> {
       }
 
       for (const email of emailValues) {
-        const inserted = tx
-          .insert(emails)
-          .values(email)
-          .onConflictDoNothing()
-          .returning({ id: emails.id })
-          .all();
-
-        if (!inserted.length) continue;
-        indexInsertedEmail(this.state.storage.sql, email.id);
-        recordCorrespondents(this.state.storage.sql, email);
+        storeEmail(tx, this.state.storage.sql, email);
       }
 
       for (const conversation of conversationValues) {
-        tx.update(conversations)
-          .set({
+        fileConversations(
+          this.state.storage.sql,
+          [conversation.id],
+          {
             mailboxState: conversation.mailboxState,
             folderId: conversation.folderId,
-            stateChangedAt: isRetentionFolder(conversation.mailboxState)
-              ? new Date()
-              : undefined,
-          })
-          .where(eq(conversations.id, conversation.id))
-          .run();
+          },
+          { stored: true }
+        );
       }
     });
     this.recentParticipantSources = null;
@@ -2750,30 +1193,53 @@ export class MailboxDO extends DurableObject<Env> {
     emailIds: string[];
     blockedPatterns: { pattern: string; at: number }[];
   }) {
-    const storage = this.state.storage.sql;
     this.db.transaction(() => {
-      storage.exec(
-        "update emails set report_label = null where id in (select value from json_each(?))",
-        stringListJson(input.emailIds)
-      );
-      storage.exec("delete from unsubscriptions");
-      storage.exec("delete from sender_feedback");
-      storage.exec(
-        "update senders set trusted_at = null, reported_at = null, blocked_at = null"
-      );
+      this.db
+        .update(emails)
+        .set({ reportLabel: null })
+        .where(inJsonList(emails.id, input.emailIds))
+        .run();
+      this.db.delete(unsubscriptions).run();
+      this.db.delete(senderFeedback).run();
+      this.db
+        .update(senders)
+        .set({ trustedAt: null, reportedAt: null, blockedAt: null })
+        .run();
 
       for (const block of input.blockedPatterns) {
-        setSenderBlocked(storage, block.pattern, true, block.at);
+        setSenderBlocked(this.db, block.pattern, block.at);
       }
     });
     this.recentParticipantSources = null;
   }
 
-  bulkUpdateConversations(
+  /**
+   * Moves conversations still in `sourceFolderId` (a stale selection can't
+   * overwrite a teammate's newer move), as `by.userId` asks, trusting the
+   * senders it takes out of Spam only with `by.trustSenders`: see
+   * `placeConversations` (no `by.userId`, no verdict: an Undo). Null when
+   * a folder is missing.
+   */
+  async bulkUpdateConversations(
     conversationIds: string[],
     sourceFolderId: string,
-    update: ConversationUpdate
+    update: ConversationUpdate,
+    by: {
+      userId: string | null;
+      trustSenders: boolean;
+      undo?: boolean;
+      offerUndo?: boolean;
+    }
   ) {
+    // A custom folder is a classification inside the active Inbox
+    // distribution, so assigning one also restores the conversation.
+    const mailboxState =
+      update.mailboxState ?? (update.folderId ? "active" : undefined);
+
+    const workspaceBlocks = await blocksForLeavingSpam(this.context, [
+      { conversationIds, mailboxState },
+    ]);
+
     const sourceFolder = mailboxFolders.getFolder(this.context, sourceFolderId);
 
     if (!sourceFolder) return null;
@@ -2787,823 +1253,157 @@ export class MailboxDO extends DurableObject<Env> {
       if (!targetFolder || targetFolder.kind !== "custom") return null;
     }
 
-    const candidates = [...new Set(conversationIds)];
-
-    if (!candidates.length) return 0;
-    const assignments: string[] = [];
-    const values: (string | number | null)[] = [];
-
-    // A custom folder is a classification inside the active Inbox
-    // distribution, so assigning one also restores the conversation.
-    const mailboxState = update.folderId
-      ? ("active" as const)
-      : update.mailboxState;
-
-    if (mailboxState !== undefined) {
-      assignments.push("mailbox_state = ?");
-      values.push(mailboxState);
-    }
-
-    // Retention counts from entering Trash or Spam, not from a move within it.
-    if (isRetentionFolder(mailboxState)) {
-      assignments.push(
-        "state_changed_at = case when mailbox_state = ? then state_changed_at else ? end"
-      );
-      values.push(mailboxState, Date.now());
-    }
-
-    if (update.folderId !== undefined) {
-      assignments.push("folder_id = ?");
-      values.push(update.folderId);
-    }
-
-    if (!assignments.length) return 0;
-    const membership = folderMembership(sourceFolder);
-    const candidatesJson = stringListJson(candidates);
-
-    // Setting folderId means placing the conversation in the Inbox
-    // distribution. Outgoing-only conversations must stay in Sent.
-    const targetPredicate =
-      update.folderId === undefined ? "" : "and c.has_incoming = 1";
-
-    const result = this.db.transaction(() => {
-      // Keep the source-folder guard in the update itself so a stale shared
-      // selection cannot overwrite a teammate's newer move.
-      const moved = this.state.storage.sql
-        .exec<{ id: string }>(
-          `
-      update conversations as c
-      set ${assignments.join(", ")}
-      where c.id in (
-        select cast(value as text) from json_each(?)
-      )
-        and ${membership.predicate}
-        ${targetPredicate}
-      returning id
-    `,
-          ...values,
-          candidatesJson,
-          ...membership.bindings
-        )
-        .toArray();
-
-      // Mail kept out of a conversation as spam rejoins it once moved out of Spam.
-      senderSafety.rejoinSplitConversations(
+    const move = (beforeMerge?: (target: string) => void) =>
+      placeConversations(
         this.context,
-        moved.map((row) => row.id)
+        conversationIds,
+        { mailboxState, folderId: update.folderId },
+        {
+          only: folderMembership(sourceFolder),
+          ...by,
+          workspaceBlocks,
+          beforeMerge,
+        }
       );
 
-      return moved;
-    });
-
-    if (result.length) {
-      this.publishUpdate();
-
-      if (isRetentionFolder(mailboxState)) this.scheduleRetention();
+    if (
+      by.offerUndo &&
+      by.userId &&
+      (mailboxState === "spam" ||
+        (sourceFolderId === "spam" &&
+          (mailboxState === "active" || mailboxState === "archive")))
+    ) {
+      return withSpamUndo(this.context, by.userId, conversationIds, move);
     }
 
-    return result.length;
+    return { ...move(), undoId: null };
   }
 
-  /** Deletes conversations that are all in `fromState` (Trash unless emptying Spam). */
-  async permanentlyDeleteConversations(
+  undoSpamDecision(userId: string, id: string) {
+    return this.state.blockConcurrencyWhile(() =>
+      undoSpam(this.context, userId, id)
+    );
+  }
+
+  permanentlyDeleteEmails(ids: string[]) {
+    return mailboxStorage.permanentlyDeleteEmails(this.context, ids);
+  }
+
+  permanentlyDeleteConversations(
     conversationIds: string[],
     fromState: RetentionFolder = "trash"
   ) {
-    const candidates = [...new Set(conversationIds)];
-
-    if (!candidates.length) {
-      return { outcome: "not_found" as const, deletedCount: 0 };
-    }
-
-    const candidatesJson = stringListJson(candidates);
-
-    const storedConversations = this.db
-      .select({
-        id: conversations.id,
-        mailboxState: conversations.mailboxState,
-      })
-      .from(conversations)
-      .where(sql`${conversations.id} in (
-        select cast(value as text) from json_each(${candidatesJson})
-      )`)
-      .all();
-
-    if (storedConversations.length !== candidates.length) {
-      return { outcome: "not_found" as const, deletedCount: 0 };
-    }
-
-    if (
-      storedConversations.some(
-        (conversation) => conversation.mailboxState !== fromState
-      )
-    ) {
-      return { outcome: "not_in_trash" as const, deletedCount: 0 };
-    }
-
-    const storedEmails = this.db
-      .select({
-        id: emails.id,
-        direction: emails.direction,
-        bodyHtmlR2Key: emails.bodyHtmlR2Key,
-        rawMimeR2Key: emails.rawMimeR2Key,
-        attachmentsJson: emails.attachmentsJson,
-      })
-      .from(emails)
-      .where(sql`${emails.conversationId} in (
-        select cast(value as text) from json_each(${candidatesJson})
-      )`)
-      .all();
-
-    const incomingEmailIds = new Set(
-      storedEmails.flatMap((email) =>
-        email.direction === "incoming" ? [email.id] : []
-      )
+    return mailboxStorage.permanentlyDeleteConversations(
+      this.context,
+      conversationIds,
+      fromState
     );
-
-    const pendingInboundIds = incomingEmailIds.size
-      ? this.db
-          .select({ id: pendingInbound.id })
-          .from(pendingInbound)
-          .all()
-          .flatMap((job) =>
-            incomingEmailIds.has(inboundMessageId(job.id)) ? [job.id] : []
-          )
-      : [];
-
-    const pendingInboundIdsJson = stringListJson(pendingInboundIds);
-
-    const objectKeys = [
-      ...new Set(
-        storedEmails.flatMap((email) => [
-          ...(email.bodyHtmlR2Key ? [email.bodyHtmlR2Key] : []),
-          ...(email.rawMimeR2Key ? [email.rawMimeR2Key] : []),
-          ...email.attachmentsJson.flatMap((attachment) => [
-            attachment.r2Key,
-            ...(officePreviewExtension(attachment.filename)
-              ? [officePreviewKey(attachment.r2Key)]
-              : []),
-          ]),
-        ])
-      ),
-    ];
-
-    const referencedObjectKeys = this.referencedObjectKeys(
-      objectKeys,
-      candidates
-    );
-
-    const mailboxId = this.state.id.name ?? "";
-
-    const ownedObjectKeys = objectKeys.filter(
-      (objectKey) =>
-        mailboxOwnsObject(mailboxId, objectKey) &&
-        !referencedObjectKeys.has(objectKey)
-    );
-
-    const cleanupAt = new Date();
-    // Schedule first so the cleanup rows committed below can never be left
-    // without a retry after an interruption. The short delay prevents the
-    // alarm from waking on setAlarm's await before the rows are inserted.
-    const cleanupAlarmAt = cleanupAt.getTime() + ALARM_WAKE_DELAY_MS;
-
-    if (ownedObjectKeys.length) {
-      await this.scheduleAlarm(cleanupAlarmAt);
-    }
-
-    this.db.transaction((tx) => {
-      tx.run(sql`
-        delete from pending_office_previews where email_id in (
-          select id from emails where conversation_id in (
-            select cast(value as text) from json_each(${candidatesJson})
-          )
-        )
-      `);
-
-      for (const objectKey of ownedObjectKeys) {
-        tx.insert(pendingObjectDeletions)
-          .values({ objectKey, nextAttemptAt: cleanupAt })
-          .onConflictDoNothing()
-          .run();
-      }
-
-      if (pendingInboundIds.length) {
-        tx.delete(pendingInbound)
-          .where(sql`${pendingInbound.id} in (
-            select cast(value as text) from json_each(${pendingInboundIdsJson})
-          )`)
-          .run();
-      }
-
-      tx.run(sql`
-        delete from email_search where conversation_id in (
-          select cast(value as text) from json_each(${candidatesJson})
-        )
-      `);
-      tx.run(sql`
-        delete from email_read_states
-        where email_id in (
-          select id from emails where conversation_id in (
-            select cast(value as text) from json_each(${candidatesJson})
-          )
-        )
-      `);
-      tx.delete(conversations)
-        .where(sql`${conversations.id} in (
-          select cast(value as text) from json_each(${candidatesJson})
-        )`)
-        .run();
-      tx.delete(emails)
-        .where(sql`${emails.conversationId} in (
-          select cast(value as text) from json_each(${candidatesJson})
-        )`)
-        .run();
-    });
-    this.recentParticipantSources = null;
-    this.publishUpdate();
-
-    return {
-      outcome: "deleted" as const,
-      deletedCount: storedConversations.length,
-    };
-  }
-
-  private referencedObjectKeys(
-    objectKeys: string[],
-    excludedConversationIds: string[]
-  ) {
-    if (!objectKeys.length) return new Set<string>();
-
-    const rows = this.state.storage.sql
-      .exec<{ object_key: string }>(
-        `
-      with
-        candidate_keys(object_key) as (
-          select cast(value as text) from json_each(?)
-        ),
-        excluded_conversations(id) as (
-          select cast(value as text) from json_each(?)
-        )
-      select candidate.object_key
-      from candidate_keys candidate
-      where exists (
-        select 1
-        from emails message
-        where message.conversation_id not in (
-          select id from excluded_conversations
-        )
-          and (
-            message.body_html_r2_key = candidate.object_key
-            or message.raw_mime_r2_key = candidate.object_key
-            or exists (
-              select 1
-              from json_each(message.attachments_json) attachment
-              where json_extract(attachment.value, '$.r2Key') = candidate.object_key
-                or json_extract(attachment.value, '$.r2Key') || '.preview.pdf' = candidate.object_key
-            )
-          )
-      )
-      or exists (
-        select 1
-        from drafts draft, json_each(draft.attachments_json) attachment
-        where json_extract(attachment.value, '$.r2Key') = candidate.object_key
-      )
-    `,
-        stringListJson(objectKeys),
-        stringListJson(excludedConversationIds)
-      )
-      .toArray();
-
-    return new Set(rows.map((row) => row.object_key));
   }
 
   updateTransport(id: string, update: TransportUpdate) {
-    const result = this.db
-      .update(emails)
-      .set({
-        transportState: update.state,
-        messageIdHeader: update.messageIdHeader,
-        transportError: update.error,
-      })
-      .where(and(eq(emails.id, id), eq(emails.direction, "outgoing")))
-      .returning({ id: emails.id })
-      .all();
-
-    return result.length > 0;
+    return mailboxOutbound.updateTransport(this.context, id, update);
   }
 
   recordDeliveryStatus(
     messageIdHeader: string,
     status: RecipientDeliveryStatus
   ) {
-    // Sent here: a copy that came back (Cc to itself) has the same Message-ID.
-    const email =
-      this.db
-        .select()
-        .from(emails)
-        .where(
-          and(
-            eq(emails.messageIdHeader, messageIdHeader),
-            eq(emails.direction, "outgoing")
-          )
-        )
-        .all()[0] ?? null;
-
-    if (!email) return "not_found" as const;
-
-    const existing = email.deliveryStatusJson.find(
-      (item) => item.recipient === status.recipient
+    return mailboxOutbound.recordDeliveryStatus(
+      this.context,
+      messageIdHeader,
+      status
     );
-
-    if (existing?.eventId === status.eventId) return "duplicate" as const;
-
-    if (existing && existing.eventAt > status.eventAt) return "stale" as const;
-
-    const next = [
-      ...email.deliveryStatusJson.filter(
-        (item) => item.recipient !== status.recipient
-      ),
-      status,
-    ];
-
-    this.db
-      .update(emails)
-      .set({ deliveryStatusJson: next })
-      .where(eq(emails.id, email.id))
-      .run();
-    this.publishUpdate();
-
-    return "updated" as const;
   }
 
+  /**
+   * The mailbox's background work, in the order a wake runs it: what an
+   * import left to announce; files to delete (first, so a delivery that keeps
+   * failing can't hold them back); deliveries to process; Trash and Spam to
+   * empty; Office previews to queue (last, with the mail just stored). Each
+   * says when it is next due, which sets the alarm.
+   */
+  private backgroundWork() {
+    const m = this.context;
+
+    const earliest = (
+      table: typeof pendingInbound | typeof pendingObjectDeletions
+    ) =>
+      this.db
+        .select({ at: min(table.nextAttemptAt) })
+        .from(table)
+        .get()
+        ?.at?.getTime() ?? null;
+
+    return [
+      {
+        nextDue: () => null,
+        run: async () => {
+          await mailboxImport.finishImport(m);
+        },
+      },
+      {
+        nextDue: () => nextSpamUndoExpiry(m),
+        run: (now) => expireSpamUndo(m, now),
+      },
+      {
+        nextDue: () => earliest(pendingObjectDeletions),
+        run: (now) => mailboxStorage.processObjectDeletionJobs(m, now),
+      },
+      {
+        nextDue: () => earliest(pendingInbound),
+        run: (now) => mailboxInbound.processInboundJobs(m, now),
+      },
+      {
+        nextDue: () => mailboxStorage.nextRetentionAt(m),
+        run: (now) => mailboxStorage.processRetention(m, now),
+      },
+      {
+        nextDue: () => nextOfficePreviewAttempt(this.db) ?? null,
+        run: () =>
+          dispatchOfficePreviewJobs(
+            this.db,
+            this.env,
+            this.state.id.name ?? "unknown-mailbox"
+          ),
+      },
+    ] satisfies {
+      nextDue: () => number | null;
+      run: (now: number) => void | Promise<void>;
+    }[];
+  }
+
+  /**
+   * Runs the background work that is due. One kind failing doesn't stop
+   * the others; the first failure is rethrown after the next wake is set,
+   * so the platform retries the alarm.
+   */
   async alarm() {
     const now = Date.now();
-    await this.finishImport();
-    // Object deletion runs first, so a delivery that keeps failing (or keeps
-    // getting the alarm killed) cannot hold it back.
-    await this.processObjectDeletionJobs(now);
+    const failures: { error: unknown }[] = [];
 
-    try {
-      await this.processInboundJobs(now);
-      await this.processRetention(now);
-    } finally {
-      // Previews of the mail just stored are queued in the same wake.
-      await dispatchOfficePreviewJobs(
-        this.state.storage.sql,
-        this.bindings,
-        this.state.id.name ?? "unknown-mailbox"
-      );
-      await this.scheduleRemainingWork();
-    }
-  }
-
-  /**
-   * One message reaches a person once: a copy from a team list is dropped when
-   * the same message already arrived directly (or the reverse), and a list
-   * copy of the person's own post is dropped next to the sent message.
-   */
-  private isDuplicateDelivery(job: PendingInbound, rawMime: ArrayBuffer) {
-    const messageId = rawMessageId(rawMime);
-
-    if (!messageId) return false;
-    const existing = this.getEmailByMessageId(messageId);
-
-    if (!existing) return false;
-
-    return existing.direction === "incoming" || Boolean(job.listAddress);
-  }
-
-  private async processInboundJobs(now: number) {
-    const jobs = this.db
-      .select()
-      .from(pendingInbound)
-      .where(lte(pendingInbound.nextAttemptAt, new Date(now)))
-      .orderBy(
-        asc(pendingInbound.nextAttemptAt),
-        asc(pendingInbound.receivedAt)
-      )
-      // MIME parsing can be memory-heavy; the next due row schedules a quick
-      // follow-up, so one delivery per wake keeps peak memory bounded.
-      .limit(INBOUND_ALARM_BATCH_SIZE)
-      .all();
-
-    for (const job of jobs) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- one delivery at a time keeps MIME parsing's peak memory bounded
-      await this.processInboundJob(job, now);
-    }
-  }
-
-  private async processInboundJob(job: PendingInbound, now: number) {
-    const messageId = inboundMessageId(job.id);
-    const existing = this.getEmail(messageId);
-
-    if (existing) {
-      await this.finishStoredInbound(job, existing, now, false, "read");
-
-      return;
-    }
-
-    if (job.attempts > 0 && isPastRetryAge(job, now)) {
-      // Earlier attempts ended without an outcome (the alarm was killed
-      // mid-parse, say); this message is not parsed again.
-      await this.storeUnparsedInbound(
-        job,
-        now,
-        "Message processing did not finish within 24 hours"
-      );
-
-      return;
-    }
-
-    if (job.unfinishedAttempts >= MAX_UNFINISHED_INBOUND_ATTEMPTS) {
-      // Processing it got the alarm killed every time: other mail goes first.
-      await this.storeUnparsedInbound(
-        job,
-        now,
-        `Message processing did not finish in ${MAX_UNFINISHED_INBOUND_ATTEMPTS} attempts`
-      );
-
-      return;
-    }
-
-    await this.recordInboundAttempt(job, now);
-
-    try {
-      const rawMime = await readInboundRawMime(this.bindings, job);
-
-      if (this.isDuplicateDelivery(job, rawMime)) {
-        this.db
-          .delete(pendingInbound)
-          .where(eq(pendingInbound.id, job.id))
-          .run();
-        // Its original copy isn't kept (once archived, if it's to be).
-        await mailboxDrafts.forgetObjects(this.context, [job.rawObjectKey]);
-
-        return;
-      }
-
-      const prepared = await prepareInboundEmail({
-        env: this.bindings,
-        mailboxId: this.state.id.name ?? "unknown-mailbox",
-        job,
-        rawMime,
-        resolveParent: (inReplyTo, references) =>
-          this.resolveParent(inReplyTo, references),
-      });
-
-      const { intel, delivery, signals, screening } =
-        await this.inboundSenderSignals(prepared.email, prepared.linkDomains);
-
-      const screeningJson: EmailScreening | null = screening.block
-        ? { blocked: screening.block.workspace ? "workspace" : "mailbox" }
-        : null;
-
-      const email: NewEmail = {
-        ...prepared.email,
-        senderIntelJson: intel,
-        deliveryJson: delivery,
-        screeningJson,
-      };
-
-      // Blocked senders get no rules: they go to Spam whatever a rule says.
-      const rules = screening.block
-        ? null
-        : mailboxRules.inboundRules(this.context, email, job.id);
-
-      let classification: EmailAiClassification | null = null;
-
-      // Blocked senders, and mail a rule sends to Spam, need no model.
-      const skipAi =
-        Boolean(screening.block) || rules?.placement?.type === "spam";
-
+    for (const work of this.backgroundWork()) {
       try {
-        if (!skipAi) {
-          classification = await this.classifyInbound(
-            rawMime,
-            signals,
-            !rules?.placement
-          );
-        }
+        // oxlint-disable-next-line eslint/no-await-in-loop -- in order: see backgroundWork
+        await work.run(now);
       } catch (error) {
-        if (!(error instanceof EmailAiClassificationError)) throw error;
-        const aiAttempts = job.aiAttempts + 1;
-
-        if (aiAttempts < MAILBOX_AI_MAX_ATTEMPTS) {
-          this.db
-            .update(pendingInbound)
-            .set({
-              // The model failed, not the delivery: the attempt recorded
-              // before parsing is given back.
-              attempts: job.attempts,
-              unfinishedAttempts: job.unfinishedAttempts,
-              aiAttempts,
-              nextAttemptAt: new Date(now + retryDelay(aiAttempts)),
-            })
-            .where(eq(pendingInbound.id, job.id))
-            .run();
-          console.error(
-            `Could not classify inbound delivery ${job.id}; retrying`,
-            error
-          );
-
-          return;
-        }
-
-        console.error(
-          `Could not classify inbound delivery ${job.id}; delivering to Inbox`,
-          error
-        );
+        failures.push({ error });
       }
-
-      // Who "Mark read" marks it read for; a failing rule action never
-      // fails the delivery.
-      const readers = rules?.markRead
-        ? await mailboxRules.mailboxReaders(this.context).catch((error) => {
-            console.error(`Rule could not mark ${job.id} read`, error);
-
-            return [];
-          })
-        : [];
-
-      const stored = this.insertClassifiedInboundEmail(
-        email,
-        screening,
-        rules,
-        classification,
-        readers
-      );
-
-      if (!stored) {
-        throw new Error("Parsed inbound email was not persisted");
-      }
-
-      await this.finishStoredInbound(job, stored, now, true, rawMime);
-    } catch (error) {
-      if (error instanceof UnprocessableInboundEmailError) {
-        const fallback = prepareUnprocessableInboundEmail({
-          job,
-          reason: error.message,
-          rawMimeR2Key: job.rawObjectKey,
-        });
-
-        const stored = await this.storeFallbackInbound(job, fallback);
-
-        if (!stored) {
-          throw new Error("Inbound fallback email was not persisted", {
-            cause: error,
-          });
-        }
-
-        await this.finishStoredInbound(job, stored, now, true, null);
-        console.error(`Stored fallback for inbound delivery ${job.id}`, error);
-
-        return;
-      }
-
-      if (isPastRetryAge(job, now)) {
-        const fallback = prepareUnprocessableInboundEmail({
-          job,
-          reason: "Message processing remained unavailable for 24 hours",
-          rawMimeR2Key:
-            error instanceof MissingRawMimeError ? null : job.rawObjectKey,
-        });
-
-        const stored = await this.storeFallbackInbound(job, fallback);
-
-        if (!stored) {
-          throw new Error("Inbound infrastructure fallback was not persisted", {
-            cause: error,
-          });
-        }
-
-        await this.finishStoredInbound(job, stored, now, true, null);
-        console.error(
-          `Stored infrastructure fallback for inbound delivery ${job.id}`,
-          error
-        );
-
-        return;
-      }
-
-      const attempts = job.attempts + 1;
-      this.db
-        .update(pendingInbound)
-        .set({
-          attempts,
-          // This attempt ended with a failure, not a killed alarm.
-          unfinishedAttempts: job.unfinishedAttempts,
-          nextAttemptAt: new Date(now + retryDelay(attempts)),
-        })
-        .where(eq(pendingInbound.id, job.id))
-        .run();
-      console.error(`Could not ingest inbound delivery ${job.id}`, error);
-    }
-  }
-
-  /**
-   * Counts an attempt and backs the delivery off before it is parsed, and
-   * makes that durable: when parsing gets the alarm killed (CPU or memory),
-   * no catch runs, and the delivery must not stay first in line. The
-   * attempt also counts as unfinished until a path with an outcome gives
-   * that back (storing deletes the row; a failure restores the count).
-   */
-  private async recordInboundAttempt(job: PendingInbound, now: number) {
-    const attempts = job.attempts + 1;
-    const nextAttemptAt = now + retryDelay(attempts);
-    this.db
-      .update(pendingInbound)
-      .set({
-        attempts,
-        unfinishedAttempts: job.unfinishedAttempts + 1,
-        nextAttemptAt: new Date(nextAttemptAt),
-      })
-      .where(eq(pendingInbound.id, job.id))
-      .run();
-    // The retry's wake, in case this alarm never gets to schedule it.
-    await this.scheduleAlarm(nextAttemptAt);
-    this.attemptAlarmAt = nextAttemptAt;
-    await this.state.storage.sync();
-  }
-
-  /**
-   * Stores an unreadable message in a delivery's place. Its only sender is
-   * the envelope's, which is still screened: a blocked sender's goes to Spam
-   * without a notification, so unparseable mail can't get past a block.
-   */
-  private async storeFallbackInbound(job: PendingInbound, fallback: NewEmail) {
-    const sender = job.envelopeFrom ?? "";
-
-    const workspaceBlocks = sender
-      ? await workspaceBlockPatterns(this.bindings.DB).catch((error) => {
-          console.error("Could not read workspace blocks", error);
-
-          return new Map<string, number>();
-        })
-      : new Map<string, number>();
-
-    const block = sender
-      ? (workspaceBlockFor(sender, workspaceBlocks) ??
-        senderStatuses(this.state.storage.sql, [sender]).get(
-          sender.toLocaleLowerCase()
-        )?.block ??
-        null)
-      : null;
-
-    return this.insertClassifiedInboundEmail(
-      fallback,
-      { block, trusted: false },
-      null,
-      null,
-      []
-    );
-  }
-
-  /**
-   * Stores a delivery that is not parsed again as an unreadable message,
-   * with a link to its raw MIME. The delivery is backed off first, so a
-   * failure here (R2 or storage) waits its turn behind newer mail.
-   */
-  private async storeUnparsedInbound(
-    job: PendingInbound,
-    now: number,
-    reason: string
-  ) {
-    await this.recordInboundAttempt(job, now);
-
-    try {
-      // Without an answer from R2 the link is kept: a missing object only
-      // makes the download fail.
-      const raw = await this.bindings.MAIL_STORAGE.head(job.rawObjectKey).then(
-        (object) => object !== null,
-        () => true
-      );
-
-      const fallback = prepareUnprocessableInboundEmail({
-        job,
-        reason,
-        rawMimeR2Key: raw ? job.rawObjectKey : null,
-      });
-
-      const stored = await this.storeFallbackInbound(job, fallback);
-
-      if (!stored) {
-        throw new Error("Unparsed inbound fallback was not persisted");
-      }
-
-      await this.finishStoredInbound(job, stored, now, true, null);
-      console.error(`Stored fallback for unparsed inbound delivery ${job.id}`);
-    } catch (error) {
-      console.error(
-        `Could not store unparsed inbound delivery ${job.id}`,
-        error
-      );
-    }
-  }
-
-  private async processObjectDeletionJobs(now: number) {
-    const jobs = this.db
-      .select()
-      .from(pendingObjectDeletions)
-      .where(lte(pendingObjectDeletions.nextAttemptAt, new Date(now)))
-      .orderBy(asc(pendingObjectDeletions.nextAttemptAt))
-      .limit(OBJECT_DELETION_ALARM_BATCH_SIZE)
-      .all();
-
-    if (!jobs.length) return;
-    const objectKeys = jobs.map((job) => job.objectKey);
-    const referencedObjectKeys = this.referencedObjectKeys(objectKeys, []);
-
-    const retainedKeys = objectKeys.filter((key) =>
-      referencedObjectKeys.has(key)
-    );
-
-    if (retainedKeys.length) {
-      this.db
-        .delete(pendingObjectDeletions)
-        .where(inArray(pendingObjectDeletions.objectKey, retainedKeys))
-        .run();
     }
 
-    // Raw copies the mail archive doesn't have yet stay until it does.
-    const awaitingArchive = await keysAwaitingArchive(
-      this.bindings,
-      objectKeys.filter((key) => !referencedObjectKeys.has(key))
-    ).catch(() => new Set(objectKeys));
+    await this.scheduleRemainingWork();
 
-    for (const key of awaitingArchive) {
-      this.db
-        .update(pendingObjectDeletions)
-        .set({ nextAttemptAt: new Date(now + ARCHIVE_WAIT_MS) })
-        .where(eq(pendingObjectDeletions.objectKey, key))
-        .run();
-    }
-
-    const deletableJobs = jobs.filter(
-      (job) =>
-        !referencedObjectKeys.has(job.objectKey) &&
-        !awaitingArchive.has(job.objectKey)
-    );
-
-    if (!deletableJobs.length) return;
-    const deletableKeys = deletableJobs.map((job) => job.objectKey);
-
-    try {
-      await this.bindings.MAIL_STORAGE.delete(deletableKeys);
-      this.db
-        .delete(pendingObjectDeletions)
-        .where(inArray(pendingObjectDeletions.objectKey, deletableKeys))
-        .run();
-    } catch (error) {
-      for (const job of deletableJobs) {
-        const attempts = job.attempts + 1;
-        this.db
-          .update(pendingObjectDeletions)
-          .set({
-            attempts,
-            nextAttemptAt: new Date(now + retryDelay(attempts)),
-          })
-          .where(eq(pendingObjectDeletions.objectKey, job.objectKey))
-          .run();
-      }
-
-      console.error("Could not delete permanent message objects", error);
-    }
+    if (failures[0]) throw failures[0].error;
   }
 
-  /** When the earliest pending job (inbound, object deletion, Office preview) is due, or null. */
+  /** When the earliest background work is due, or null. */
   private nextDueWork() {
-    const nextInbound = this.db
-      .select({ nextAttemptAt: pendingInbound.nextAttemptAt })
-      .from(pendingInbound)
-      .orderBy(asc(pendingInbound.nextAttemptAt))
-      .limit(1)
-      .all()[0];
+    const due = this.backgroundWork().flatMap((work) => {
+      const at = work.nextDue();
 
-    const nextObjectDeletion = this.db
-      .select({ nextAttemptAt: pendingObjectDeletions.nextAttemptAt })
-      .from(pendingObjectDeletions)
-      .orderBy(asc(pendingObjectDeletions.nextAttemptAt))
-      .limit(1)
-      .all()[0];
+      return at === null ? [] : [at];
+    });
 
-    const officePreviewAttempt = nextOfficePreviewAttempt(
-      this.state.storage.sql
-    );
-
-    const retentionAt = this.nextRetentionAt();
-
-    const attemptTimes = [
-      nextInbound,
-      nextObjectDeletion,
-      ...(retentionAt === null
-        ? []
-        : [{ nextAttemptAt: new Date(retentionAt) }]),
-      ...(officePreviewAttempt === undefined
-        ? []
-        : [{ nextAttemptAt: new Date(officePreviewAttempt) }]),
-    ].flatMap((job) => (job ? [job.nextAttemptAt.getTime()] : []));
-
-    return attemptTimes.length > 0 ? Math.min(...attemptTimes) : null;
+    return due.length > 0 ? Math.min(...due) : null;
   }
 
   /**
@@ -3639,144 +1439,8 @@ export class MailboxDO extends DurableObject<Env> {
     }
   }
 
-  private async deliverOutgoing(id: string) {
-    const message = this.getEmail(id);
-
-    if (
-      !message ||
-      message.direction !== "outgoing" ||
-      message.transportState !== "unconfirmed"
-    ) {
-      throw new Error("Unconfirmed outgoing message was not found");
-    }
-
-    let delivery: Awaited<ReturnType<typeof prepareOutboundDelivery>>;
-
-    try {
-      delivery = await prepareOutboundDelivery(this.bindings, message);
-    } catch (error) {
-      this.updateTransport(message.id, {
-        state: "failed",
-        error: errorMessage(error),
-      });
-      const failed = this.getEmail(id);
-
-      if (!failed) {
-        throw new Error("Failed message was not persisted", { cause: error });
-      }
-
-      return failed;
-    }
-
-    try {
-      const mailboxId = this.state.id.name ?? "unknown-mailbox";
-
-      const result = await sendArchived(
-        this.bindings,
-        {
-          id: message.id,
-          mailboxId,
-          rawKey: rawMessageKey(mailboxId, message.id),
-        },
-        delivery
-      );
-
-      this.updateTransport(message.id, {
-        state: "submitted",
-        messageIdHeader: result.messageId,
-        error: null,
-      });
-
-      // The message as sent: what backups, JMAP and the archive read.
-      if (result.rawKey) {
-        this.db
-          .update(emails)
-          .set({ rawMimeR2Key: result.rawKey })
-          .where(eq(emails.id, message.id))
-          .run();
-      }
-    } catch (error) {
-      this.updateTransport(message.id, {
-        state: "unconfirmed",
-        error: errorMessage(error),
-      });
-    }
-
-    const delivered = this.getEmail(id);
-
-    if (!delivered) throw new Error("Submitted message was not persisted");
-
-    return delivered;
-  }
-
-  /** Permanently deletes one batch from Trash or Spam; callers repeat while `remaining > 0`. */
-  async emptyFolder(state: RetentionFolder) {
-    const ids = this.db
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(eq(conversations.mailboxState, state))
-      .orderBy(asc(conversations.timelineAt))
-      .limit(RETENTION_BATCH_SIZE)
-      .all()
-      .map((row) => row.id);
-
-    const result = ids.length
-      ? await this.permanentlyDeleteConversations(ids, state)
-      : { deletedCount: 0 };
-
-    const remaining =
-      this.db
-        .select({ count: sql<number>`count(*)` })
-        .from(conversations)
-        .where(eq(conversations.mailboxState, state))
-        .all()[0]?.count ?? 0;
-
-    return { deleted: result.deletedCount, remaining };
-  }
-
-  private async processRetention(now: number) {
-    for (const { state, ms } of retentionRules(this.bindings)) {
-      const expired = this.db
-        .select({ id: conversations.id })
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.mailboxState, state),
-            lte(conversations.stateChangedAt, new Date(now - ms))
-          )
-        )
-        .orderBy(asc(conversations.stateChangedAt))
-        .limit(RETENTION_BATCH_SIZE)
-        .all()
-        .map((row) => row.id);
-
-      if (expired.length) {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- Trash then Spam, one bounded batch each
-        await this.permanentlyDeleteConversations(expired, state);
-      }
-    }
-  }
-
-  /** When the oldest Trash or Spam conversation reaches its retention limit. */
-  private nextRetentionAt() {
-    const due = retentionRules(this.bindings).flatMap(({ state, ms }) => {
-      const oldest = this.db
-        .select({ at: conversations.stateChangedAt })
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.mailboxState, state),
-            isNotNull(conversations.stateChangedAt)
-          )
-        )
-        .orderBy(asc(conversations.stateChangedAt))
-        .limit(1)
-        .all()[0]?.at;
-
-      return oldest ? [oldest.getTime() + ms] : [];
-    });
-
-    return due.length > 0 ? Math.min(...due) : null;
+  emptyFolder(state: RetentionFolder) {
+    return mailboxStorage.emptyFolder(this.context, state);
   }
 
   /**
@@ -3784,7 +1448,7 @@ export class MailboxDO extends DurableObject<Env> {
    * Only moves the alarm earlier, so it can run beside `scheduleRemainingWork`.
    */
   private scheduleRetention() {
-    const at = this.nextRetentionAt();
+    const at = mailboxStorage.nextRetentionAt(this.context);
 
     if (at === null) return;
     this.state.waitUntil(
@@ -3792,7 +1456,7 @@ export class MailboxDO extends DurableObject<Env> {
     );
   }
 
-  getAutoReply(): AutoReplySettings | null {
+  getAutoReply() {
     return autoReplies.getAutoReply(this.context);
   }
 
@@ -3832,7 +1496,8 @@ export class MailboxDO extends DurableObject<Env> {
       .select({ email: emails, mailboxState: conversations.mailboxState })
       .from(emails)
       .leftJoin(conversations, eq(conversations.id, emails.conversationId))
-      .where(inArray(emails.messageIdHeader, candidates))
+      // One bound list: In-Reply-To and References can name 200 ids together.
+      .where(inJsonList(emails.messageIdHeader, candidates))
       .orderBy(desc(emails.timelineAt))
       .all();
 

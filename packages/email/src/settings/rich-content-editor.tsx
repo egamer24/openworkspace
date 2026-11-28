@@ -1,7 +1,9 @@
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { MAX_RICH_IMAGE_BYTES } from "../../shared/rich-content";
 import type { RichImage } from "../../shared/rich-content";
+import { ComposerAttachmentList } from "../mail/composer-attachment-list";
 import { ComposerEditor } from "../mail/composer-editor";
 import type { ComposerEditorHandle } from "../mail/composer-editor";
 import { useComposerSession } from "../mail/composer-session";
@@ -24,7 +26,7 @@ export type RichContentValue = {
 };
 
 export type RichContentEditorHandle = {
-  /** The content to save; throws while an image is still uploading. */
+  /** The content to save once all its images have uploaded. */
   value: () => RichContentValue;
 };
 
@@ -43,8 +45,8 @@ export const RichContentEditor = forwardRef<
     label: string;
     placeholder: string;
     disabled: boolean;
-    /** Called on every edit. */
-    onEdit: () => void;
+    /** The editor's HTML after each edit (debounced), for a form field. */
+    onChange: (html: string) => void;
     onSubmitShortcut?: () => void;
   }
 >(function RichContentEditor(
@@ -55,14 +57,19 @@ export const RichContentEditor = forwardRef<
     label,
     placeholder,
     disabled,
-    onEdit,
+    onChange,
     onSubmitShortcut,
   },
   ref
 ) {
   const editor = useRef<ComposerEditorHandle>(null);
   const inlineFileInput = useRef<HTMLInputElement>(null);
-  const { session } = useComposerSession(uploadMailboxId ?? "");
+  const { session, snapshot } = useComposerSession(uploadMailboxId ?? "");
+
+  const unfinishedImages = snapshot.assets.filter(
+    (asset) =>
+      snapshot.documentAssetIds.has(asset.id) && asset.status !== "uploaded"
+  );
 
   // oxlint-disable-next-line react/hook-use-state -- read once, when the editor is created; nothing sets it
   const [initialHtml] = useState(() =>
@@ -77,11 +84,14 @@ export const RichContentEditor = forwardRef<
     value: () => {
       const content = editor.current?.content();
 
-      const uploading = session
-        .documentAssets()
-        .some((asset) => asset.status !== "uploaded");
+      const assets = session.documentAssets();
+      const failed = assets.find((asset) => asset.status === "error");
 
-      if (!content || uploading) {
+      if (failed) {
+        throw new Error(`Retry or remove ${failed.filename} before saving`);
+      }
+
+      if (!content || assets.some((asset) => asset.status === "uploading")) {
         throw new Error("Wait for images to finish uploading");
       }
 
@@ -113,7 +123,18 @@ export const RichContentEditor = forwardRef<
       return;
     }
 
-    const assets = session.addFiles(files, "inline");
+    const oversized = files.filter((file) => file.size > MAX_RICH_IMAGE_BYTES);
+
+    if (oversized.length) {
+      toast.error(
+        `Images are limited to 1 MB each: ${oversized.map((file) => file.name).join(", ")}`
+      );
+    }
+
+    const assets = session.addFiles(
+      files.filter((file) => file.size <= MAX_RICH_IMAGE_BYTES),
+      "inline"
+    );
 
     if (assets) editor.current?.insertAssets(assets, position);
   }
@@ -126,7 +147,7 @@ export const RichContentEditor = forwardRef<
         initialHtml={initialHtml}
         label={label}
         placeholder={placeholder}
-        onChange={onEdit}
+        onChange={(content) => onChange(content.editorHtml ?? content.bodyHtml)}
         onAssetsChange={session.setDocumentAssetIds}
         onAddInlineFiles={addImages}
         onAddAttachmentFiles={() => {
@@ -136,6 +157,13 @@ export const RichContentEditor = forwardRef<
         onSubmitShortcut={() => onSubmitShortcut?.()}
         dragging={false}
         disabled={disabled}
+      />
+      <ComposerAttachmentList
+        uploads={unfinishedImages}
+        progress={session.progress}
+        disabled={disabled}
+        onRemove={(asset) => editor.current?.removeAsset(asset.id)}
+        onRetry={(asset) => void session.retry(asset.id)}
       />
       <input
         ref={inlineFileInput}

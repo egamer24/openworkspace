@@ -96,17 +96,11 @@ const memory = new Map<string, { intel: IpIntel; expiresAt: number }>();
  * Isolate memory first, then the colo-local Cache API under a synthetic URL.
  * Both are best effort: a failing cache never fails ingestion.
  */
-export function defaultIntelCache(): IntelCache {
+export function defaultIntelCache() {
   const request = (ip: string) =>
     new Request(`${CACHE_ORIGIN}/ip/v1/${encodeURIComponent(ip)}`);
 
-  const open = async () => {
-    try {
-      return await caches.open("openworkspace:sender-intel");
-    } catch {
-      return null;
-    }
-  };
+  const open = () => caches.open("openworkspace:sender-intel");
 
   return {
     async get(ip) {
@@ -115,7 +109,7 @@ export function defaultIntelCache(): IntelCache {
       if (hit && hit.expiresAt > Date.now()) return hit.intel;
 
       try {
-        const response = await (await open())?.match(request(ip));
+        const response = await (await open()).match(request(ip));
 
         if (!response) return null;
         const cached = IpIntelSchema.safeParse(await response.json());
@@ -137,7 +131,7 @@ export function defaultIntelCache(): IntelCache {
       try {
         await (
           await open()
-        )?.put(
+        ).put(
           request(ip),
           Response.json(intel, {
             headers: { "cache-control": `max-age=${ttlSeconds}` },
@@ -147,10 +141,10 @@ export function defaultIntelCache(): IntelCache {
         // Best effort only.
       }
     },
-  };
+  } satisfies IntelCache;
 }
 
-function skippedIpIntel(status: LookupStatus): IpIntel {
+function skippedIpIntel(status: LookupStatus) {
   return {
     ptr: { status, names: [], confirmed: null, fcrdns: null, generic: null },
     network: {
@@ -161,7 +155,7 @@ function skippedIpIntel(status: LookupStatus): IpIntel {
       country: null,
       registry: null,
     },
-  };
+  } satisfies IpIntel;
 }
 
 /** Resolves to `fallback` once the deadline passes, even if the work ignores the abort signal. */
@@ -169,8 +163,8 @@ function withDeadline<T>(
   work: Promise<T>,
   signal: AbortSignal,
   fallback: () => T
-): Promise<T> {
-  return new Promise((resolve) => {
+) {
+  return new Promise<T>((resolve) => {
     const onAbort = () => resolve(fallback());
 
     if (signal.aborted) {
@@ -216,7 +210,7 @@ export async function collectSenderIntel(input: {
   cache?: IntelCache;
   budgetMs?: number;
   now?: number;
-}): Promise<SenderIntel> {
+}) {
   const now = input.now ?? Date.now();
   const signal = AbortSignal.timeout(input.budgetMs ?? SENDER_INTEL_BUDGET_MS);
 
@@ -315,7 +309,7 @@ export async function collectSenderIntel(input: {
     heloMatchesPtr: heloMatchesPtr(auth?.helo ?? null, ipIntel.ptr),
     spamhaus,
     bimi,
-  };
+  } satisfies SenderIntel;
 }
 
 /** Lazy fills skip persisting a result where every attempted lookup failed. */
@@ -335,9 +329,7 @@ export function senderIntelWorthStoring(intel: SenderIntel) {
 }
 
 /** A message's stored sender intelligence, or null when absent or of another version. */
-export function storedSenderIntel(
-  value: SenderIntel | null | undefined
-): SenderIntel | null {
+export function storedSenderIntel(value: SenderIntel | null | undefined) {
   const parsed = SenderIntelSchema.safeParse(value);
 
   return parsed.success ? parsed.data : null;

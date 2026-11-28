@@ -1,4 +1,5 @@
 import type { TestHook } from "@open-workspace/core/testing/worker";
+import { jmapRoutes } from "@open-workspace/email/worker/jmap/routes.ts";
 import { prepareOutboundDelivery } from "@open-workspace/email/worker/mail/outbound-delivery.ts";
 import { signRemoteToken } from "@open-workspace/email/worker/mail/remote-token.ts";
 import { discardComposerUploads } from "@open-workspace/email/worker/mail/uploads.ts";
@@ -27,6 +28,46 @@ export const hooks = {
     url: string,
     now: number
   ) => signRemoteToken(env.MAIL_REMOTE_KEY, userId, mailboxId, url, now),
+  /**
+   * A JMAP upload of `size` bytes with no Content-Length, streamed a MiB at
+   * a time: its answer, and how many bytes the Worker read of it.
+   */
+  "worker.streamedJmapUpload": async (
+    { env, ctx },
+    input: { origin: string; token: string; accountId: string; size: number }
+  ) => {
+    const chunk = 1024 * 1024;
+    let read = 0;
+
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (read >= input.size) {
+          controller.close();
+
+          return;
+        }
+
+        const bytes = new Uint8Array(Math.min(chunk, input.size - read));
+        read += bytes.byteLength;
+        controller.enqueue(bytes);
+      },
+    });
+
+    const response = await jmapRoutes.fetch(
+      new Request(`${input.origin}/jmap/upload/${input.accountId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${input.token}`,
+          "content-type": "application/octet-stream",
+        },
+        body,
+      }),
+      env,
+      ctx
+    );
+
+    return { status: response.status, read, body: await response.text() };
+  },
   /** Discards composer uploads that were never sent. */
   "worker.discardComposerUploads": async (
     { env },

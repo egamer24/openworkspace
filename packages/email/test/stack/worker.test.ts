@@ -56,7 +56,7 @@ async function settleInbound(
 function waitFor(assertion: () => Promise<void>, timeout = 2000) {
   const deadline = Date.now() + timeout;
 
-  const attempt = async (): Promise<void> => {
+  const attempt = async () => {
     try {
       await assertion();
     } catch (error) {
@@ -469,13 +469,11 @@ describe("mail worker", () => {
         method: "PATCH",
         headers: { cookie, "content-type": "application/json" },
         body: JSON.stringify({
-          name: "Support",
-          slug: "support",
-          description: null,
-          members: [
-            { userId: adminId, canSend: true },
-            { userId: invitationBody.accessLink.userId, canSend: false },
-          ],
+          members: {
+            added: [
+              { userId: invitationBody.accessLink.userId, canSend: false },
+            ],
+          },
         }),
       })
     );
@@ -968,6 +966,7 @@ describe("mail worker", () => {
     const storedReply = await mailbox.getEmail(replyBody.messageId);
     expect(storedReply).toMatchObject({
       conversationId: inboundMessage.conversationId,
+      quotedText: null,
       inReplyToJson: ["<alarm-inbound@example.net>"],
       referencesJson: ["<alarm-inbound@example.net>"],
     });
@@ -1002,33 +1001,36 @@ describe("mail worker", () => {
       new TextEncoder().encode("alarm attachment"),
       { httpMetadata: { contentType: "text/plain" } }
     );
-    await mailbox.submitOutgoing({
-      id: outboundMessageId,
-      requestFingerprint: "alarm-outbound-request",
-      conversationId: "conv_alarm_outbound",
-      direction: "outgoing",
-      fromJson: [{ address: "admin@example.test", name: "Test Admin" }],
-      toJson: [{ address: "recipient@example.net", name: null }],
-      subject: "Alarm outbound",
-      preview: "Outbound alarm body",
-      bodyText: "Outbound alarm body",
-      attachmentsJson: [
-        {
-          id: "att_alarm",
-          r2Key: outboundAttachmentKey,
-          filename: "alarm.txt",
-          contentType: "text/plain",
-          size: 16,
-          contentId: null,
-          disposition: "attachment",
-          delivery: "attached",
-          downloadTokenHash: null,
-          downloadExpiresAt: null,
-        },
-      ],
-      timelineAt: timestamp,
-      transportState: "unconfirmed",
-    });
+    await mailbox.submitOutgoing(
+      {
+        id: outboundMessageId,
+        requestFingerprint: "alarm-outbound-request",
+        conversationId: "conv_alarm_outbound",
+        direction: "outgoing",
+        fromJson: [{ address: "admin@example.test", name: "Test Admin" }],
+        toJson: [{ address: "recipient@example.net", name: null }],
+        subject: "Alarm outbound",
+        preview: "Outbound alarm body",
+        bodyText: "Outbound alarm body",
+        attachmentsJson: [
+          {
+            id: "att_alarm",
+            r2Key: outboundAttachmentKey,
+            filename: "alarm.txt",
+            contentType: "text/plain",
+            size: 16,
+            contentId: null,
+            disposition: "attachment",
+            delivery: "attached",
+            downloadTokenHash: null,
+            downloadExpiresAt: null,
+          },
+        ],
+        timelineAt: timestamp,
+        transportState: "unconfirmed",
+      },
+      "usr_test"
+    );
     const outboundMessage = await mailbox.getEmail(outboundMessageId);
     expect(outboundMessage?.transportState).toBe("submitted");
     expect(outboundMessage?.timelineAt).toEqual(timestamp);
@@ -1053,49 +1055,66 @@ describe("mail worker", () => {
       "the unconfirmed message is stored"
     );
 
-    const idempotentReplay = await mailbox.submitOutgoing(unconfirmedMessage);
+    const idempotentReplay = await mailbox.submitOutgoing(
+      unconfirmedMessage,
+      "usr_test"
+    );
+
     expect(idempotentReplay).toMatchObject({
       outcome: "existing",
       email: { transportState: "unconfirmed" },
     });
-    const resentMessage = await mailbox.resendOutgoing(unconfirmedMessageId);
-    expect(resentMessage?.transportState).toBe("submitted");
+
+    // Sent again twice at once (a double click): it goes out once.
+    const resent = await Promise.all([
+      mailbox.resendOutgoing(unconfirmedMessageId, "http://example.test"),
+      mailbox.resendOutgoing(unconfirmedMessageId, "http://example.test"),
+    ]);
+
+    expect(resent.filter(Boolean)).toEqual([
+      expect.objectContaining({ transportState: "submitted" }),
+    ]);
 
     const failedMessageId = "msg_failed_outbound";
 
-    const failedSubmission = await mailbox.submitOutgoing({
-      id: failedMessageId,
-      requestFingerprint: "failed-outbound-request",
-      conversationId: "conv_alarm_outbound",
-      direction: "outgoing",
-      fromJson: [{ address: "admin@example.test", name: "Test Admin" }],
-      toJson: [{ address: "recipient@example.net", name: null }],
-      subject: "Failed outbound preparation",
-      preview: "Missing attachment",
-      bodyText: "Missing attachment",
-      attachmentsJson: [
-        {
-          id: "att_missing",
-          r2Key: "missing/outbound-attachment",
-          filename: "missing.txt",
-          contentType: "text/plain",
-          size: 1,
-          contentId: null,
-          disposition: "attachment",
-          delivery: "attached",
-          downloadTokenHash: null,
-          downloadExpiresAt: null,
-        },
-      ],
-      timelineAt: new Date(),
-      transportState: "unconfirmed",
-    });
+    const failedSubmission = await mailbox.submitOutgoing(
+      {
+        id: failedMessageId,
+        requestFingerprint: "failed-outbound-request",
+        conversationId: "conv_alarm_outbound",
+        direction: "outgoing",
+        fromJson: [{ address: "admin@example.test", name: "Test Admin" }],
+        toJson: [{ address: "recipient@example.net", name: null }],
+        subject: "Failed outbound preparation",
+        preview: "Missing attachment",
+        bodyText: "Missing attachment",
+        attachmentsJson: [
+          {
+            id: "att_missing",
+            r2Key: "missing/outbound-attachment",
+            filename: "missing.txt",
+            contentType: "text/plain",
+            size: 1,
+            contentId: null,
+            disposition: "attachment",
+            delivery: "attached",
+            downloadTokenHash: null,
+            downloadExpiresAt: null,
+          },
+        ],
+        timelineAt: new Date(),
+        transportState: "unconfirmed",
+      },
+      "usr_test"
+    );
 
     expect(failedSubmission.email).toMatchObject({
       transportState: "failed",
       transportError: "Attachment missing.txt is missing",
     });
-    expect(await mailbox.resendOutgoing(failedMessageId)).toMatchObject({
+    expect(
+      await mailbox.resendOutgoing(failedMessageId, "http://example.test")
+    ).toMatchObject({
       transportState: "failed",
     });
 
@@ -1397,6 +1416,9 @@ describe("mail worker", () => {
 
     expect(await archivedConversation.json()).toMatchObject({
       mailboxState: "archive",
+      messages: expect.arrayContaining([
+        expect.objectContaining({ id: replyBody.messageId, isRead: true }),
+      ]),
     });
 
     const restoreConversation = await worker.fetch(

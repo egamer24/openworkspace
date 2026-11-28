@@ -1,4 +1,10 @@
+import { createDb } from "@open-workspace/core/module";
+import { and, count, eq, sql } from "drizzle-orm";
+
+import { mailboxCounts } from "../db/schema";
 import { systemFolderPredicate } from "./folder-model";
+import { emails, conversations, emailReadStates } from "./schema";
+import type { MailboxDatabase } from "./support";
 
 /**
  * A mailbox's inbox counts as D1 keeps them (see `mailboxCounts` in
@@ -10,36 +16,50 @@ export type InboxCounts = {
   readCounts: Map<string, number>;
 };
 
-const INBOX = systemFolderPredicate("inbox", "c");
+const incomingInbox = and(
+  eq(emails.direction, "incoming"),
+  sql.raw(systemFolderPredicate("inbox", "conversations"))
+);
 
 /** The inbox counts from the mailbox's own SQLite. */
-export function readInboxCounts(sql: SqlStorage): InboxCounts {
-  const incoming = sql
-    .exec<{ incoming_count: number }>(`
-    select count(*) as incoming_count
-    from emails message
-    join conversations c on c.id = message.conversation_id
-    where message.direction = 'incoming' and ${INBOX}
-  `)
-    .one();
+export function readInboxCounts(db: MailboxDatabase) {
+  const [incoming] = db
+    .select({ total: count() })
+    .from(emails)
+    .innerJoin(conversations, eq(conversations.id, emails.conversationId))
+    .where(incomingInbox)
+    .all();
 
-  const reads = sql
-    .exec<{ user_id: string; read_count: number }>(`
-    select read_state.user_id, count(*) as read_count
-    from email_read_states read_state
-    join emails message on message.id = read_state.email_id
-    join conversations c on c.id = message.conversation_id
-    where message.direction = 'incoming' and ${INBOX}
-    group by read_state.user_id
-  `)
-    .toArray();
+  const reads = db
+    .select({ userId: emailReadStates.userId, total: count() })
+    .from(emailReadStates)
+    .innerJoin(emails, eq(emails.id, emailReadStates.emailId))
+    .innerJoin(conversations, eq(conversations.id, emails.conversationId))
+    .where(incomingInbox)
+    .groupBy(emailReadStates.userId)
+    .all();
 
   return {
-    incomingCount: Number(incoming.incoming_count),
-    readCounts: new Map(
-      reads.map((row) => [row.user_id, Number(row.read_count)])
-    ),
+    incomingCount: incoming.total,
+    readCounts: new Map(reads.map((row) => [row.userId, row.total])),
   };
+}
+
+/** A web-visible change outside the inbox still advances the version clients compare. */
+export async function advanceInboxCountsVersion(
+  binding: D1Database,
+  mailboxId: string,
+  version: number
+) {
+  const session = binding.withSession("first-primary");
+
+  const result = await createDb(session)
+    .update(mailboxCounts)
+    .set({ version, updatedAt: new Date() })
+    .where(eq(mailboxCounts.mailboxId, mailboxId))
+    .run();
+
+  return result.meta.changes ? { bookmark: session.getBookmark() } : null;
 }
 
 /**

@@ -48,6 +48,8 @@ export type ConversationSummary =
 
 export type MessageDetail = ConversationResponse["messages"][number];
 
+export type ReplySource = NonNullable<ConversationResponse["replyDraftSource"]>;
+
 export type MessageAttachment = MessageDetail["attachments"][number];
 
 export type Folder = string;
@@ -58,4 +60,6 @@ export type MailRule = SuccessfulResponse<
   Awaited<ReturnType<MailRulesRoute["$get"]>>
 >["rules"][number];
 
-export type MailRuleInput = Parameters<MailRulesRoute["$post"]>[0]["json"];
+export type MailRuleInput = Parameters<
+  MailRulesRoute[":ruleId"]["$put"]
+>[0]["json"];

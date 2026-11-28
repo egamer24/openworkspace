@@ -114,7 +114,7 @@ export function deliveryFacts(input: {
   workspaceDomains: readonly string[];
   /** Whether earlier mail to the addressee already reached this mailbox from several senders. */
   isKnownAddressee: (address: string) => boolean;
-}): DeliveryFacts {
+}) {
   const addressedTo = addressedElsewhere(input);
 
   return {

@@ -1,9 +1,12 @@
-import { z } from "zod";
+import { waitUntil } from "cloudflare:workers";
 
 import { mailboxStub } from "../mailbox";
-import type { JmapAccount } from "./methods";
-import { stateChange } from "./push";
-import { wantsMailChanges } from "./push-types";
+import type { JmapAccount } from "./method-core";
+import {
+  jmapStateSocketMessage,
+  stateChange,
+  wantsMailChanges,
+} from "./push-types";
 import type { StateChange } from "./push-types";
 
 /** How often a stream re-checks its token and accounts when the client asked for no pings. */
@@ -11,7 +14,6 @@ const AUTHORIZATION_CHECK_SECONDS = 300;
 const MIN_PING_SECONDS = 30;
 
 /** A mailbox sends its new JMAP state, a counter, as a text message. */
-const mailboxStateMessage = z.string();
 
 /** RFC 8620 §7.3: the ping a stream sends at the interval the client asked for. */
 type Ping = { "@type": "Ping"; interval: number };
@@ -36,7 +38,6 @@ export async function jmapEventStream(input: {
    * taken away) it closes and the client reconnects with the new set.
    */
   currentAccounts: () => Promise<JmapAccount[]>;
-  defer: (task: Promise<unknown>) => void;
   /** How often to re-check; tests shorten it. Defaults to the ping interval, or five minutes. */
   checkEveryMs?: number;
 }) {
@@ -60,7 +61,7 @@ export async function jmapEventStream(input: {
   let timer: ReturnType<typeof setInterval> | undefined;
   let closed = false;
   let finished!: () => void;
-  input.defer(
+  waitUntil(
     new Promise<void>((resolve) => {
       finished = resolve;
     })
@@ -111,7 +112,7 @@ export async function jmapEventStream(input: {
       socket.accept();
       sockets.push(socket);
       socket.addEventListener("message", (message) => {
-        const state = mailboxStateMessage.safeParse(message.data);
+        const state = jmapStateSocketMessage.safeParse(message.data);
 
         if (!state.success) return;
         event("state", stateChange({ [account.id]: state.data }));

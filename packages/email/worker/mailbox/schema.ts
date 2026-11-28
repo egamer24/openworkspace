@@ -23,6 +23,7 @@ import type {
   StoredAttachment,
   StoredEmailAuthentication,
 } from "./model";
+import type { SpamUndoReceipt } from "./spam-undo";
 
 /**
  * Only custom classification folders are stored. Inbox, Sent, Archive, Spam,
@@ -168,6 +169,8 @@ export const emails = sqliteTable(
     quotedText: text("quoted_text"),
     bodyHtmlR2Key: text("body_html_r2_key"),
     rawMimeR2Key: text("raw_mime_r2_key"),
+    rawSize: integer("raw_size"),
+    sentAt: integer("sent_at", { mode: "timestamp_ms" }),
     /** Header-derived sender authentication for incoming mail. */
     authenticationResultsJson: text("authentication_results_json", {
       mode: "json",
@@ -339,6 +342,23 @@ export const senderFeedback = sqliteTable(
   ]
 );
 
+/**
+ * What Undo puts back after someone reports spam or rescues mail from it:
+ * the filing and sender state before and after. Kept until `expiresAt`.
+ */
+export const spamUndoReceipts = sqliteTable(
+  "spam_undo_receipts",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    receipt: text("receipt", { mode: "json" })
+      .$type<SpamUndoReceipt>()
+      .notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("spam_undo_receipts_expires_at_idx").on(table.expiresAt)]
+);
+
 /** Latest unsubscribe attempt per list (List-Id, else the From organizational domain). */
 export const unsubscriptions = sqliteTable("unsubscriptions", {
   listKey: text("list_key").primaryKey(),
@@ -456,6 +476,10 @@ export const drafts = sqliteTable(
     kind: text("kind", { enum: ["compose", "reply", "forward"] }).notNull(),
     /** The message replied to or forwarded. */
     sourceEmailId: text("source_email_id"),
+    /** Null forwards all source files; an empty selection forwards none. */
+    forwardedAttachmentIds: text("forwarded_attachment_ids", {
+      mode: "json",
+    }).$type<string[]>(),
     /** Its conversation, where a reply draft reopens. */
     conversationId: text("conversation_id"),
     replyMode: text("reply_mode", { enum: replyActionModes }),
@@ -541,7 +565,7 @@ export type Draft = typeof drafts.$inferSelect;
  * reads (migration 0008). `seq` orders them and is the JMAP state;
  * `user_id` limits a row to one person (their drafts, their read state).
  * Old rows are pruned; a state from before the oldest left can't be
- * answered (jmap-store.ts, jmapChanges).
+ * answered (jmap-change-log.ts, jmapChanges).
  */
 export const jmapChanges = sqliteTable(
   "jmap_changes",

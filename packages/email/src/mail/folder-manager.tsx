@@ -15,6 +15,7 @@ import {
   TabsTrigger,
   TooltipProvider,
   responseJson,
+  usePrefetchOnIntent,
 } from "@open-workspace/core/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -33,7 +34,7 @@ import {
   X,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 
 import {
@@ -45,7 +46,8 @@ import { mailApi } from "../lib/mail-api";
 import { BlockedSendersManager } from "./blocked-senders";
 import { FolderGlyph } from "./folder-glyph";
 import { orderedFolders } from "./mail-folders";
-import { foldersQuery } from "./mail-queries";
+import { foldersQuery, prefetchMailboxOrganization } from "./mail-queries";
+import { applyMailboxChange } from "./mail-query-cache";
 import { MailboxAiSettings } from "./mailbox-ai-settings";
 import { MailboxRules } from "./mailbox-rules";
 import { ToolbarTooltip } from "./toolbar-tooltip";
@@ -78,6 +80,7 @@ export function FolderManager({
   controlled?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
   const client = useQueryClient();
+  const intent = usePrefetchOnIntent();
 
   // Every folder but Inbox, which stays first, and Drafts, which follows
   // Sent: system folders move too, but keep their names.
@@ -89,9 +92,11 @@ export function FolderManager({
   const [ownOpen, setOwnOpen] = useState(false);
   const open = controlled ? controlled.open : ownOpen;
   const setOpen = controlled ? controlled.onOpenChange : setOwnOpen;
-  const [newName, setNewName] = useState("");
+  const createForm = useForm({ defaultValues: { name: "" } });
+  const renameForm = useForm({ defaultValues: { name: "" } });
+  const newName = useWatch({ control: createForm.control, name: "name" });
+  const editingName = useWatch({ control: renameForm.control, name: "name" });
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingName, setEditingName] = useState("");
 
   const [deleteCandidate, setDeleteCandidate] = useState<MailFolder | null>(
     null
@@ -125,9 +130,9 @@ export function FolderManager({
         })
       );
     },
-    onSuccess: async (_result, operation) => {
+    onSuccess: (_result, operation) => {
       if (operation.type === "create") {
-        setNewName("");
+        createForm.reset();
         toast.success("Folder created");
       } else if (operation.type === "rename") {
         setEditingId(null);
@@ -139,10 +144,7 @@ export function FolderManager({
         toast.success("Folder deleted; its conversations moved to Inbox");
       }
 
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ["folders", mailboxId] }),
-        client.invalidateQueries({ queryKey: ["conversations", mailboxId] }),
-      ]);
+      applyMailboxChange(client, mailboxId);
     },
     onError: async (error) => {
       toast.error(error.message);
@@ -194,19 +196,16 @@ export function FolderManager({
     },
   });
 
-  function createFolder(event: FormEvent) {
-    event.preventDefault();
-    const name = newName.trim();
+  const createFolder = createForm.handleSubmit(({ name }) => {
+    if (name.trim()) mutation.mutate({ type: "create", name: name.trim() });
+  });
 
-    if (name) mutation.mutate({ type: "create", name });
-  }
-
-  function renameFolder(event: FormEvent, folderId: string) {
-    event.preventDefault();
-    const name = editingName.trim();
-
-    if (name) mutation.mutate({ type: "rename", folderId, name });
-  }
+  const renameFolder = (folderId: string) =>
+    renameForm.handleSubmit(({ name }) => {
+      if (name.trim()) {
+        mutation.mutate({ type: "rename", folderId, name: name.trim() });
+      }
+    });
 
   // A moved row's arrow keeps focus, so the keyboard can press it again; at
   // either end, where that arrow turns off, focus goes to the other one.
@@ -264,6 +263,9 @@ export function FolderManager({
         {controlled ? null : (
           <ToolbarTooltip label="Manage folders and AI sorting" side="bottom">
             <DialogTrigger
+              {...intent((queryClient) =>
+                prefetchMailboxOrganization(queryClient, mailboxId)
+              )}
               render={
                 <Button
                   type="button"
@@ -278,7 +280,7 @@ export function FolderManager({
             </DialogTrigger>
           </ToolbarTooltip>
         )}
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent anchor="top" className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>Folders &amp; AI sorting</DialogTitle>
             <DialogDescription>
@@ -326,8 +328,7 @@ export function FolderManager({
                   aria-label="New folder name"
                   maxLength={80}
                   placeholder="New folder name"
-                  value={newName}
-                  onChange={(event) => setNewName(event.target.value)}
+                  {...createForm.register("name")}
                 />
                 <Button
                   type="submit"
@@ -355,16 +356,13 @@ export function FolderManager({
                     {editingId === folder.id ? (
                       <form
                         className="flex min-w-0 flex-1 items-center gap-2"
-                        onSubmit={(event) => renameFolder(event, folder.id)}
+                        onSubmit={renameFolder(folder.id)}
                       >
                         <Input
                           autoFocus
                           aria-label={`Rename ${folder.name}`}
                           maxLength={80}
-                          value={editingName}
-                          onChange={(event) =>
-                            setEditingName(event.target.value)
-                          }
+                          {...renameForm.register("name")}
                         />
                         <ToolbarTooltip label="Save name">
                           <Button
@@ -443,7 +441,7 @@ export function FolderManager({
                                   disabled={mutation.isPending}
                                   onClick={() => {
                                     setEditingId(folder.id);
-                                    setEditingName(folder.name);
+                                    renameForm.reset({ name: folder.name });
                                   }}
                                 >
                                   <Pencil />
@@ -490,25 +488,27 @@ export function FolderManager({
               </p>
             </TabsContent>
 
+            {/* Every tab loads as the dialog opens, so picking one never waits. */}
             <TabsContent value="blocked" className="pt-2">
               <BlockedSendersManager
                 mailboxId={mailboxId}
-                active={open && section === "blocked"}
+                active={open}
+                canOrganize={canOrganize}
               />
             </TabsContent>
 
-            <TabsContent value="rules" className="pt-2">
+            <TabsContent value="rules" keepMounted className="pt-2">
               <MailboxRules
                 mailboxId={mailboxId}
                 folders={folders}
-                active={open && section === "rules"}
+                active={open}
               />
             </TabsContent>
 
             <TabsContent value="ai" keepMounted className="space-y-4 pt-2">
               <MailboxAiSettings
                 mailboxId={mailboxId}
-                active={open && section === "ai"}
+                active={open}
                 canEdit={canOrganize}
               />
             </TabsContent>

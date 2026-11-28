@@ -4,11 +4,18 @@ import {
   AdminPanelFooter,
   AdminPanelHeader,
   Button,
+  DelayedFallback,
   Switch,
   useAuth,
+  useDelayedPending,
   responseJson,
 } from "@open-workspace/core/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Bell, BellOff, LoaderCircle, Smartphone } from "lucide-react";
 import { toast } from "sonner";
 
@@ -18,6 +25,10 @@ import {
   disableCurrentPushSubscription,
   enableCurrentPushSubscription,
 } from "../pwa/push-subscription";
+import {
+  notificationPreferencesQuery,
+  pushConfigQuery,
+} from "./settings-queries";
 
 type DeviceStatus =
   | "loading"
@@ -61,18 +72,8 @@ export function NotificationsSettings() {
   const client = useQueryClient();
   const userId = useAuth().user?.id;
 
-  const config = useQuery({
-    queryKey: ["push-config"],
-    queryFn: async () =>
-      responseJson(await mailApi.api.notifications.config.$get()),
-    staleTime: 60_000,
-  });
-
-  const preferences = useQuery({
-    queryKey: ["notification-preferences"],
-    queryFn: async () =>
-      responseJson(await mailApi.api.notifications.preferences.$get()),
-  });
+  const config = useQuery(pushConfigQuery);
+  const preferences = useQuery(notificationPreferencesQuery);
 
   const publicKey = config.data?.publicKey ?? null;
   const deviceStatusKey = ["push-device-status", userId, publicKey] as const;
@@ -80,7 +81,9 @@ export function NotificationsSettings() {
   const device = useQuery({
     queryKey: deviceStatusKey,
     enabled: Boolean(config.data?.enabled && publicKey && userId),
-    queryFn: () => currentPushRegistrationStatus(),
+    queryFn: publicKey
+      ? () => currentPushRegistrationStatus(publicKey)
+      : skipToken,
   });
 
   const enable = useMutation({
@@ -149,11 +152,18 @@ export function NotificationsSettings() {
           ? (device.data ?? "loading")
           : "unsupported";
 
+  // Checking the device is mostly quick: its spinner only shows if it isn't.
+  const deviceChecking = useDelayedPending(
+    config.isLoading || device.isFetching
+  );
+
   const devicePending =
     config.isLoading ||
     device.isFetching ||
     enable.isPending ||
     disable.isPending;
+
+  const deviceSpinner = deviceChecking || enable.isPending || disable.isPending;
 
   function handleDeviceAction() {
     if (deviceStatus === "error") {
@@ -211,7 +221,7 @@ export function NotificationsSettings() {
               }
               onClick={handleDeviceAction}
             >
-              {devicePending ? (
+              {deviceSpinner ? (
                 <LoaderCircle className="animate-spin" />
               ) : (
                 <Bell />
@@ -227,59 +237,64 @@ export function NotificationsSettings() {
             Choose which mailboxes may send you new-message notifications.
           </p>
           <div className="divide-border/70 mt-4 divide-y">
-            {preferences.isLoading ? (
-              <div className="text-muted-foreground flex items-center gap-2 py-4 text-xs">
-                <LoaderCircle className="size-4 animate-spin" /> Loading
-                mailboxes…
-              </div>
-            ) : preferences.isError ? (
-              <div className="flex items-center justify-between gap-4 py-4">
-                <p className="text-destructive text-xs">
-                  Could not load mailbox preferences.
+            <DelayedFallback
+              pending={preferences.isLoading}
+              fallback={
+                <div className="text-muted-foreground flex items-center gap-2 py-4 text-xs">
+                  <LoaderCircle className="size-4 animate-spin" /> Loading
+                  mailboxes…
+                </div>
+              }
+            >
+              {preferences.isError ? (
+                <div className="flex items-center justify-between gap-4 py-4">
+                  <p className="text-destructive text-xs">
+                    Could not load mailbox preferences.
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={preferences.isFetching}
+                    onClick={() => void preferences.refetch()}
+                  >
+                    {preferences.isFetching && (
+                      <LoaderCircle className="animate-spin" />
+                    )}
+                    Retry
+                  </Button>
+                </div>
+              ) : preferences.data?.preferences.length ? (
+                preferences.data.preferences.map((preference) => (
+                  <label
+                    key={preference.mailboxId}
+                    className="flex items-center gap-4 py-3"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">
+                        {preference.displayName}
+                      </span>
+                      <span className="text-muted-foreground block truncate text-xs">
+                        {preference.address}
+                      </span>
+                    </span>
+                    <Switch
+                      checked={preference.enabled}
+                      disabled={updatePreference.isPending}
+                      onCheckedChange={(enabled) =>
+                        updatePreference.mutate({
+                          mailboxId: preference.mailboxId,
+                          enabled,
+                        })
+                      }
+                    />
+                  </label>
+                ))
+              ) : (
+                <p className="text-muted-foreground py-4 text-xs">
+                  No mailboxes are available for notifications.
                 </p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={preferences.isFetching}
-                  onClick={() => void preferences.refetch()}
-                >
-                  {preferences.isFetching && (
-                    <LoaderCircle className="animate-spin" />
-                  )}
-                  Retry
-                </Button>
-              </div>
-            ) : preferences.data?.preferences.length ? (
-              preferences.data.preferences.map((preference) => (
-                <label
-                  key={preference.mailboxId}
-                  className="flex items-center gap-4 py-3"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">
-                      {preference.displayName}
-                    </span>
-                    <span className="text-muted-foreground block truncate text-xs">
-                      {preference.address}
-                    </span>
-                  </span>
-                  <Switch
-                    checked={preference.enabled}
-                    disabled={updatePreference.isPending}
-                    onCheckedChange={(enabled) =>
-                      updatePreference.mutate({
-                        mailboxId: preference.mailboxId,
-                        enabled,
-                      })
-                    }
-                  />
-                </label>
-              ))
-            ) : (
-              <p className="text-muted-foreground py-4 text-xs">
-                No mailboxes are available for notifications.
-              </p>
-            )}
+              )}
+            </DelayedFallback>
           </div>
         </div>
       </AdminPanelBody>

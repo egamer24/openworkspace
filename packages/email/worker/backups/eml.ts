@@ -39,16 +39,6 @@ function headerSafe(value: string) {
   return value.replaceAll(/[\r\n]+/gu, " ");
 }
 
-function base64(bytes: Uint8Array) {
-  let binary = "";
-
-  for (let index = 0; index < bytes.length; index += 0x80_00) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x80_00));
-  }
-
-  return btoa(binary);
-}
-
 /** RFC 2047 encoded words, split on code points to stay under 75 characters. */
 export function encodeHeaderWord(value: string) {
   const clean = headerSafe(value);
@@ -69,7 +59,7 @@ export function encodeHeaderWord(value: string) {
   if (chunk) words.push(chunk);
 
   return words
-    .map((word) => `=?UTF-8?B?${base64(encoder.encode(word))}?=`)
+    .map((word) => `=?UTF-8?B?${encoder.encode(word).toBase64()}?=`)
     .join(`${CRLF} `);
 }
 
@@ -83,8 +73,8 @@ function formatAddress({ address, name }: MailAddress) {
   return `${display} <${headerSafe(address)}>`;
 }
 
-function base64Lines(bytes: Uint8Array) {
-  return base64(bytes).replaceAll(/.{1,76}/gu, `$&${CRLF}`);
+export function base64Lines(bytes: Uint8Array) {
+  return bytes.toBase64().replaceAll(/.{1,76}/gu, `$&${CRLF}`);
 }
 
 function textPart(contentType: string, value: string) {
@@ -106,7 +96,9 @@ function multipart(subtype: string, boundary: string, parts: string[]) {
   ].join(CRLF);
 }
 
-function attachmentPart(attachment: EmlInput["attachments"][number]) {
+export function attachmentHeaders(
+  attachment: Omit<EmlInput["attachments"][number], "content">
+) {
   const filename = encodeHeaderWord(attachment.filename).replaceAll('"', "'");
 
   const lines = [
@@ -119,34 +111,24 @@ function attachmentPart(attachment: EmlInput["attachments"][number]) {
     lines.push(`Content-ID: <${id}>`);
   }
 
-  lines.push(
-    "Content-Transfer-Encoding: base64",
-    "",
-    base64Lines(new Uint8Array(attachment.content))
-  );
-
-  return lines.join(CRLF);
+  return [...lines, "Content-Transfer-Encoding: base64", "", ""].join(CRLF);
 }
 
-export function serializeEml(input: EmlInput): Uint8Array<ArrayBuffer> {
+type EmlFields = Omit<EmlInput, "attachments">;
+
+export function emlBody(input: EmlFields) {
   const bodies: string[] = [];
 
   if (input.text !== undefined) bodies.push(textPart("text/plain", input.text));
 
   if (input.html !== undefined) bodies.push(textPart("text/html", input.html));
 
-  let body =
-    bodies.length === 2
-      ? multipart("alternative", `ow-alt-${input.id}`, bodies)
-      : (bodies[0] ?? textPart("text/plain", ""));
+  return bodies.length === 2
+    ? multipart("alternative", `ow-alt-${input.id}`, bodies)
+    : (bodies[0] ?? textPart("text/plain", ""));
+}
 
-  if (input.attachments.length) {
-    body = multipart("mixed", `ow-mixed-${input.id}`, [
-      body,
-      ...input.attachments.map(attachmentPart),
-    ]);
-  }
-
+export function emlHeaders(input: EmlFields) {
   const headers: string[] = [];
 
   const addresses = (name: string, list: MailAddress[]) => {
@@ -183,5 +165,21 @@ export function serializeEml(input: EmlInput): Uint8Array<ArrayBuffer> {
 
   headers.push("MIME-Version: 1.0");
 
-  return encoder.encode(`${headers.join(CRLF)}${CRLF}${body}`);
+  return headers.join(CRLF) + CRLF;
+}
+
+export function serializeEml(input: EmlInput) {
+  let body = emlBody(input);
+
+  if (input.attachments.length) {
+    body = multipart("mixed", `ow-mixed-${input.id}`, [
+      body,
+      ...input.attachments.map(
+        (file) =>
+          attachmentHeaders(file) + base64Lines(new Uint8Array(file.content))
+      ),
+    ]);
+  }
+
+  return encoder.encode(emlHeaders(input) + body);
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import { createDb, mailboxes } from "@open-workspace/core/module";
+import { createDb } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
 import { eq } from "drizzle-orm";
 
@@ -17,10 +18,10 @@ import {
 useFreshWorkspace();
 
 /** Runs the Worker's queue handler on the event, as the delivery events queue hands it over. */
-async function consume(body: JsonValue) {
+async function consume(body: JsonValue, attempts = 1) {
   const { outcomes, error } = await hooks.queue(
     emailQueueRoles.deliveryEvents,
-    [{ body }]
+    [{ body, attempts }]
   );
 
   expect(error).toBeUndefined();
@@ -55,7 +56,7 @@ describe("Email Service delivery events", () => {
       id: "msg_delivery_event",
       conversationId: "conv_delivery_event",
       direction: "outgoing",
-      messageIdHeader: "cf-message-123",
+      messageIdHeader: "<cf-message-123>",
       fromJson: [{ address: "admin@example.test", name: "Admin" }],
       toJson: [{ address: "recipient@example.net", name: null }],
       subject: "Delivery event",
@@ -67,7 +68,7 @@ describe("Email Service delivery events", () => {
       id: "msg_delivery_event_copy",
       conversationId: "conv_delivery_event",
       direction: "incoming",
-      messageIdHeader: "cf-message-123",
+      messageIdHeader: "<cf-message-123>",
       fromJson: [{ address: "admin@example.test", name: "Admin" }],
       toJson: [{ address: "admin@example.test", name: null }],
       subject: "Delivery event",
@@ -112,5 +113,32 @@ describe("Email Service delivery events", () => {
         smtpCode: "250",
       }),
     ]);
+  });
+
+  it("tries an event for a send it can't find once more, then lets it go", async () => {
+    // An auto-reply is sent but never stored: no attempt will find it.
+    const event = {
+      type: "cf.email.sending.message.delivered",
+      source: { type: "email.sending", domain: "example.test" },
+      payload: {
+        eventId: "event-auto-reply-1",
+        messageId: "cf-auto-reply-1",
+        sender: "admin@example.test",
+        recipient: "someone@example.net",
+        subject: "Away",
+        terminal: true,
+        delivery: { status: "delivered" },
+      },
+      metadata: {
+        accountId: "account",
+        eventSubscriptionId: "subscription",
+        eventSchemaVersion: 1,
+        eventTimestamp: "2026-07-23T12:00:00.000Z",
+      },
+    };
+
+    // The first time it may have beaten the write that stores the send.
+    expect(await consume(event, 1)).toMatchObject({ retry: true });
+    expect(await consume(event, 2)).toMatchObject({ ack: true, retry: false });
   });
 });

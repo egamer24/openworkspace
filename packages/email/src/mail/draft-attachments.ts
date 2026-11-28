@@ -1,14 +1,13 @@
 // Kept apart from use-drafts.ts, which loads the API client, so unit tests
 // can import these.
 import { EMAIL_SERVICE_MAX_BYTES } from "../../shared/mail";
-import type { ComposerContent } from "./composer-editor-document";
+import { normalizedContentId } from "../../shared/rich-content";
+import { linkTargetSuffix } from "./composer-link-text";
 import type { ComposerAsset } from "./composer-session";
 import type { DraftContent, SavedDraft } from "./use-drafts";
 
 /** The finished uploads a composer's draft keeps. */
-export function draftAttachments(
-  assets: readonly ComposerAsset[]
-): NonNullable<DraftContent["attachments"]> {
+export function draftAttachments(assets: readonly ComposerAsset[]) {
   return assets.flatMap((asset) =>
     asset.status === "uploaded" && asset.uploadId
       ? [
@@ -34,7 +33,7 @@ export function restoredComposerAssets(
   mailboxId: string,
   draft: Pick<SavedDraft, "attachments"> | undefined,
   html: string
-): ComposerAsset[] {
+) {
   // The HTML is the browser's serialization, so the attribute reads this way.
   const shown = new Set(
     Array.from(
@@ -89,7 +88,7 @@ function textHtml(text: string) {
  * A reopened draft's editor HTML. The signature images it kept as its own
  * files become ordinary inline images of those files, so the draft no longer
  * depends on the signature as it is now. A mail app's draft has no editor
- * HTML: its HTML is taken as is, and a text-only one becomes paragraphs.
+ * HTML: its cid: images are matched to uploads, and text becomes paragraphs.
  */
 export function restoredDraftHtml(
   draft: Pick<
@@ -103,16 +102,23 @@ export function restoredDraftHtml(
   );
 
   for (const image of document.querySelectorAll<HTMLImageElement>(
-    "img[data-stored-owner]"
+    'img[data-stored-owner], img[src^="cid:" i]'
   )) {
     const contentId =
       image.dataset.cid ??
-      (image.getAttribute("src") ?? "").replace(/^cid:/u, "");
+      (image.getAttribute("src") ?? "").replace(/^cid:/iu, "");
 
-    const copy = draft.attachments.find(
-      (file) =>
-        file.storedImage?.ownerId === image.dataset.storedOwner &&
-        file.storedImage?.contentId === contentId
+    // JMAP HTML refers to inline uploads by Content-ID. The web editor
+    // bookmarks the same file by asset ID so autosave and send can retain it.
+    const owner = image.dataset.storedOwner;
+
+    const copy = draft.attachments.find((file) =>
+      owner === undefined
+        ? file.disposition === "inline" &&
+          file.contentId !== null &&
+          normalizedContentId(file.contentId) === normalizedContentId(contentId)
+        : file.storedImage?.ownerId === owner &&
+          file.storedImage.contentId === contentId
     );
 
     if (!copy) {
@@ -136,13 +142,13 @@ export function restoredDraftHtml(
  * be sent as is.
  */
 export function restoredDraftContent(
-  draft: Pick<SavedDraft, "bodyHtml" | "bodyText">,
+  draft: Pick<SavedDraft, "bodyHtml" | "bodyText" | "editorHtml">,
   html: string,
   assets: readonly ComposerAsset[]
-): ComposerContent {
+) {
   return {
     bodyHtml: draft.bodyHtml ?? "",
-    editorHtml: html,
+    editorHtml: draft.editorHtml === null ? null : html,
     bodyText: draft.bodyText,
     inlineAssetIds: assets.flatMap((asset) =>
       asset.intent === "inline" ? [asset.id] : []
@@ -158,6 +164,12 @@ export function openingText(html: string) {
 
   for (const image of document.querySelectorAll("img")) {
     image.replaceWith(image.alt);
+  }
+
+  for (const link of document.querySelectorAll("a[href]")) {
+    link.append(
+      linkTargetSuffix(link.textContent, link.getAttribute("href") ?? "")
+    );
   }
 
   return document.body.textContent;

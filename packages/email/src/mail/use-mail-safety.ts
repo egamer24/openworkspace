@@ -1,17 +1,19 @@
 import { responseJson } from "@open-workspace/core/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 
 import { mailApi } from "../lib/mail-api";
-import { scheduleMailboxRefresh } from "./mail-query-cache";
+import { blockedSendersQuery } from "./mail-queries";
+import { applyMailboxChange } from "./mail-query-cache";
 
 const blockedKey = (mailboxId: string) =>
-  ["blocked-senders", mailboxId] as const;
+  blockedSendersQuery(mailboxId).queryKey;
 
 function useMailboxRefresh() {
   const client = useQueryClient();
 
   return (mailboxId: string) => {
-    scheduleMailboxRefresh(client, mailboxId);
+    applyMailboxChange(client, mailboxId);
     void client.invalidateQueries({ queryKey: blockedKey(mailboxId) });
     void client.invalidateQueries({
       queryKey: ["recipient-suggestions", mailboxId],
@@ -54,51 +56,30 @@ export function useReportMessage() {
   });
 }
 
-export function useBulkReport() {
-  const refresh = useMailboxRefresh();
-
-  return useMutation({
-    mutationFn: async (input: {
-      mailboxId: string;
-      conversationIds: string[];
-    }) =>
-      responseJson(
-        await mailApi.api.mail.conversations.report.$post({
-          query: { mailboxId: input.mailboxId },
-          json: { conversationIds: input.conversationIds },
-        })
-      ),
-    onSuccess: (_result, { mailboxId }) => refresh(mailboxId),
-  });
+export function undoSpamDecision(mailboxId: string, undoId: string) {
+  return mailApi.api.mail.conversations["undo-spam"]
+    .$post({ query: { mailboxId }, json: { undoId } })
+    .then(responseJson);
 }
 
-export function useNotSpam() {
+export function useUndoSpamDecision() {
   const refresh = useMailboxRefresh();
 
   return useMutation({
-    mutationFn: async (input: { mailboxId: string; messageId: string }) =>
-      responseJson(
-        await mailApi.api.mail.messages[":id"]["not-spam"].$post({
-          param: { id: input.messageId },
-          query: { mailboxId: input.mailboxId },
-        })
-      ),
+    mutationFn: ({
+      mailboxId,
+      undoId,
+    }: {
+      mailboxId: string;
+      undoId: string;
+    }) => undoSpamDecision(mailboxId, undoId),
+    onError: (error) => toast.error(error.message),
     onSuccess: (_result, { mailboxId }) => refresh(mailboxId),
   });
 }
 
 export function useBlockedSenders(mailboxId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: blockedKey(mailboxId),
-    queryFn: async ({ signal }) =>
-      responseJson(
-        await mailApi.api.mail.mailboxes[":id"]["blocked-senders"].$get(
-          { param: { id: mailboxId } },
-          { init: { signal } }
-        )
-      ),
-    enabled,
-  });
+  return useQuery({ ...blockedSendersQuery(mailboxId), enabled });
 }
 
 export function useBlockSender() {

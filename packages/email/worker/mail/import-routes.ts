@@ -6,18 +6,17 @@ import {
   mailboxAddressSql,
   mailboxKind,
   mailboxKindOrderSql,
-  mailboxAccess,
-  mailboxes,
   apiError,
   zValidator,
 } from "@open-workspace/core/module";
 import type { Database, AppEnv } from "@open-workspace/core/module";
-import { and, eq, inArray } from "drizzle-orm";
+import { mailboxes } from "@open-workspace/core/schema";
+import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 
-import type { ImportPlacement } from "../../shared/mail-import";
 import {
   importPlacements,
   MAX_IMPORT_KEY_LENGTH,
@@ -29,10 +28,7 @@ import {
   MAIL_ORGANIZE_SCOPE,
 } from "../../shared/permissions";
 import { mailboxStub } from "../mailbox";
-import type { ImportMessageResult, ImportOriginal } from "../mailbox/support";
-import { readCappedBody } from "./capped-body";
-import { inboundMessageId, rawMessageId } from "./inbound";
-import { rawMessageKey } from "./storage-keys";
+import { importRawMessage } from "./import";
 
 /**
  * Importing existing mail (the `open-workspace import` CLI).
@@ -81,88 +77,6 @@ const importQuerySchema = z.object({
   direction: z.enum(["incoming", "outgoing"]).optional(),
 });
 
-async function importIdOf(importKey: string | Uint8Array<ArrayBuffer>) {
-  return `imp_${(await sha256Hex(importKey)).slice(0, 32)}`;
-}
-
-/** The id a message imported under `importKey` has in its mailbox. */
-export async function importedEmailId(importKey: string) {
-  return inboundMessageId(await importIdOf(importKey));
-}
-
-async function sha256Hex(value: string | Uint8Array<ArrayBuffer>) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    value instanceof Uint8Array ? value : new TextEncoder().encode(value)
-  );
-
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-/**
- * Stores one raw message in a mailbox as an import: kept once per
- * `importKey` (and per Message-ID), read for everyone who can open the
- * mailbox when `seen`, threaded by `thread` when given.
- */
-export async function importRawMessage(input: {
-  env: Env;
-  mailbox: { id: string; address: string };
-  raw: Uint8Array;
-  /** The message's id at its source (or its bytes); importing it again does nothing. */
-  importKey: string | Uint8Array<ArrayBuffer>;
-  receivedAt: number | null;
-  placement: ImportPlacement;
-  folderName: string | null;
-  seen: boolean;
-  thread: string | null;
-  direction: "incoming" | "outgoing" | null;
-  /** A backup's ids for the message in this mailbox: see `ImportMessageInput`. */
-  original?: ImportOriginal;
-}): Promise<ImportMessageResult> {
-  const { env, mailbox: target, raw } = input;
-  const mailbox = mailboxStub(env, target.id);
-  const importId = await importIdOf(input.importKey);
-  const original = input.original ?? null;
-
-  const known = await mailbox.findImported(
-    importId,
-    rawMessageId(raw),
-    original
-  );
-
-  if (known) return { status: "duplicate", ...known };
-  const rawObjectKey = rawMessageKey(target.id, importId);
-  await env.MAIL_STORAGE.put(rawObjectKey, raw, {
-    httpMetadata: { contentType: "message/rfc822" },
-  });
-
-  const seenBy = input.seen
-    ? (
-        await createDb(env.DB)
-          .select({ userId: mailboxAccess.userId })
-          .from(mailboxAccess)
-          .where(eq(mailboxAccess.mailboxId, target.id))
-      ).map((row) => row.userId)
-    : [];
-
-  return mailbox.importMessage({
-    importId,
-    rawObjectKey,
-    mailboxAddress: target.address,
-    receivedAt: input.receivedAt,
-    placement: input.placement,
-    folderName: input.folderName,
-    seenBy,
-    conversationId: input.thread
-      ? `conv_imp_${(await sha256Hex(input.thread)).slice(0, 32)}`
-      : null,
-    original,
-    direction: input.direction,
-  });
-}
-
 /** A mailbox's import target: where it is and who can open it. */
 async function importMailbox(db: Database, mailboxId: string) {
   const [mailbox] = await db
@@ -175,8 +89,8 @@ async function importMailbox(db: Database, mailboxId: string) {
     .where(
       and(
         eq(mailboxes.id, mailboxId),
-        // Aliases and forwards keep no mail of their own.
-        inArray(mailboxes.delivery, ["inbox", "list"])
+        // Only an inbox keeps mail: a list's would be read by no one.
+        eq(mailboxes.delivery, "inbox")
       )
     )
     .limit(1);
@@ -218,22 +132,6 @@ async function authorizedMailbox(c: Context<AppEnv>, mailboxId: string) {
     "FORBIDDEN",
     "You may not import mail into this mailbox"
   );
-}
-
-class TooLargeError extends Error {}
-
-/** The request body, refusing one larger than `limit` without reading it all. */
-async function boundedBody(request: Request, limit: number) {
-  const declared = Number(request.headers.get("content-length") ?? Number.NaN);
-
-  if (declared > limit) throw new TooLargeError();
-
-  if (!request.body) return new Uint8Array();
-  const body = await readCappedBody(request.body, limit);
-
-  if (!body) throw new TooLargeError();
-
-  return body;
 }
 
 export const mailImportRoutes = new Hono<AppEnv>()
@@ -279,25 +177,22 @@ export const mailImportRoutes = new Hono<AppEnv>()
   .post(
     "/mailboxes/:id/messages",
     zValidator("query", importQuerySchema),
+    bodyLimit({
+      maxSize: MAX_IMPORT_MESSAGE_BYTES,
+      onError: (c) =>
+        apiError(
+          c,
+          413,
+          "TOO_LARGE",
+          `Messages are limited to ${MAX_IMPORT_MESSAGE_BYTES / 1024 / 1024} MiB, the size Email Routing delivers`
+        ),
+    }),
     async (c) => {
       const target = await authorizedMailbox(c, c.req.param("id"));
 
       if (target instanceof Response) return target;
       const input = c.req.valid("query");
-      let raw: Uint8Array;
-
-      try {
-        raw = await boundedBody(c.req.raw, MAX_IMPORT_MESSAGE_BYTES);
-      } catch (error) {
-        if (!(error instanceof TooLargeError)) throw error;
-
-        return apiError(
-          c,
-          413,
-          "TOO_LARGE",
-          `Messages are limited to ${MAX_IMPORT_MESSAGE_BYTES / 1024 / 1024} MiB, the size Email Routing delivers`
-        );
-      }
+      const raw = new Uint8Array(await c.req.arrayBuffer());
 
       if (!raw.byteLength) {
         return apiError(

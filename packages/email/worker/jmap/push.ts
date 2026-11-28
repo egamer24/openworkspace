@@ -3,17 +3,14 @@ import {
   sendPushNotification,
   topicFromString,
 } from "@mmmike/web-push/send";
-import {
-  createDb,
-  mailboxAccess,
-  mailboxes,
-  createId,
-} from "@open-workspace/core/module";
-import { and, eq, gt, inArray, isNotNull, lte } from "drizzle-orm";
+import { inJsonList, createDb, createId } from "@open-workspace/core/module";
+import { mailboxAccess, mailboxes, users } from "@open-workspace/core/schema";
+import { and, eq, gt, isNotNull, lte } from "drizzle-orm";
 
 import { jmapPushSubscriptions } from "../db/schema";
-import { wantsMailChanges } from "./push-types";
-import type { StateChange } from "./push-types";
+import { isPublicPushEndpoint } from "../mail/push-endpoint";
+import { stateChange, wantsMailChanges } from "./push-types";
+import type { JmapStateMessage, StateChange } from "./push-types";
 
 export { JMAP_PUSH_TYPES } from "./push-types";
 
@@ -37,23 +34,6 @@ type PushVerification = {
   pushSubscriptionId: string;
   verificationCode: string;
 };
-
-export function stateChange(changed: Record<string, string>): StateChange {
-  return {
-    "@type": "StateChange",
-    changed: Object.fromEntries(
-      Object.entries(changed).map(([accountId, state]) => [
-        accountId,
-        {
-          Email: state,
-          Mailbox: state,
-          Thread: state,
-          EmailDelivery: state,
-        },
-      ])
-    ),
-  };
-}
 
 /** When a subscription expires: as asked (a UTCDate), but within a week. */
 export function subscriptionExpiry(
@@ -79,6 +59,9 @@ export async function postToSubscription(
   vapid: PushVapid | null,
   options: { ttl: number; topic?: string }
 ) {
+  // Registered before the rule: gone, as a push service would say.
+  if (!isPublicPushEndpoint(subscription.url)) return false;
+
   if (subscription.p256dh && subscription.auth) {
     if (!vapid) throw new Error("Web Push is not configured");
 
@@ -105,8 +88,12 @@ export async function postToSubscription(
     method: "POST",
     headers,
     body: JSON.stringify(body),
+    // A redirect could lead anywhere the rule refuses.
+    redirect: "manual",
     signal: AbortSignal.timeout(30_000),
   });
+
+  await response.body?.cancel();
 
   if (response.status === 404 || response.status === 410) return false;
 
@@ -144,7 +131,7 @@ export async function sendVerification(
  */
 export async function deliverJmapStateChange(
   env: Env,
-  input: { mailboxId: string; state: string },
+  input: { mailboxId: string } & JmapStateMessage,
   vapid: PushVapid
 ) {
   const db = createDb(env.DB);
@@ -161,10 +148,13 @@ export async function deliverJmapStateChange(
       eq(mailboxAccess.userId, jmapPushSubscriptions.userId)
     )
     .innerJoin(mailboxes, eq(mailboxes.id, mailboxAccess.mailboxId))
+    // A disabled person keeps their access rows, not their pushes.
+    .innerJoin(users, eq(users.id, jmapPushSubscriptions.userId))
     .where(
       and(
         eq(mailboxAccess.mailboxId, input.mailboxId),
         eq(mailboxes.delivery, "inbox"),
+        eq(users.status, "active"),
         isNotNull(jmapPushSubscriptions.verifiedAt),
         gt(jmapPushSubscriptions.expiresAt, now)
       )
@@ -178,13 +168,16 @@ export async function deliverJmapStateChange(
       try {
         const delivered = await postToSubscription(
           subscription,
-          stateChange({ [input.mailboxId]: input.state }),
+          stateChange({ [input.mailboxId]: input }),
           vapid,
           {
             ttl: STATE_CHANGE_TTL_SECONDS,
-            // A newer state replaces an undelivered older one.
+            // A newer state replaces an undelivered older one (RFC 8030
+            // §5.4). New mail has a topic of its own: only its push says
+            // EmailDelivery moved, and a later plain change mustn't
+            // replace it.
             topic: await topicFromString(
-              `jmap:${subscription.id}:${input.mailboxId}`
+              `jmap:${subscription.id}:${input.mailboxId}${input.delivered ? ":delivery" : ""}`
             ),
           }
         );
@@ -202,6 +195,6 @@ export async function deliverJmapStateChange(
   if (gone.length) {
     await db
       .delete(jmapPushSubscriptions)
-      .where(inArray(jmapPushSubscriptions.id, gone));
+      .where(inJsonList(jmapPushSubscriptions.id, gone));
   }
 }

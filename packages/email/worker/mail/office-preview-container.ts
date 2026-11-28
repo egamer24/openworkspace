@@ -1,12 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 
-import {
-  officePreviewExtension,
-  officePreviewKey,
-} from "../../shared/office-preview";
+import { officePreviewExtension } from "../../shared/office-preview";
 import { convertOfficeDocument } from "./office-conversion";
 import type { OfficeConversionResult } from "./office-conversion";
 import { repeatUntil } from "./repeat";
+import { officePreviewKey } from "./storage-keys";
 
 export class OfficePreviewContainer extends DurableObject<Env> {
   private conversion: Promise<OfficeConversionResult> | null = null;
@@ -28,10 +26,7 @@ export class OfficePreviewContainer extends DurableObject<Env> {
     }
   }
 
-  private async runConversion(
-    sourceKey: string,
-    extension: string
-  ): Promise<OfficeConversionResult> {
+  private async runConversion(sourceKey: string, extension: string) {
     if (await this.env.MAIL_STORAGE.head(officePreviewKey(sourceKey))) {
       return "ready";
     }

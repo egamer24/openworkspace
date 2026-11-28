@@ -123,7 +123,7 @@ function routeClauses(route: string) {
 
 // --- IP addresses ---------------------------------------------------------
 
-function ipv4Octets(value: string): [number, number, number, number] | null {
+function ipv4Octets(value: string) {
   const parts = value.split(".");
 
   if (
@@ -319,7 +319,7 @@ function tlsDetails(value: string) {
 
 type ParsedHop = Omit<ReceivedHop, "delayMs" | "skewMs" | "trusted">;
 
-export function parseReceived(value: string): ParsedHop {
+export function parseReceived(value: string) {
   const segments = splitTopLevel(value, ";");
   let route: string;
   let at: Date | null = null;
@@ -373,7 +373,7 @@ export function isCloudflareHop(hop: Pick<ParsedHop, "by">) {
 const MAX_SKEW_MS = 10 * 60_000;
 
 /** Received headers in delivery order: the sender's first relay first. */
-export function receivedHops(raw: string): ReceivedHop[] {
+export function receivedHops(raw: string) {
   const values = headerFields(raw).flatMap((field) =>
     field.name === "received" ? [field.value] : []
   );
@@ -415,7 +415,7 @@ export function receivedHops(raw: string): ReceivedHop[] {
 export type IpKind = "public" | "private" | "loopback" | "reserved";
 
 /** Rough classification; enough to tell an internal hop from the internet. */
-export function ipKind(ip: string): IpKind {
+export function ipKind(ip: string) {
   const lower = ip.toLowerCase();
 
   if (lower === "::1" || lower.startsWith("127.")) return "loopback";

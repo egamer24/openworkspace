@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import type { RichImage, StoredImageRef } from "../../shared/rich-content";
 import { signatureHtmlWithName } from "../../shared/signature";
 import { signatures } from "../db/schema";
+import { plainBody } from "./plain-body";
 import {
   appendRichContent,
   referencedStoredImages,
@@ -29,7 +30,7 @@ export type SignatureOwner = { userId: string } | { mailboxId: string };
 export function signatureOwner(
   mailbox: { id: string; ownerUserId: string | null },
   senderId: string
-): SignatureOwner | null {
+) {
   if (mailbox.ownerUserId === null) return { mailboxId: mailbox.id };
 
   return mailbox.ownerUserId === senderId ? { userId: senderId } : null;
@@ -50,10 +51,7 @@ export function ownerColumn(owner: SignatureOwner) {
     : eq(signatures.mailboxId, owner.mailboxId);
 }
 
-export async function loadSignature(
-  env: Env,
-  owner: SignatureOwner
-): Promise<Signature | null> {
+export async function loadSignature(env: Env, owner: SignatureOwner) {
   const [row] = await createDb(env.DB)
     .select({
       html: signatures.html,
@@ -91,17 +89,19 @@ export function appendSignature<
   signature: (Signature & { ownerId: string }) | null,
   kind: "new" | "reply",
   senderName: string
-): T & { bodyHtml?: string; inlineImages: InlineImage[] } {
+) {
   const applies =
     signature && (kind === "new" ? signature.useOnNew : signature.useOnReply);
 
-  if (!applies) return { ...input, inlineImages: [] };
+  const signed: T & { bodyHtml?: string; inlineImages: InlineImage[] } = applies
+    ? appendRichContent(
+        { ...input, bodyText: plainBody(input.bodyText, input.bodyHtml) },
+        { ...withSenderName(signature, senderName), images: signature.images },
+        signatureImagePrefix(signature.ownerId)
+      )
+    : { ...input, inlineImages: [] };
 
-  return appendRichContent(
-    input,
-    { ...withSenderName(signature, senderName), images: signature.images },
-    signatureImagePrefix(signature.ownerId)
-  );
+  return signed;
 }
 
 /**

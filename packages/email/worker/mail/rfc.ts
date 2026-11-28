@@ -1,8 +1,6 @@
 import { normalizeEmail } from "@open-workspace/core/module";
 import type { Header } from "postal-mime";
 
-import type { MailAddress } from "../mailbox/model";
-
 const MAX_REFERENCE_IDS = 100;
 const MAX_REFERENCE_BYTES = 12 * 1024;
 const MAX_MESSAGE_ID_BYTES = 900;
@@ -37,10 +35,23 @@ export function boundedMessageIds(values: string[]) {
   return newestFirst.reverse();
 }
 
+/**
+ * The one form a Message-ID is stored and compared in, `<id@host>`, as a
+ * received header has it, whatever form it came in: Email Sending's answer
+ * and its delivery events may leave the brackets off.
+ */
+export function storedMessageId(value: string | null | undefined) {
+  const id = value?.trim().replaceAll(/^<|>$/gu, "");
+
+  return id ? `<${id}>` : null;
+}
+
 export function messageIds(value: string | undefined) {
   if (!value) return [];
   const bracketed = value.match(/<[^<>]+>/gu);
-  const values = bracketed ?? value.split(/\s+/u);
+
+  const values =
+    bracketed ?? value.split(/\s+/u).flatMap((id) => storedMessageId(id) ?? []);
 
   return boundedMessageIds(values);
 }
@@ -66,10 +77,7 @@ export function replyThreadHeaders(parent: {
   };
 }
 
-export function address(
-  email: string,
-  name: string | null = null
-): MailAddress {
+export function address(email: string, name: string | null = null) {
   return { address: normalizeEmail(email), name: name?.trim() || null };
 }
 

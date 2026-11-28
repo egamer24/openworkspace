@@ -1,4 +1,9 @@
-import { useConfirm } from "@open-workspace/core/ui";
+import {
+  Dialog,
+  DialogPopup,
+  DialogPortal,
+  useConfirm,
+} from "@open-workspace/core/ui";
 import {
   useEffect,
   useEffectEvent,
@@ -6,7 +11,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { RefObject } from "react";
 import { toast } from "sonner";
 
 import { forwardSubject } from "../../shared/mail";
@@ -19,24 +23,29 @@ import {
 import { ComposerAttachmentList } from "./composer-attachment-list";
 import { ComposerEditor } from "./composer-editor";
 import type { ComposerContent } from "./composer-editor";
+import { sentBody } from "./composer-editor-document";
 import { ComposerRecipientFields } from "./composer-recipient-fields";
 import {
-  recipientAddresses,
+  draftRecipientAddresses,
   recipientField,
   validateComposerRecipients,
 } from "./composer-recipients";
 import type { RecipientFieldValue } from "./composer-recipients";
 import { notifyOutboundResult } from "./outbound-notification";
 import { ReplyToWarning } from "./reply-to-warning";
-import type { Mailbox, MessageDetail } from "./types";
+import type { Mailbox } from "./types";
 import { useComposerAttachmentPreflight } from "./use-composer-attachment-preflight";
 import { useComposerCore } from "./use-composer-core";
 import {
-  hasAuthoredContent,
+  useComposerLeaveCheck,
+  warnBeforeClosing,
+} from "./use-composer-navigation";
+import {
+  hasContentToSend,
   useComposerSubmission,
 } from "./use-composer-submission";
-import { useDraftAutosave } from "./use-drafts";
-import type { DraftContent, SavedDraft } from "./use-drafts";
+import { useDraftAutosave } from "./use-draft-autosave";
+import type { DraftContent, ForwardSource, SavedDraft } from "./use-drafts";
 
 const EMPTY_RECIPIENT_FIELD: RecipientFieldValue = {
   recipients: [],
@@ -60,101 +69,14 @@ function usePhoneLayout() {
 }
 
 /**
- * Makes everything outside `element` inert: each sibling of the element and
- * of its ancestors up to <body>. Returns the undo. Elements that were inert
- * already are left alone.
+ * Where focus goes when the composer closes: what opened it, else a New
+ * message button on screen.
  */
-function inertOutside(element: HTMLElement) {
-  const changed: HTMLElement[] = [];
-
-  for (
-    let node: HTMLElement | null = element;
-    node && node !== document.body;
-    node = node.parentElement
-  ) {
-    for (const sibling of node.parentElement?.children ?? []) {
-      if (
-        sibling === node ||
-        !(sibling instanceof HTMLElement) ||
-        sibling.inert
-      ) {
-        continue;
-      }
-
-      if (
-        sibling instanceof HTMLScriptElement ||
-        sibling instanceof HTMLStyleElement
-      ) {
-        continue;
-      }
-
-      sibling.inert = true;
-      changed.push(sibling);
-    }
-  }
-
-  return () => {
-    for (const sibling of changed) sibling.inert = false;
-  };
-}
-
-/**
- * On a phone the composer is a full-screen modal: the page behind is inert,
- * focus starts inside, Escape closes it (unless a list or popup inside is
- * open and takes the key), and focus goes back to what opened it. The
- * floating desktop window stays non-modal.
- */
-function useFullScreenComposer(
-  section: RefObject<HTMLElement | null>,
-  active: boolean,
-  onEscape: () => void
-) {
-  const escape = useEffectEvent(onEscape);
-  // What had focus before the composer opened, to go back to when it closes.
-  const opener = useRef(document.activeElement);
-  useEffect(() => {
-    const element = section.current;
-
-    if (!active || !element) return;
-    const undo = inertOutside(element);
-
-    if (!element.contains(document.activeElement)) element.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[aria-expanded="true"]')
-      ) {
-        return;
-      }
-
-      event.preventDefault();
-      escape();
-    };
-
-    element.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      element.removeEventListener("keydown", onKeyDown);
-      undo();
-      // Once the composer is gone, focus would fall to <body>.
-      const { current: returnTo } = opener;
-
-      requestAnimationFrame(() => {
-        const current = document.activeElement;
-
-        if (
-          (!current || current === document.body) &&
-          returnTo instanceof HTMLElement &&
-          returnTo.isConnected
-        ) {
-          returnTo.focus();
-        }
-      });
-    };
-  }, [section, active]);
+function composerOpener(opener: Element | null) {
+  return [opener, ...document.querySelectorAll("[data-compose-opener]")].find(
+    (element): element is HTMLElement =>
+      element instanceof HTMLElement && element.checkVisibility()
+  );
 }
 
 export function ComposeWindow({
@@ -162,28 +84,19 @@ export function ComposeWindow({
   forwardedMessage,
   draft,
   draftId,
-  onSaved,
+  discarded,
   onClose,
 }: {
   mailbox: Mailbox;
-  forwardedMessage?: Pick<
-    MessageDetail,
-    | "id"
-    | "subject"
-    | "fromAddress"
-    | "fromName"
-    | "preview"
-    | "attachments"
-    | "security"
-    | "conversationId"
-  >;
+  forwardedMessage?: ForwardSource;
   /** A saved draft to reopen. */
   draft?: SavedDraft;
   /** The id this composer's draft is saved under. */
   draftId: string;
-  /** The draft was first saved. */
-  onSaved: (draftId: string) => void;
-  onClose: () => void;
+  /** Its draft was discarded from the Drafts list. */
+  discarded: boolean;
+  /** It closed; `ended` when its draft is gone (sent or discarded), not just put away. */
+  onClose: (ended?: boolean) => void;
 }) {
   const [to, setTo] = useState<RecipientFieldValue>(() =>
     draft ? recipientField(draft.to) : EMPTY_RECIPIENT_FIELD
@@ -206,18 +119,22 @@ export function ComposeWindow({
   );
 
   const [minimized, setMinimized] = useState(false);
-  const section = useRef<HTMLElement>(null);
+  const section = useRef<HTMLDivElement>(null);
   const minimizeButton = useRef<HTMLButtonElement>(null);
   const restoreButton = useRef<HTMLButtonElement>(null);
-  // Minimizing moves focus to Restore, and restoring back to Minimize.
-  const focusAfterToggle = useRef(false);
+  // What had focus as the composer opened, to go back to when it closes.
+  const opener = useRef(document.activeElement);
   const phone = usePhoneLayout();
 
   const core = useComposerCore({
     mailbox,
     draft,
     signature: forwardedMessage ? "reply" : "new",
-    reservedAssets: forwardedMessage?.attachments,
+    forwardedAttachments: forwardedMessage?.attachments.filter(
+      (file) =>
+        !draft?.forwardedAttachmentIds ||
+        draft.forwardedAttachmentIds.includes(file.id)
+    ),
   });
 
   const {
@@ -227,7 +144,7 @@ export function ComposeWindow({
     activeAssets,
     dropProps,
     addFiles,
-    attachmentError,
+    statusError,
     attachmentListProps,
     content: reportedContent,
     editorProps,
@@ -239,6 +156,7 @@ export function ComposeWindow({
     limitError,
     readContent,
     uploadsError,
+    closeUploadError,
     uploadsFailed,
     uploadsPending,
   } = core;
@@ -250,21 +168,24 @@ export function ComposeWindow({
     replyTo,
   });
 
+  const forwardedAttachmentIds = forwardedMessage
+    ? snapshot.forwardedAttachments.map((file) => file.id)
+    : undefined;
+
   const preflightContext = (content: ComposerContent) =>
     forwardedMessage
       ? {
           kind: "forward" as const,
           mailboxId: mailbox.id,
           sourceEmailId: forwardedMessage.id,
-          bodyText: content.bodyText,
-          bodyHtml: content.bodyHtml || undefined,
+          forwardedAttachmentIds,
+          ...sentBody(content),
         }
       : {
           kind: "compose" as const,
           mailboxId: mailbox.id,
           subject,
-          bodyText: content.bodyText,
-          bodyHtml: content.bodyHtml || undefined,
+          ...sentBody(content),
         };
 
   useComposerAttachmentPreflight(
@@ -277,22 +198,25 @@ export function ComposeWindow({
   const draftContent = (
     body: ComposerContent,
     attachments: DraftContent["attachments"]
-  ): DraftContent => ({
-    kind: forwardedMessage ? "forward" : "compose",
-    sourceEmailId: forwardedMessage?.id ?? null,
-    conversationId: forwardedMessage?.conversationId ?? null,
-    to: recipientAddresses(to),
-    cc: recipientAddresses(cc),
-    bcc: recipientAddresses(bcc),
-    replyTo: replyTo.trim() || null,
-    subject,
-    bodyText: body.bodyText,
-    bodyHtml: body.bodyHtml,
-    // The editor's HTML, so the reopened editor puts the files back in place.
-    editorHtml: body.editorHtml,
-    attachments,
-    storedImages: body.storedImages,
-  });
+  ) =>
+    ({
+      kind: forwardedMessage ? "forward" : "compose",
+      // A mail app's reply kept here still names the message it answers.
+      sourceEmailId: forwardedMessage?.id ?? draft?.sourceEmailId ?? null,
+      forwardedAttachmentIds,
+      conversationId: forwardedMessage?.conversationId ?? null,
+      to: draftRecipientAddresses(to),
+      cc: draftRecipientAddresses(cc),
+      bcc: draftRecipientAddresses(bcc),
+      replyTo: replyTo.trim() || null,
+      subject,
+      bodyText: body.bodyText,
+      bodyHtml: body.bodyHtml,
+      // The editor's HTML, so the reopened editor puts the files back in place.
+      editorHtml: body.editorHtml,
+      attachments,
+      storedImages: body.storedImages,
+    }) satisfies DraftContent;
 
   // The body holds only what it opened with (e.g. the signature), no files.
   const untouched = (saved: Pick<DraftContent, "bodyText" | "attachments">) =>
@@ -306,14 +230,20 @@ export function ComposeWindow({
     content: draftContent(reportedContent, keptAttachments()),
     current: () => draftContent(readContent(), keptAttachments()),
     blank: (saved) =>
-      !recipientAddresses(to).length &&
-      !recipientAddresses(cc).length &&
-      !recipientAddresses(bcc).length &&
+      !saved.to?.length &&
+      !saved.cc?.length &&
+      !saved.bcc?.length &&
       (Boolean(forwardedMessage) || !subject.trim()) &&
+      snapshot.forwardedAttachments.length ===
+        (forwardedMessage?.attachments.length ?? 0) &&
       untouched(saved),
     editing: snapshot.phase === "editing" && mailbox.canSend,
-    onSaved,
   });
+
+  useComposerLeaveCheck(
+    "new",
+    () => core.closeUploadError ?? autosave.beforeLeave()
+  );
 
   const submission = useComposerSubmission({
     session,
@@ -322,39 +252,27 @@ export function ComposeWindow({
     validate: () => {
       if (recipients.error) return recipients.error;
 
-      if (recipients.count === 0) {
-        return "Add at least one recipient in To, Cc, or Bcc";
-      }
-
       return (
         uploadsError ?? (mailbox.canSend ? null : "This mailbox is read-only")
       );
     },
     // A forward can go without a note.
-    missingText: (content) =>
-      forwardedMessage ||
-      (hasAuthoredContent(content) &&
-        !untouched({
-          bodyText: content.bodyText,
-          attachments: keptAttachments(),
-        }))
+    missingText: (content) => {
+      const attachments = keptAttachments();
+
+      return forwardedMessage ||
+        hasContentToSend(content, attachments, () =>
+          untouched({ bodyText: content.bodyText, attachments })
+        )
         ? null
-        : "Add text to the message before sending",
+        : "Add text or a file to the message before sending";
+    },
     context: preflightContext,
     command: (content, uploadedAttachments) => {
       const common = {
         mailboxId: mailbox.id,
-        bodyText: content.bodyText,
-        bodyHtml:
-          content.bodyText.trim() ||
-          content.inlineAssetIds.length ||
-          content.linkedAssetIds.length ||
-          content.storedImages.length
-            ? content.bodyHtml
-            : undefined,
+        ...sentBody(content),
         uploadedAttachments,
-        storedImages: content.storedImages,
-        draftId: autosave.draftId,
         to: recipients.to,
         cc: recipients.cc,
         bcc: recipients.bcc,
@@ -362,30 +280,62 @@ export function ComposeWindow({
       };
 
       return forwardedMessage
-        ? { ...common, kind: "forward", sourceEmailId: forwardedMessage.id }
+        ? {
+            ...common,
+            kind: "forward",
+            sourceEmailId: forwardedMessage.id,
+            forwardedAttachmentIds,
+          }
         : { ...common, kind: "compose", subject };
     },
+    draftForSubmission: autosave.forSubmission,
     failureLabel: "Could not send message",
     onSuccess: (result) => {
       notifyOutboundResult(result, "message");
       // Sent: the server deleted the draft.
-      autosave.sent();
-      onClose();
+      autosave.ended();
+      onClose(true);
     },
   });
+
+  // Discarded from the list, it closes with nothing left to save.
+  const closeDiscarded = useEffectEvent(() => {
+    autosave.ended();
+    session.close();
+    onClose(true);
+  });
+
+  useEffect(() => {
+    if (discarded) closeDiscarded();
+  }, [discarded]);
 
   const { confirm, dialog: confirmDialog } = useConfirm();
   const { busy } = submission;
 
-  function closeComposer() {
+  const [closing, setClosing] = useState(false);
+
+  async function closeComposer() {
+    if (closing) return;
+
     if (busy) {
       toast.error("Wait for the message to finish sending");
 
       return;
     }
 
-    // Saves what the editor holds now, not just what it last reported.
-    autosave.flush();
+    if (warnBeforeClosing(closeUploadError)) return;
+
+    setClosing(true);
+    const saved = await autosave.flush();
+
+    if (!section.current) return;
+
+    if (!saved) {
+      setClosing(false);
+
+      return;
+    }
+
     session.close();
     onClose();
   }
@@ -415,118 +365,144 @@ export function ComposeWindow({
     }
 
     session.close();
-    onClose();
+    onClose(true);
   }
 
-  function toggleMinimized(next: boolean) {
-    focusAfterToggle.current = true;
-    setMinimized(next);
-  }
-
-  useEffect(() => {
-    if (!focusAfterToggle.current) return;
-    focusAfterToggle.current = false;
-    (minimized ? restoreButton : minimizeButton).current?.focus();
-  }, [minimized]);
-
-  useFullScreenComposer(section, phone && !minimized, closeComposer);
-
-  if (minimized) {
-    return (
-      <MinimizedComposer
-        subject={subject}
-        restoreRef={restoreButton}
-        onRestore={() => toggleMinimized(false)}
-        onClose={closeComposer}
-      />
-    );
-  }
-
+  // On a phone the composer covers the screen as a modal dialog; the
+  // desktop corner window is non-modal, and stays open as focus or clicks
+  // go elsewhere. Minimized, the dialog is closed but kept mounted (only
+  // hidden): its editor keeps what was typed (rebuilt, it would start from
+  // the draft as first opened). Restoring focuses Minimize (on opening, the
+  // To field has focus already); minimizing focuses Restore, and closing
+  // goes back to what opened the composer.
   return (
-    <section
-      ref={section}
-      role="dialog"
-      aria-label="New message"
-      aria-modal={phone || undefined}
-      tabIndex={-1}
-      className="animate-rise bg-surface ring-border fixed inset-0 z-50 flex flex-col shadow-2xl ring-1 outline-none sm:inset-auto sm:right-6 sm:bottom-6 sm:h-[min(600px,calc(100dvh-3rem))] sm:w-[min(560px,calc(100vw-2.5rem))] sm:rounded-xl"
-    >
-      {confirmDialog}
-      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- files can be dropped anywhere on the form */}
-      <form
-        ref={form}
-        className="flex min-h-0 flex-1 flex-col"
-        aria-busy={busy}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submission.submit();
-        }}
-        onDragEnter={dropProps.onDragEnter}
-        onDragOver={dropProps.onDragOver}
-        onDragLeave={dropProps.onDragLeave}
-        onDragEnd={dropProps.onDragEnd}
-        onDrop={dropProps.onDrop}
-      >
-        <ComposeWindowHeader
-          from={mailbox.address}
-          minimizeRef={minimizeButton}
-          onMinimize={() => toggleMinimized(true)}
-          onDiscard={() => void discardDraft()}
+    <>
+      {minimized ? (
+        <MinimizedComposer
+          subject={subject}
+          restoreRef={restoreButton}
+          onRestore={() => setMinimized(false)}
           onClose={closeComposer}
         />
+      ) : null}
+      <Dialog
+        open={!minimized}
+        modal={phone}
+        disablePointerDismissal
+        onOpenChange={(open, details) => {
+          // Only Escape asks to close: in the window, not on the page beside it.
+          if (open) return;
 
-        <ComposerRecipientFields
-          mailboxId={mailbox.id}
-          to={to}
-          cc={cc}
-          bcc={bcc}
-          replyTo={replyTo}
-          subject={subject}
-          subjectReadOnly={Boolean(forwardedMessage)}
-          disabled={busy}
-          onToChange={setTo}
-          onCcChange={setCc}
-          onBccChange={setBcc}
-          onReplyToChange={setReplyTo}
-          onSubjectChange={setSubject}
-        />
+          if (
+            !(details.event.target instanceof Node) ||
+            !section.current?.contains(details.event.target)
+          ) {
+            details.cancel();
 
-        {forwardedMessage ? (
-          <>
-            <ForwardedMessageNotice message={forwardedMessage} />
-            <ReplyToWarning
-              message={forwardedMessage}
-              recipients={[
-                ...recipients.to,
-                ...recipients.cc,
-                ...recipients.bcc,
-              ]}
-            />
-          </>
-        ) : null}
-
-        <ComposerEditor ref={editor} {...editorProps} />
-
-        <ComposerAttachmentList {...attachmentListProps} />
-
-        <ComposeWindowFooter
-          fileInput={fileInput}
-          inlineFileInput={inlineFileInput}
-          uploads={activeAssets}
-          error={attachmentError}
-          sending={busy}
-          sendDisabled={
-            busy ||
-            recipients.count === 0 ||
-            !mailbox.canSend ||
-            Boolean(limitError) ||
-            uploadsPending ||
-            uploadsFailed
+            return;
           }
-          onAddAttachments={(files) => addFiles(files, "attachment")}
-          onAddInlineImages={(files) => addFiles(files, "inline")}
-        />
-      </form>
-    </section>
+
+          void closeComposer();
+        }}
+      >
+        <DialogPortal keepMounted>
+          <DialogPopup
+            ref={section}
+            aria-label="New message"
+            aria-modal={phone || undefined}
+            initialFocus={minimizeButton}
+            finalFocus={() =>
+              minimized ? restoreButton.current : composerOpener(opener.current)
+            }
+            className="animate-rise bg-surface ring-border fixed inset-0 z-50 flex flex-col shadow-2xl ring-1 outline-none sm:inset-auto sm:right-6 sm:bottom-6 sm:h-[min(600px,calc(100dvh-3rem))] sm:w-[min(560px,calc(100vw-2.5rem))] sm:rounded-xl"
+          >
+            {confirmDialog}
+            {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- files can be dropped anywhere on the form */}
+            <form
+              ref={form}
+              className="flex min-h-0 flex-1 flex-col"
+              inert={closing}
+              aria-busy={busy || closing}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submission.submit();
+              }}
+              onDragEnter={dropProps.onDragEnter}
+              onDragOver={dropProps.onDragOver}
+              onDragLeave={dropProps.onDragLeave}
+              onDragEnd={dropProps.onDragEnd}
+              onDrop={dropProps.onDrop}
+            >
+              <ComposeWindowHeader
+                from={draft?.fromAddress ?? mailbox.address}
+                minimizeRef={minimizeButton}
+                onMinimize={() => setMinimized(true)}
+                onDiscard={() => void discardDraft()}
+                onClose={closeComposer}
+              />
+
+              <ComposerRecipientFields
+                mailboxId={mailbox.id}
+                to={to}
+                cc={cc}
+                bcc={bcc}
+                replyToInvalid={recipients.issue === "replyTo"}
+                replyTo={replyTo}
+                subject={subject}
+                subjectReadOnly={Boolean(forwardedMessage)}
+                disabled={busy}
+                onToChange={setTo}
+                onCcChange={setCc}
+                onBccChange={setBcc}
+                onReplyToChange={setReplyTo}
+                onSubjectChange={setSubject}
+              />
+
+              {forwardedMessage ? (
+                <>
+                  <ForwardedMessageNotice message={forwardedMessage} />
+                  <ReplyToWarning
+                    message={forwardedMessage}
+                    recipients={[
+                      ...recipients.to,
+                      ...recipients.cc,
+                      ...recipients.bcc,
+                    ]}
+                  />
+                </>
+              ) : null}
+
+              <ComposerEditor ref={editor} {...editorProps} />
+
+              <ComposerAttachmentList
+                {...attachmentListProps}
+                forwarded={snapshot.forwardedAttachments}
+                onRemoveForwarded={(id) =>
+                  session.removeForwardedAttachment(id)
+                }
+              />
+
+              <ComposeWindowFooter
+                fileInput={fileInput}
+                inlineFileInput={inlineFileInput}
+                files={[...activeAssets, ...snapshot.forwardedAttachments]}
+                error={recipients.feedback ?? statusError}
+                sending={busy}
+                sendDisabled={
+                  busy ||
+                  Boolean(recipients.error) ||
+                  !mailbox.canSend ||
+                  Boolean(limitError) ||
+                  uploadsPending ||
+                  uploadsFailed
+                }
+                onAddAttachments={(files) => addFiles(files, "attachment")}
+                onAddInlineImages={(files) => addFiles(files, "inline")}
+              />
+            </form>
+          </DialogPopup>
+        </DialogPortal>
+      </Dialog>
+    </>
   );
 }

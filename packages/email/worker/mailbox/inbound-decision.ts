@@ -13,7 +13,7 @@ export type DeliveryInput = {
   trusted: boolean;
   /** DMARC verified the From address, so it can't be forged. */
   authenticated: boolean;
-  /** The first matching rule's placement, and the rules' other actions. */
+  /** The last applicable placement, and the rules' other actions. */
   rules: {
     placement:
       | { type: "spam" | "trash" | "archive" }
@@ -31,7 +31,7 @@ export type DeliveryInput = {
    * reply to a thread this mailbox started: it is filed like new mail.
    */
   startsConversation: boolean;
-  /** Whether a rule's folder still exists. */
+  /** Recheck at insert time in case the folder was deleted while awaiting AI. */
   folderExists: (folderId: string) => boolean;
 };
 
@@ -61,7 +61,7 @@ export type DeliveryDecision = {
  * thread stays archived). A thread's first incoming message is filed like
  * new mail.
  */
-export function decideDelivery(input: DeliveryInput): DeliveryDecision {
+export function decideDelivery(input: DeliveryInput) {
   const rule = input.rules?.placement ?? null;
   const trusted = input.trusted && input.authenticated && !input.blocked;
 
@@ -77,7 +77,7 @@ export function decideDelivery(input: DeliveryInput): DeliveryDecision {
     state: MailboxState,
     folderId: string | null,
     split: boolean
-  ): DeliveryDecision => ({ split, state, folderId, markRead });
+  ) => ({ split, state, folderId, markRead });
 
   if (spam || rule?.type === "trash") {
     const state = spam ? "spam" : "trash";

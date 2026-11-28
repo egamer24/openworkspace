@@ -96,10 +96,7 @@ export function parseCymruAsName(value: string) {
   return name.slice(0, 120) || null;
 }
 
-async function ptrIntel(
-  resolve: DnsResolver,
-  ip: string
-): Promise<IpIntel["ptr"]> {
+async function ptrIntel(resolve: DnsResolver, ip: string) {
   const answer = await resolve(reverseDnsName(ip), "PTR");
   const names = [...new Set(answer.records)].filter(Boolean).slice(0, 5);
   const [firstName] = names;
@@ -112,7 +109,7 @@ async function ptrIntel(
       fcrdns:
         answer.status === "ok" || answer.status === "nxdomain" ? false : null,
       generic: null,
-    };
+    } satisfies IpIntel["ptr"];
   }
 
   const forwardType = ip.includes(":") ? "AAAA" : "A";
@@ -141,13 +138,10 @@ async function ptrIntel(
     confirmed,
     fcrdns: confirmed ? true : answered ? false : null,
     generic: isGenericPtr(confirmed ?? firstName, ip),
-  };
+  } satisfies IpIntel["ptr"];
 }
 
-async function networkIntel(
-  resolve: DnsResolver,
-  ip: string
-): Promise<IpIntel["network"]> {
+async function networkIntel(resolve: DnsResolver, ip: string) {
   const empty = {
     asn: null,
     asName: null,
@@ -167,7 +161,7 @@ async function networkIntel(
     return {
       status: origin.status === "ok" ? "nxdomain" : origin.status,
       ...empty,
-    };
+    } satisfies IpIntel["network"];
   }
 
   const name = await resolve(`AS${parsed.asn}.asn.cymru.com`, "TXT");
@@ -176,20 +170,17 @@ async function networkIntel(
     status: "ok",
     ...parsed,
     asName: name.records.map(parseCymruAsName).find(Boolean) ?? null,
-  };
+  } satisfies IpIntel["network"];
 }
 
 /** PTR → forward confirmation and Team Cymru origin → AS name, in parallel. */
-export async function lookupIpIntel(
-  resolve: DnsResolver,
-  ip: string
-): Promise<IpIntel> {
+export async function lookupIpIntel(resolve: DnsResolver, ip: string) {
   const [ptr, network] = await Promise.all([
     ptrIntel(resolve, ip),
     networkIntel(resolve, ip),
   ]);
 
-  return { ptr, network };
+  return { ptr, network } satisfies IpIntel;
 }
 
 export function heloMatchesPtr(helo: string | null, ptr: IpIntel["ptr"]) {

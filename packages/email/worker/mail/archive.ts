@@ -1,13 +1,14 @@
 import {
+  inJsonList,
   createDb,
+  insertRowSlices,
   mailboxAddressSql,
-  mailboxes,
 } from "@open-workspace/core/module";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { mailboxes } from "@open-workspace/core/schema";
+import { and, asc, desc, eq, inArray, like, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { mailArchiveEntries } from "../db/schema";
-import { mailboxStub } from "../mailbox";
 import {
   ARCHIVE_STAGING_PREFIX,
   archiveObjectKey,
@@ -16,8 +17,7 @@ import {
   sentEml,
 } from "./archive-object";
 import type { ArchiveDirection, SentMessage } from "./archive-object";
-import { prepareOutboundDelivery } from "./outbound-delivery";
-import { objectMailboxId } from "./storage-keys";
+import { mailboxPrefix, objectMailboxId } from "./storage-keys";
 
 /**
  * The optional write-once mail archive (`Email({ archive })`): every
@@ -57,23 +57,6 @@ const STAGING_PAGES = 5;
 /** The message is gone for good: retrying can't archive it. */
 class ArchiveSourceGone extends Error {}
 
-/**
- * The stored message an entry archives: a resent message's entry is
- * `<id>~<suffix>`, so each send has a copy of its own.
- */
-function emailIdOf(entryId: string) {
-  return entryId.split("~")[0] ?? entryId;
-}
-
-/** D1 binds at most 100 parameters a statement. */
-const SQL_CHUNK = 50;
-
-function chunks<T>(items: T[], size = SQL_CHUNK) {
-  return Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
-    items.slice(index * size, (index + 1) * size)
-  );
-}
-
 async function sha256Hex(bytes: Bytes) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 
@@ -87,9 +70,8 @@ async function registerArchiveEntries(env: Env, entries: NewEntry[]) {
   const db = createDb(env.DB);
   const updatedAt = new Date();
 
-  // 9 columns a row keeps 10 rows under the parameter limit.
   await Promise.all(
-    chunks(entries, 10).map((part) =>
+    insertRowSlices(mailArchiveEntries, entries).map((part) =>
       db
         .insert(mailArchiveEntries)
         .values(
@@ -157,52 +139,24 @@ async function writeArchive(
   return sha256;
 }
 
-/** Sent mail without a staged copy, rebuilt from the mailbox as it was sent. */
-async function rebuiltSent(env: Env, entry: Entry): Promise<Bytes> {
-  const email = await mailboxStub(env, entry.mailboxId).getEmail(
-    emailIdOf(entry.id)
-  );
+async function storedBytes(env: Env, entry: Entry) {
+  const object =
+    entry.sourceKey && (await env.MAIL_STORAGE.get(entry.sourceKey));
 
-  if (!email) {
-    throw new ArchiveSourceGone(
-      "The sent message is gone and no copy was staged"
-    );
+  if (object) return new Uint8Array(await object.arrayBuffer());
+
+  if (entry.direction === "outgoing") {
+    // The send may still be writing its copy. No other attempt can attest to it.
+    throw new Error("No saved copy for this send attempt");
   }
 
-  if (email.transportState === "failed") {
-    throw new ArchiveSourceGone("The message was not sent");
-  }
-
-  // Unconfirmed: Email Sending may still have taken it; asked again later.
-  if (!email.messageIdHeader || email.transportState !== "submitted") {
-    throw new Error("The message isn't confirmed as sent yet");
-  }
-
-  return sentEml(
-    { id: email.id, date: entry.createdAt, messageId: email.messageIdHeader },
-    await prepareOutboundDelivery(env, email)
-  );
-}
-
-async function storedBytes(env: Env, entry: Entry): Promise<Bytes> {
-  if (entry.sourceKey) {
-    const object = await env.MAIL_STORAGE.get(entry.sourceKey);
-
-    if (!object) {
-      throw new ArchiveSourceGone("The message is missing from mail storage");
-    }
-
-    return new Uint8Array(await object.arrayBuffer());
-  }
-
-  if (entry.direction === "outgoing") return rebuiltSent(env, entry);
-  throw new ArchiveSourceGone("The received message has no stored copy");
+  throw new ArchiveSourceGone("The message is missing from mail storage");
 }
 
 /**
  * A retried copy's source under a mailbox that was deleted meanwhile: the
- * mailbox kept it only until it was archived (mailbox-deletion.ts), so
- * nothing else deletes it.
+ * mailbox kept it only until it was archived or given up on
+ * (mailbox-deletion.ts), so nothing else deletes it.
  */
 async function deleteOrphanedSource(env: Env, sourceKey: string) {
   const owner = objectMailboxId(sourceKey);
@@ -218,7 +172,7 @@ async function deleteOrphanedSource(env: Env, sourceKey: string) {
 
     if (!exists) await env.MAIL_STORAGE.delete(sourceKey);
   } catch (error) {
-    console.error(`Could not clean up ${sourceKey} after archiving`, error);
+    console.error(`Could not clean up ${sourceKey} for the archive`, error);
   }
 }
 
@@ -234,6 +188,7 @@ async function archiveEntry(env: Env, id: string, load?: () => Promise<Bytes>) {
   const db = createDb(env.DB);
   let createdAt: Date | null = null;
   let stagingKey: string | null = null;
+  let mailboxSource: string | null = null;
 
   try {
     const [entry] = await db
@@ -249,6 +204,8 @@ async function archiveEntry(env: Env, id: string, load?: () => Promise<Bytes>) {
 
     if (entry.sourceKey?.startsWith(ARCHIVE_STAGING_PREFIX)) {
       stagingKey = entry.sourceKey;
+    } else {
+      mailboxSource = entry.sourceKey;
     }
 
     const bytes = await (load ? load() : storedBytes(env, entry));
@@ -286,9 +243,12 @@ async function archiveEntry(env: Env, id: string, load?: () => Promise<Bytes>) {
       (createdAt !== null &&
         Date.now() - createdAt.getTime() >= ABANDON_AFTER_MS);
 
-    // A staged copy given up on isn't kept.
+    // A staged copy given up on isn't kept, nor a deleted mailbox's copy,
+    // which it kept only for the archive.
     if (abandoned && stagingKey) {
       await env.MAIL_STORAGE.delete(stagingKey).catch(() => undefined);
+    } else if (abandoned && mailboxSource) {
+      await deleteOrphanedSource(env, mailboxSource);
     }
 
     await db
@@ -376,7 +336,6 @@ async function archiveNow(
         .where(eq(mailArchiveEntries.id, entry.id));
     }
   } catch (error) {
-    // ponytail: R2 and D1 failing together loses a sent message's retry source (received mail keeps its raw copy); rebuiltSent covers stored sent mail.
     console.error(`Could not stage ${entry.id} for the mail archive`, error);
   }
 }
@@ -413,53 +372,41 @@ export async function receiveArchived(
 }
 
 /**
- * The entry id of a send: the message's id, or for a resend (an entry for
- * it exists already) `<id>~<suffix>`, so every send keeps its own copy.
- */
-async function sendEntryId(env: Env, id: string) {
-  try {
-    const [existing] = await createDb(env.DB)
-      .select({ id: mailArchiveEntries.id })
-      .from(mailArchiveEntries)
-      .where(eq(mailArchiveEntries.id, id))
-      .limit(1);
-
-    return existing ? `${id}~${Date.now().toString(36)}` : id;
-  } catch {
-    return id;
-  }
-}
-
-/**
  * Every message the workspace sends goes through here: it hands `message`
  * to Email Sending and keeps exactly that as sent, with the Message-ID it
  * got back (`sentEml`) and the time it was sent. A stored message keeps it
  * at `sent.rawKey` (its `rawMimeR2Key`, which backups, JMAP and the archive
  * read); the archive copies it too. The archive entry is recorded before
- * sending, so a send whose Worker dies before the copy is still retried
- * (rebuilt from the mailbox). Keeping and archiving never fail the send.
- * `sent.id` names the copy: the stored message's id, or any unique id for
- * mail that isn't stored (e.g. an auto-reply, which has no `rawKey`).
+ * sending, so the hourly pass can retry from this attempt's saved bytes.
+ * Keeping and archiving never fail the send. `sent.id` names one attempt.
+ * `onSent` runs as soon as Email Sending took the message, before it is
+ * kept and archived: a stored message records it was sent there, so the
+ * copies don't widen the window in which it looks unsent.
  */
 export async function sendArchived(
   env: Env,
   sent: { id: string; mailboxId: string; rawKey?: string },
-  message: SentMessage
+  message: SentMessage,
+  onSent?: (result: { messageId: string }) => void
 ) {
   const entry: NewEntry | null = env.MAIL_ARCHIVE
     ? {
-        id: await sendEntryId(env, sent.id),
+        id: sent.id,
         mailboxId: sent.mailboxId,
         direction: "outgoing",
-        sourceKey: null,
+        sourceKey: sent.rawKey ?? null,
         createdAt: new Date(),
       }
     : null;
 
   const recorded = entry ? await recordEntry(env, entry) : false;
   const result = await env.EMAIL.send(message);
+  onSent?.(result);
 
-  if (!entry && !sent.rawKey) return { ...result, rawKey: null };
+  if (!entry && !sent.rawKey) {
+    return { ...result, rawKey: null, rawSize: null, sentAt: null };
+  }
+
   const sentAt = entry?.createdAt ?? new Date();
   let bytes: Bytes;
 
@@ -471,7 +418,7 @@ export async function sendArchived(
   } catch (error) {
     console.error(`Could not keep sent message ${sent.id}`, error);
 
-    return { ...result, rawKey: null };
+    return { ...result, rawKey: null, rawSize: null, sentAt: null };
   }
 
   let rawKey: string | null = null;
@@ -489,21 +436,19 @@ export async function sendArchived(
 
   if (entry) {
     try {
-      // The kept copy is the archive's retry source, as received mail's is.
-      if (rawKey && recorded) {
-        await createDb(env.DB)
-          .update(mailArchiveEntries)
-          .set({ sourceKey: rawKey })
-          .where(eq(mailArchiveEntries.id, entry.id));
-      }
-
       await archiveNow(env, { ...entry, sourceKey: rawKey }, bytes, recorded);
     } catch (error) {
       console.error(`Could not archive sent message ${sent.id}`, error);
     }
   }
 
-  return { ...result, rawKey };
+  // The MIME Date header is serialized with second precision.
+  return {
+    ...result,
+    rawKey,
+    rawSize: bytes.byteLength,
+    sentAt: new Date(Math.floor(sentAt.getTime() / 1000) * 1000),
+  };
 }
 
 /** Raw copies that must outlive object cleanup until they are archived. */
@@ -511,37 +456,40 @@ export async function keysAwaitingArchive(env: Env, keys: string[]) {
   if (!env.MAIL_ARCHIVE || !keys.length) return new Set<string>();
   const db = createDb(env.DB);
 
-  const pages = await Promise.all(
-    chunks(keys).map((part) =>
-      db
-        .select({ key: mailArchiveEntries.sourceKey })
-        .from(mailArchiveEntries)
-        .where(
-          and(
-            inArray(mailArchiveEntries.sourceKey, part),
-            inArray(mailArchiveEntries.status, OPEN)
-          )
-        )
-    )
-  );
+  const rows = await db
+    .select({ key: mailArchiveEntries.sourceKey })
+    .from(mailArchiveEntries)
+    .where(
+      and(
+        inJsonList(mailArchiveEntries.sourceKey, keys),
+        inArray(mailArchiveEntries.status, OPEN)
+      )
+    );
 
-  return new Set(pages.flat().flatMap((row) => (row.key ? [row.key] : [])));
+  return new Set(rows.flatMap((row) => (row.key ? [row.key] : [])));
 }
 
-/** Tries a mailbox's open entries now; the raw copies that still aren't archived. */
+/**
+ * Tries now the open entries whose copy a mailbox keeps: its own, and a
+ * list's archived from its member's copy. The raw copies that still
+ * aren't archived, which its deletion keeps.
+ */
 export async function archiveMailboxNow(env: Env, mailboxId: string) {
   if (!env.MAIL_ARCHIVE) return new Set<string>();
   const db = createDb(env.DB);
 
+  const kept = and(
+    or(
+      eq(mailArchiveEntries.mailboxId, mailboxId),
+      like(mailArchiveEntries.sourceKey, `${mailboxPrefix(mailboxId)}%`)
+    ),
+    inArray(mailArchiveEntries.status, OPEN)
+  );
+
   const open = await db
     .select({ id: mailArchiveEntries.id })
     .from(mailArchiveEntries)
-    .where(
-      and(
-        eq(mailArchiveEntries.mailboxId, mailboxId),
-        inArray(mailArchiveEntries.status, OPEN)
-      )
-    );
+    .where(kept);
 
   for (const { id } of open) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- one message in memory at a time
@@ -551,12 +499,7 @@ export async function archiveMailboxNow(env: Env, mailboxId: string) {
   const left = await db
     .select({ key: mailArchiveEntries.sourceKey })
     .from(mailArchiveEntries)
-    .where(
-      and(
-        eq(mailArchiveEntries.mailboxId, mailboxId),
-        inArray(mailArchiveEntries.status, OPEN)
-      )
-    );
+    .where(kept);
 
   return new Set(left.flatMap((row) => (row.key ? [row.key] : [])));
 }
@@ -595,20 +538,19 @@ async function adoptStaged(env: Env) {
     });
 
     // oxlint-disable-next-line eslint/no-await-in-loop -- see above
-    const found = await Promise.all(
-      chunks(staged.map((item) => item.id)).map((ids) =>
-        db
-          .select({
-            id: mailArchiveEntries.id,
-            status: mailArchiveEntries.status,
-            sourceKey: mailArchiveEntries.sourceKey,
-          })
-          .from(mailArchiveEntries)
-          .where(inArray(mailArchiveEntries.id, ids))
-      )
-    );
-
-    const rows = found.flat();
+    const rows = await db
+      .select({
+        id: mailArchiveEntries.id,
+        status: mailArchiveEntries.status,
+        sourceKey: mailArchiveEntries.sourceKey,
+      })
+      .from(mailArchiveEntries)
+      .where(
+        inJsonList(
+          mailArchiveEntries.id,
+          staged.map((item) => item.id)
+        )
+      );
 
     const byId = new Map(rows.map((row) => [row.id, row]));
     const missing = staged.filter((item) => !byId.has(item.id));
@@ -642,7 +584,11 @@ async function adoptStaged(env: Env) {
     for (const item of staged) {
       const row = byId.get(item.id);
 
-      if (row && row.status !== "archived" && !row.sourceKey) {
+      if (
+        row &&
+        OPEN.some((status) => status === row.status) &&
+        row.sourceKey !== item.key
+      ) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- rare: a row recorded before its copy was staged
         await db
           .update(mailArchiveEntries)

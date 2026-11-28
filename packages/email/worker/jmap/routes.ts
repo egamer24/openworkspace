@@ -3,8 +3,6 @@ import {
   createDb,
   describeIssues,
   mailboxAddressSql,
-  mailboxAccess,
-  mailboxes,
   overRateLimit,
   authenticateAccessToken,
   jmapProtectedResourceMetadataUrl,
@@ -12,9 +10,11 @@ import {
   oidcIssuer,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { mailboxAccess, mailboxes } from "@open-workspace/core/schema";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 
 import { MAX_COMPOSER_ATTACHMENT_BYTES } from "../../shared/mail";
 import { JMAP_PATH } from "../../shared/module";
@@ -24,25 +24,23 @@ import {
   MAIL_SEND_SCOPE,
   mailScopes,
 } from "../../shared/permissions";
-import { serializeEml } from "../backups/eml";
 import { vapidConfiguration } from "../mail/push-notifications";
 import {
   createComposerUploadIntent,
-  draftFileKey,
   finalizeComposerUpload,
-  loadComposerUpload,
   storeComposerUploadContent,
   UploadValidationError,
 } from "../mail/uploads";
-import { mailboxStub } from "../mailbox";
+import { readJmapBlob } from "./blobs";
 import { jmapEventStream } from "./eventsource";
 import {
   JmapError,
+  accountRights,
   jmapRequestSchema,
-  runJmapRequest,
-  UPLOAD_BLOB,
-} from "./methods";
-import type { JmapAccount, JmapContext } from "./methods";
+  sessionState,
+} from "./method-core";
+import type { JmapAccount, JmapContext } from "./method-core";
+import { runJmapRequest } from "./methods";
 
 const CAPABILITIES = {
   "urn:ietf:params:jmap:core": {
@@ -65,7 +63,8 @@ type SessionCapabilities = typeof CAPABILITIES & {
 };
 
 const MAIL_ACCOUNT_CAPABILITY = {
-  maxMailboxesPerEmail: 1,
+  // A folder is a label in the Inbox; sent mail is also where its thread is.
+  maxMailboxesPerEmail: 2,
   maxMailboxDepth: 1,
   maxSizeMailboxName: 80,
   maxSizeAttachmentsPerEmail: MAX_COMPOSER_ATTACHMENT_BYTES,
@@ -82,12 +81,12 @@ type AccountCapabilities = {
   };
 };
 
-function accountCapabilities(account: JmapAccount) {
+function accountCapabilities(maySubmit: boolean) {
   const capabilities: AccountCapabilities = {
     "urn:ietf:params:jmap:mail": MAIL_ACCOUNT_CAPABILITY,
   };
 
-  if (account.canSend) {
+  if (maySubmit) {
     capabilities["urn:ietf:params:jmap:submission"] = {
       maxDelayedSend: 0,
       submissionExtensions: {},
@@ -123,66 +122,8 @@ function problem(
   });
 }
 
-/**
- * One of the person's drafts as MIME (its `draft~` blob): what the message
- * would be if sent now, with its files. Null when the draft is gone.
- */
-async function draftEml(
-  env: Env,
-  account: JmapAccount,
-  userId: string,
-  draftId: string
-) {
-  const draft = await mailboxStub(env, account.id).getDraft(userId, draftId);
-
-  if (!draft) return null;
-
-  const list = (values: string[]) =>
-    values.map((address) => ({ address, name: null }));
-
-  const attachments = await Promise.all(
-    draft.attachments.map(async (file) => {
-      const object = await env.MAIL_STORAGE.get(
-        draftFileKey(account.id, userId, file.uploadId)
-      );
-
-      return object
-        ? [
-            {
-              filename: file.filename,
-              type: file.contentType,
-              disposition: file.disposition,
-              contentId: file.contentId ?? undefined,
-              content: await object.arrayBuffer(),
-            },
-          ]
-        : [];
-    })
-  );
-
-  return serializeEml({
-    id: draft.id,
-    from: [{ address: account.address, name: account.displayName || null }],
-    to: list(draft.to),
-    cc: list(draft.cc),
-    bcc: list(draft.bcc),
-    replyTo: draft.replyTo ? list([draft.replyTo]) : [],
-    subject: draft.subject,
-    date: draft.updatedAt,
-    messageId: null,
-    inReplyTo: [],
-    references: [],
-    text: draft.bodyText,
-    html: draft.bodyHtml ?? undefined,
-    attachments: attachments.flat(),
-  });
-}
-
 /** The mailboxes this person can open; each is a JMAP account. */
-export async function jmapAccounts(
-  env: Env,
-  userId: string
-): Promise<JmapAccount[]> {
+export async function jmapAccounts(env: Env, userId: string) {
   const rows = await createDb(env.DB)
     .select({
       id: mailboxes.id,
@@ -204,9 +145,9 @@ export async function jmapAccounts(
   }));
 }
 
-function sessionObject(
+async function sessionObject(
   origin: string,
-  user: { id: string; name: string },
+  user: JmapUser,
   accounts: JmapAccount[],
   vapidPublicKey: string | null
 ) {
@@ -214,6 +155,11 @@ function sessionObject(
     accounts.find((account) => account.isPersonal && account.isPrimary) ??
     accounts.find((account) => account.isPersonal) ??
     accounts[0];
+
+  const primarySubmission =
+    primary && accountRights(primary, user.scopes).submit
+      ? primary
+      : accounts.find((account) => accountRights(account, user.scopes).submit);
 
   const capabilities: SessionCapabilities = { ...CAPABILITIES };
 
@@ -226,28 +172,30 @@ function sessionObject(
   return {
     capabilities,
     accounts: Object.fromEntries(
-      accounts.map((account) => [
-        account.id,
-        {
-          name: account.address,
-          isPersonal: account.isPersonal,
-          isReadOnly: false,
-          accountCapabilities: accountCapabilities(account),
-        },
-      ])
+      accounts.map((account) => {
+        const rights = accountRights(account, user.scopes);
+
+        return [
+          account.id,
+          {
+            name: account.address,
+            isPersonal: account.isPersonal,
+            isReadOnly: !rights.organize && !rights.submit,
+            accountCapabilities: accountCapabilities(rights.submit),
+          },
+        ];
+      })
     ),
-    primaryAccounts: primary
-      ? {
-          "urn:ietf:params:jmap:mail": primary.id,
-          "urn:ietf:params:jmap:submission": primary.id,
-        }
-      : {},
+    primaryAccounts: {
+      "urn:ietf:params:jmap:mail": primary?.id,
+      "urn:ietf:params:jmap:submission": primarySubmission?.id,
+    },
     username: primary?.address ?? user.name,
     apiUrl: `${origin}${JMAP_PATH}/api`,
     downloadUrl: `${origin}${JMAP_PATH}/download/{accountId}/{blobId}/{name}?type={type}`,
     uploadUrl: `${origin}${JMAP_PATH}/upload/{accountId}`,
     eventSourceUrl: `${origin}${JMAP_PATH}/eventsource?types={types}&closeafter={closeafter}&ping={ping}`,
-    state: String(accounts.length),
+    state: await sessionState(accounts, user.scopes, vapidPublicKey),
   };
 }
 
@@ -353,7 +301,7 @@ export const jmapRoutes = new Hono<JmapEnv>()
     const vapid = await vapidConfiguration(c.env);
 
     return c.json(
-      sessionObject(
+      await sessionObject(
         new URL(c.req.url).origin,
         user,
         await jmapAccounts(c.env, user.id),
@@ -410,7 +358,6 @@ export const jmapRoutes = new Hono<JmapEnv>()
       vapid: await vapidConfiguration(c.env),
       accounts: await jmapAccounts(c.env, user.id),
       requestUrl: c.req.url,
-      defer: (task) => c.executionCtx.waitUntil(task),
     };
 
     try {
@@ -434,166 +381,132 @@ export const jmapRoutes = new Hono<JmapEnv>()
     );
 
     if (!account) return problem(c, 404, "about:blank", "Account not found");
-    const blobId = c.req.param("blobId");
-    const draft = /^draft~(.+)$/u.exec(blobId);
 
-    if (draft) {
-      const bytes = await draftEml(c.env, account, user.id, draft[1] ?? "");
+    const blob = await readJmapBlob(
+      c.env,
+      account,
+      user.id,
+      c.req.param("blobId")
+    );
 
-      if (!bytes) return problem(c, 404, "about:blank", "Blob not found");
+    if (!blob) return problem(c, 404, "about:blank", "Blob not found");
 
-      return new Response(bytes, {
-        headers: {
-          "content-type": c.req.query("type") || "message/rfc822",
-          "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(c.req.param("name"))}`,
-          // A draft changes: no long caching.
-          "cache-control": "private, no-store",
-        },
-      });
-    }
-
-    const upload = UPLOAD_BLOB.exec(blobId);
-    const blob = /^(raw|att)~([^~]+)(?:~(.+))?$/u.exec(blobId);
-    let key: string | null | undefined;
-
-    if (upload) {
-      key = await loadComposerUpload({
-        env: c.env,
-        mailboxId: account.id,
-        userId: user.id,
-        uploadId: upload[1],
-      }).then(
-        (found) => found.r2Key,
-        () => null
-      );
-    } else if (blob) {
-      const [, kind, emailId, attachmentId] = blob;
-      const email = await mailboxStub(c.env, account.id).getEmail(emailId);
-      key =
-        kind === "raw"
-          ? email?.rawMimeR2Key
-          : email?.attachmentsJson.find(
-              (attachment) => attachment.id === attachmentId
-            )?.r2Key;
-    }
-
-    const object = key ? await c.env.MAIL_STORAGE.get(key) : null;
-
-    if (!object) return problem(c, 404, "about:blank", "Blob not found");
-
-    const type =
-      c.req.query("type") ||
-      object.httpMetadata?.contentType ||
-      (blob?.[1] === "raw" ? "message/rfc822" : "application/octet-stream");
-
-    return new Response(object.body, {
+    return new Response(blob.body, {
       headers: {
-        "content-type": type,
+        "content-type": c.req.query("type") || blob.type,
         "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(c.req.param("name"))}`,
-        "cache-control": "private, immutable, max-age=31536000",
+        "cache-control": blob.mutable
+          ? "private, no-store"
+          : "private, immutable, max-age=31536000",
       },
     });
   })
-  .post(`${JMAP_PATH}/upload/:accountId`, async (c) => {
-    const user = c.get("jmapUser");
+  .post(
+    `${JMAP_PATH}/upload/:accountId`,
+    // RFC 8620 §6.1: a body over maxSizeUpload is refused with the limit problem.
+    bodyLimit({
+      maxSize: MAX_COMPOSER_ATTACHMENT_BYTES,
+      onError: (c) =>
+        problem(
+          c,
+          413,
+          "urn:ietf:params:jmap:error:limit",
+          "The upload is too large"
+        ),
+    }),
+    async (c) => {
+      const user = c.get("jmapUser");
 
-    const account = (await jmapAccounts(c.env, user.id)).find(
-      (item) => item.id === c.req.param("accountId")
-    );
-
-    // Uploads become attachments of mail being sent, or messages imported
-    // into the person's own mailbox (Email/import, like moving mail there).
-    const imports =
-      account?.isPersonal === true && user.scopes.includes(MAIL_ORGANIZE_SCOPE);
-
-    const refused = imports ? null : missingScope(c, MAIL_SEND_SCOPE);
-
-    if (refused) return refused;
-
-    if (!account) return problem(c, 404, "about:blank", "Account not found");
-
-    if (!imports && !account.canSend) {
-      return problem(c, 403, "about:blank", "This account cannot send");
-    }
-
-    const rateExceeded = await overRateLimit(
-      c,
-      "RATE_LIMIT_30",
-      "mail-upload",
-      user.id
-    );
-
-    if (rateExceeded) {
-      return problem(c, 429, "about:blank", "Too many uploads");
-    }
-
-    const contentType =
-      c.req.header("content-type")?.trim() || "application/octet-stream";
-
-    const declared = Number(c.req.header("content-length"));
-    // Without a length, buffer the body to learn it; uploads are bounded anyway.
-    let body: ReadableStream<Uint8Array> | ArrayBuffer | null = c.req.raw.body;
-    let size = declared;
-
-    if (!Number.isSafeInteger(declared) || declared < 0) {
-      body = await c.req.arrayBuffer();
-      size = body.byteLength;
-    }
-
-    if (size > MAX_COMPOSER_ATTACHMENT_BYTES) {
-      return problem(
-        c,
-        413,
-        "urn:ietf:params:jmap:error:limit",
-        "The upload is too large"
+      const account = (await jmapAccounts(c.env, user.id)).find(
+        (item) => item.id === c.req.param("accountId")
       );
-    }
 
-    try {
-      const intent = await createComposerUploadIntent({
-        env: c.env,
-        mailboxId: account.id,
-        userId: user.id,
-        filename: "upload",
-        contentType,
-        size,
-      });
+      // Uploads become attachments of mail being sent, or messages imported
+      // into the person's own mailbox (Email/import, like moving mail there).
+      const imports =
+        account?.isPersonal === true &&
+        user.scopes.includes(MAIL_ORGANIZE_SCOPE);
 
-      await storeComposerUploadContent({
-        env: c.env,
-        mailboxId: account.id,
-        userId: user.id,
-        uploadId: intent.id,
-        body,
-        contentType,
-        contentLength: size,
-      });
+      const refused = imports ? null : missingScope(c, MAIL_SEND_SCOPE);
 
-      const upload = await finalizeComposerUpload({
-        env: c.env,
-        mailboxId: account.id,
-        userId: user.id,
-        uploadId: intent.id,
-        defer: (task) => c.executionCtx.waitUntil(task),
-      });
+      if (refused) return refused;
 
-      return c.json(
-        {
-          accountId: account.id,
-          blobId: `upl~${upload.id}`,
-          type: upload.contentType,
-          size: upload.size,
-        },
-        201
-      );
-    } catch (error) {
-      if (error instanceof UploadValidationError) {
-        return problem(c, 400, "about:blank", error.message);
+      if (!account) return problem(c, 404, "about:blank", "Account not found");
+
+      if (!imports && !account.canSend) {
+        return problem(c, 403, "about:blank", "This account cannot send");
       }
 
-      throw error;
+      const rateExceeded = await overRateLimit(
+        c,
+        "RATE_LIMIT_30",
+        "mail-upload",
+        user.id
+      );
+
+      if (rateExceeded) {
+        return problem(c, 429, "about:blank", "Too many uploads");
+      }
+
+      const contentType =
+        c.req.header("content-type")?.trim() || "application/octet-stream";
+
+      const declared = Number(c.req.header("content-length"));
+      // A body of a known length streams to storage; one without was read
+      // whole by bodyLimit, and is stored from memory.
+      let body: ReadableStream<Uint8Array> | Blob | null = c.req.raw.body;
+      let size = declared;
+
+      if (!Number.isSafeInteger(declared) || declared < 0) {
+        body = await c.req.blob();
+        size = body.size;
+      }
+
+      try {
+        const intent = await createComposerUploadIntent({
+          env: c.env,
+          mailboxId: account.id,
+          userId: user.id,
+          filename: "upload",
+          contentType,
+          size,
+        });
+
+        await storeComposerUploadContent({
+          env: c.env,
+          mailboxId: account.id,
+          userId: user.id,
+          uploadId: intent.id,
+          body,
+          contentType,
+          contentLength: size,
+        });
+
+        const upload = await finalizeComposerUpload({
+          env: c.env,
+          mailboxId: account.id,
+          userId: user.id,
+          uploadId: intent.id,
+        });
+
+        return c.json(
+          {
+            accountId: account.id,
+            blobId: `upl~${upload.id}`,
+            type: upload.contentType,
+            size: upload.size,
+          },
+          201
+        );
+      } catch (error) {
+        if (error instanceof UploadValidationError) {
+          return problem(c, 400, "about:blank", error.message);
+        }
+
+        throw error;
+      }
     }
-  })
+  )
   .get(`${JMAP_PATH}/eventsource`, async (c) => {
     const refused = missingScope(c, MAIL_READ_SCOPE);
 
@@ -612,6 +525,5 @@ export const jmapRoutes = new Hono<JmapEnv>()
           (await jmapIdentity(c, user.token))?.scopes.includes(MAIL_READ_SCOPE)
         ),
       currentAccounts: () => jmapAccounts(c.env, user.id),
-      defer: (task) => c.executionCtx.waitUntil(task),
     });
   });

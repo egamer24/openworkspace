@@ -1,11 +1,16 @@
-import { Skeleton, TooltipProvider, cn } from "@open-workspace/core/ui";
+import {
+  DelayedFallback,
+  Skeleton,
+  TooltipProvider,
+  cn,
+} from "@open-workspace/core/ui";
 import { ChevronRight, PenLine } from "lucide-react";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 
 import { FolderGlyph } from "./folder-glyph";
 import { FolderManager } from "./folder-manager";
-import { orderedFolders, unreadOf } from "./mail-folders";
+import { folderCountLabel, orderedFolders, unreadOf } from "./mail-folders";
 import { CountPill, Monogram } from "./mail-primitives";
 import type { Mailbox, MailFolder } from "./types";
 import type { MailController } from "./use-mail-controller";
@@ -46,6 +51,7 @@ export function ComposeButton({
     <button
       type="button"
       aria-label={iconOnly ? "New message" : undefined}
+      data-compose-opener
       disabled={disabled}
       onClick={onClick}
       className={cn(
@@ -66,10 +72,13 @@ function FolderRow({
   folder,
   active,
   onSelect,
+  intent,
 }: {
   folder: MailFolder;
   active: boolean;
   onSelect: () => void;
+  /** Starts loading the folder's list when the person is about to open it. */
+  intent: ReturnType<MailController["listIntent"]>;
 }) {
   const unread = unreadOf(folder);
 
@@ -78,6 +87,7 @@ function FolderRow({
       <button
         type="button"
         aria-current={active ? "page" : undefined}
+        {...intent}
         onClick={onSelect}
         className={cn(
           "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-1 pl-2.5 text-left text-[13px] transition-colors outline-none",
@@ -100,11 +110,7 @@ function FolderRow({
         <CountPill
           count={unread}
           strong={active || folder.systemType === "inbox"}
-          label={
-            folder.systemType === "drafts"
-              ? `${unread} drafts`
-              : `${unread} unread`
-          }
+          label={folderCountLabel(folder, unread)}
         />
       </button>
     </li>
@@ -116,7 +122,7 @@ const EXPANDED_KEY = "openworkspace.mail.expandedMailboxes";
 /** What `writeExpanded` stores: the ids of the expanded mailboxes. */
 const expandedIds = z.array(z.string());
 
-function readExpanded(): string[] {
+function readExpanded() {
   try {
     const stored = expandedIds.safeParse(
       JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]")
@@ -192,13 +198,16 @@ export function NavTree({ mail }: { mail: MailController }) {
           <p className="text-muted-foreground px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-[0.06em] uppercase">
             Mailboxes
           </p>
-          {mail.mailboxQuery.isLoading ? (
-            <div className="space-y-2 px-2 pt-1">
-              {Array.from({ length: 6 }, (_, index) => (
-                <Skeleton key={index} className="h-5 w-full" />
-              ))}
-            </div>
-          ) : (
+          <DelayedFallback
+            pending={mail.mailboxQuery.isLoading}
+            fallback={
+              <div className="space-y-2 px-2 pt-1">
+                {Array.from({ length: 6 }, (_, index) => (
+                  <Skeleton key={index} className="h-5 w-full" />
+                ))}
+              </div>
+            }
+          >
             <ul className="space-y-0.5">
               {mail.mailboxes.map((item) => {
                 const active = item.id === activeMailbox?.id;
@@ -226,10 +235,11 @@ export function NavTree({ mail }: { mail: MailController }) {
                         type="button"
                         title={item.address}
                         aria-current={active ? "true" : undefined}
+                        {...(active ? {} : mail.listIntent(item.id))}
                         onClick={() => {
                           tree.open(item.id);
 
-                          if (!active) mail.selectMailbox(item.id);
+                          if (!active) void mail.switchMailbox(item.id);
                         }}
                         className="focus-visible:ring-sidebar-ring flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-2"
                       >
@@ -257,6 +267,7 @@ export function NavTree({ mail }: { mail: MailController }) {
                       <MailboxFolders
                         mailbox={item}
                         activeFolder={active ? mail.folder : null}
+                        intent={(folder) => mail.listIntent(item.id, folder)}
                         onSelect={(folder) => {
                           mail.openFolder(item.id, folder);
                         }}
@@ -266,7 +277,7 @@ export function NavTree({ mail }: { mail: MailController }) {
                 );
               })}
             </ul>
-          )}
+          </DelayedFallback>
         </div>
       </nav>
     </TooltipProvider>
@@ -278,52 +289,56 @@ function MailboxFolders({
   mailbox,
   activeFolder,
   onSelect,
+  intent,
 }: {
   mailbox: Mailbox;
   /** The selected folder when this is the active mailbox. */
   activeFolder: string | null;
   onSelect: (folder: string) => void;
+  intent: (folder: string) => ReturnType<MailController["listIntent"]>;
 }) {
   const foldersQuery = useFolders(mailbox.id);
   const folders = foldersQuery.data?.folders ?? [];
 
   return (
     <div className="border-sidebar-border relative mt-0.5 mb-2 ml-[13px] border-l pl-2">
-      {foldersQuery.isLoading ? (
-        <div className="space-y-2 py-1.5 pl-2">
-          {Array.from({ length: 5 }, (_, index) => (
-            <Skeleton key={index} className="h-4 w-4/5" />
-          ))}
-        </div>
-      ) : (
-        <>
-          {/* The mailbox's address heads its one list of folders, with their settings beside it. */}
-          <div className="flex h-7 items-center gap-1 pl-2.5">
-            <p className="text-muted-foreground min-w-0 flex-1 truncate text-[11px]">
-              {mailbox.address}
-            </p>
-            <span className="[&_button]:size-6 [&_button]:rounded-md [&_svg]:size-3.5">
-              <FolderManager
-                mailboxId={mailbox.id}
-                canOrganize={mailbox.canOrganize}
-                activeFolderId={activeFolder ?? "inbox"}
-                folders={folders}
-                onSelectFolder={onSelect}
-              />
-            </span>
-          </div>
-          <ul className="space-y-px">
-            {orderedFolders(folders).map((entry) => (
-              <FolderRow
-                key={entry.id}
-                folder={entry}
-                active={entry.id === activeFolder}
-                onSelect={() => onSelect(entry.id)}
-              />
+      <DelayedFallback
+        pending={foldersQuery.isLoading}
+        fallback={
+          <div className="space-y-2 py-1.5 pl-2">
+            {Array.from({ length: 5 }, (_, index) => (
+              <Skeleton key={index} className="h-4 w-4/5" />
             ))}
-          </ul>
-        </>
-      )}
+          </div>
+        }
+      >
+        {/* The mailbox's address heads its one list of folders, with their settings beside it. */}
+        <div className="flex h-7 items-center gap-1 pl-2.5">
+          <p className="text-muted-foreground min-w-0 flex-1 truncate text-[11px]">
+            {mailbox.address}
+          </p>
+          <span className="[&_button]:size-6 [&_button]:rounded-md [&_svg]:size-3.5">
+            <FolderManager
+              mailboxId={mailbox.id}
+              canOrganize={mailbox.canOrganize}
+              activeFolderId={activeFolder ?? "inbox"}
+              folders={folders}
+              onSelectFolder={onSelect}
+            />
+          </span>
+        </div>
+        <ul className="space-y-px">
+          {orderedFolders(folders).map((entry) => (
+            <FolderRow
+              key={entry.id}
+              folder={entry}
+              active={entry.id === activeFolder}
+              onSelect={() => onSelect(entry.id)}
+              intent={intent(entry.id)}
+            />
+          ))}
+        </ul>
+      </DelayedFallback>
     </div>
   );
 }

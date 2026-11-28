@@ -23,3 +23,8 @@ export function runAlarmUntil<T>(
     }
   );
 }
+
+/** How many conversations a move (`bulkUpdateConversations`) moved; null when a folder was missing. */
+export function movedCount(placed: { moved: string[] } | null) {
+  return placed ? placed.moved.length : null;
+}

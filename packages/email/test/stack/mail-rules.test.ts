@@ -91,6 +91,7 @@ async function placeOf(mailboxId: string, emailId: string) {
 type ApiBody =
   | z.input<typeof ruleInputSchema>
   | z.input<typeof ruleTestSchema>
+  | { enabled: boolean }
   | { name: string }
   | { pattern: string };
 
@@ -157,6 +158,11 @@ describe("mailbox rules", () => {
       ).rule.id;
 
     await create({
+      name: "Archive receipts",
+      conditions: [{ type: "subject", op: "contains", value: "receipt" }],
+      actions: [{ type: "archive" }],
+    });
+    await create({
       name: "Receipts",
       conditions: [{ type: "subject", op: "contains", value: "receipt" }],
       actions: [
@@ -184,6 +190,7 @@ describe("mailbox rules", () => {
     );
 
     expect(rules.rules.map((rule) => rule.name)).toEqual([
+      "Archive receipts",
       "Receipts",
       "Bcc",
       "Noise",
@@ -325,6 +332,25 @@ describe("mailbox rules", () => {
         .map((rule) => rule.name)
     ).toEqual(["Receipts"]);
 
+    // Its missing destination leaves the earlier Archive in force, but Mark read still applies.
+    const archived = await deliver(mailboxId, {
+      id: "receipt-after-delete",
+      from: "shop@example.net",
+      to: own,
+      subject: "Another purchase receipt",
+    });
+
+    expect((await placeOf(mailboxId, archived.id)).mailbox_state).toBe(
+      "archive"
+    );
+    expect(
+      await hooks.mailboxSql(
+        mailboxId,
+        "select user_id from email_read_states where email_id = ?",
+        archived.id
+      )
+    ).toHaveLength(1);
+
     // It can still be switched off as it is.
     const stored = await readJson(
       await api(cookie, `/mailboxes/${mailboxId}/rules`),
@@ -333,7 +359,11 @@ describe("mailbox rules", () => {
       })
     );
 
-    const { id: brokenId, ...broken } = required(
+    const {
+      id: brokenId,
+      enabled,
+      ...broken
+    } = required(
       stored.rules.find((rule) => rule.name === "Receipts"),
       "the Receipts rule is listed"
     );
@@ -341,12 +371,51 @@ describe("mailbox rules", () => {
     const switchedOff = await api(
       cookie,
       `/mailboxes/${mailboxId}/rules/${brokenId}`,
-      "PUT",
-      { ...broken, enabled: false }
+      "PATCH",
+      { enabled: false }
     );
 
     expect(switchedOff.status).toBe(200);
     await switchedOff.body?.cancel();
+
+    expect(enabled).toBe(true);
+
+    const edit = await api(
+      cookie,
+      `/mailboxes/${mailboxId}/rules/${brokenId}`,
+      "PUT",
+      { ...broken, name: "Renamed receipts" }
+    );
+
+    expect(edit.status).toBe(200);
+    expect(await edit.json()).toMatchObject({
+      rule: { name: "Renamed receipts", enabled: false },
+    });
+  });
+
+  it("rejects conflicting actions in one rule", async () => {
+    const conflicts: z.input<typeof ruleInputSchema>["actions"][] = [
+      [{ type: "archive" }, { type: "trash" }],
+      [{ type: "spam" }, { type: "notSpam" }],
+    ];
+
+    await Promise.all(
+      conflicts.map(async (actions) => {
+        const response = await api(
+          cookie,
+          `/mailboxes/${mailboxId}/rules`,
+          "POST",
+          {
+            name: "Conflicting destinations",
+            conditions: [{ type: "hasAttachment" }],
+            actions,
+          }
+        );
+
+        expect(response.status).toBe(400);
+        await response.body?.cancel();
+      })
+    );
   });
 
   it("refuse a mailing list condition that looks for nothing", async () => {

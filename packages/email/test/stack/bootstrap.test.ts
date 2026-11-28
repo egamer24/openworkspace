@@ -63,18 +63,19 @@ async function bootstrapBody(query = "") {
 const mailOf = (body: z.output<typeof bootstrapResponse>) =>
   required(body.modules.email, "bootstrap carries mail's data");
 
-const message = (id: string, at: number): NewEmail => ({
-  id,
-  conversationId: `conv_${id}`,
-  direction: "incoming",
-  fromJson: [{ address: "sender@example.net", name: null }],
-  toJson: [{ address: "admin@example.test", name: null }],
-  subject: `Subject ${id}`,
-  preview: id,
-  bodyText: id,
-  timelineAt: new Date(at),
-  transportState: "received",
-});
+const message = (id: string, at: number) =>
+  ({
+    id,
+    conversationId: `conv_${id}`,
+    direction: "incoming",
+    fromJson: [{ address: "sender@example.net", name: null }],
+    toJson: [{ address: "admin@example.test", name: null }],
+    subject: `Subject ${id}`,
+    preview: id,
+    bodyText: id,
+    timelineAt: new Date(at),
+    transportState: "received",
+  }) satisfies NewEmail;
 
 beforeAll(async () => {
   cookie = await bootstrapAdmin();

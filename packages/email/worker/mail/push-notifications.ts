@@ -8,20 +8,24 @@ import {
   zValidator,
   requireSessionAuth,
   createDb,
-  mailboxAccess,
-  mailboxes,
-  users,
   mailboxAddressSql,
   mailboxKindOrderSql,
   apiError,
   createId,
+  sendInBatches,
 } from "@open-workspace/core/module";
 import type {
   BatchStatement,
   Database,
   AppEnv,
 } from "@open-workspace/core/module";
-import { and, desc, eq, isNull, or } from "drizzle-orm";
+import {
+  mailboxAccess,
+  mailboxes,
+  users,
+  sessions,
+} from "@open-workspace/core/schema";
+import { and, desc, eq, isNotNull, isNull, notInArray, or } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -29,26 +33,13 @@ import type { MailboxPushJob } from "../../shared/mail";
 import { mailPath } from "../../shared/mail-path";
 import {
   mailboxNotificationPreferences,
+  jmapPushSubscriptions,
   pushSubscriptions,
 } from "../db/schema";
 import { deliverJmapStateChange } from "../jmap/push";
 import { mailboxStub } from "../mailbox";
 import { getMailboxAccess } from "./access";
-import { assertProxyableRemoteUrl } from "./remote-proxy";
-
-/**
- * Push goes to whatever push service the subscriber's browser uses, so any
- * public HTTPS host is accepted (a self-hosted Mozilla autopush included).
- * What is refused is what the image proxy refuses: credentials in the URL,
- * localhost, private and internal addresses, and internal-only names.
- */
-function isPublicPushEndpoint(endpoint: string) {
-  try {
-    return assertProxyableRemoteUrl(endpoint).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+import { isPublicPushEndpoint } from "./push-endpoint";
 
 const pushSubscriptionSchema = z.object({
   // The Worker POSTs to the endpoint for every new message, so it must be a
@@ -93,7 +84,6 @@ const notificationPreferenceSchema = z.object({ enabled: z.boolean() });
 
 const pushJobBaseSchema = z.object({
   mailboxId: z.string().min(1),
-  conversationId: z.string().min(1),
   messageId: z.string().min(1),
   occurredAt: z.number().int().nonnegative(),
   sender: z.string().min(1).max(500),
@@ -105,6 +95,7 @@ const pushJobSchema = z.discriminatedUnion("type", [
     type: z.literal("jmap-state"),
     mailboxId: z.string().min(1),
     state: z.string().min(1).max(100),
+    delivered: z.boolean().default(false),
     occurredAt: z.number().int().nonnegative(),
   }),
   pushJobBaseSchema.extend({ type: z.literal("dispatch") }),
@@ -116,7 +107,6 @@ const pushJobSchema = z.discriminatedUnion("type", [
 ]) satisfies z.ZodType<MailboxPushJob>;
 
 const MAX_PUSH_JOB_AGE_MS = 15 * 60 * 1000;
-const MAX_QUEUE_SEND_BATCH_SIZE = 100;
 
 type PushConfiguration = {
   publicKey: string;
@@ -372,35 +362,44 @@ export const pushNotificationRoutes = new Hono<AppEnv>()
   );
 
 /**
- * One session was revoked or signed out: its device stops getting
- * notifications, in the batch that deletes the session. Rows without a
+ * Some of a person's sessions ended: devices on sessions that are gone stop
+ * getting notifications, in the batch that deletes them. Rows without a
  * session (registered before they were recorded) stay until the device
- * registers again or every session goes.
+ * registers again or every session goes; so do those of expired sessions,
+ * whose device moves them when it signs in again.
  */
-export function deleteSessionPushSubscriptions(
+export function deleteEndedSessionPushSubscriptions(
   db: Database,
-  session: { userId: string; sessionId: string }
-): BatchStatement[] {
+  userId: string
+) {
   return [
     db
       .delete(pushSubscriptions)
       .where(
         and(
-          eq(pushSubscriptions.userId, session.userId),
-          eq(pushSubscriptions.sessionId, session.sessionId)
+          eq(pushSubscriptions.userId, userId),
+          isNotNull(pushSubscriptions.sessionId),
+          notInArray(
+            pushSubscriptions.sessionId,
+            db
+              .select({ id: sessions.id })
+              .from(sessions)
+              .where(eq(sessions.userId, userId))
+          )
         )
       ),
-  ];
+  ] satisfies BatchStatement[];
 }
 
 /** A person's sessions were all revoked: no device of theirs gets notifications. */
-export function deleteUserPushSubscriptions(
-  db: Database,
-  userId: string
-): BatchStatement[] {
+export function deleteUserPushSubscriptions(db: Database, userId: string) {
   return [
     db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, userId)),
-  ];
+    // Mail apps' JMAP subscriptions too: their tokens went with the sessions.
+    db
+      .delete(jmapPushSubscriptions)
+      .where(eq(jmapPushSubscriptions.userId, userId)),
+  ] satisfies BatchStatement[];
 }
 
 function subscriptionsForMailbox(env: Env, mailboxId: string) {
@@ -455,30 +454,18 @@ async function dispatchPushJob(
 
   if (!mailbox || !subscriptions.length) return;
 
-  const requests: MessageSendRequest<MailboxPushJob>[] = subscriptions.map(
-    (subscription) => ({
-      body: {
-        ...job,
-        type: "deliver",
-        targetSubscriptionId: subscription.id,
-        mailboxDisplayName: mailbox.displayName,
-      },
-    })
-  );
-
-  const batches: MessageSendRequest<MailboxPushJob>[][] = [];
-
-  for (
-    let index = 0;
-    index < requests.length;
-    index += MAX_QUEUE_SEND_BATCH_SIZE
-  ) {
-    batches.push(requests.slice(index, index + MAX_QUEUE_SEND_BATCH_SIZE));
-  }
-
-  // Each subscription's delivery is its own job, so the batches are independent.
-  await Promise.all(
-    batches.map((batch) => env.PUSH_NOTIFICATIONS.sendBatch(batch))
+  // Each subscription's delivery is its own job.
+  await sendInBatches(
+    env.PUSH_NOTIFICATIONS,
+    subscriptions.map(
+      (subscription) =>
+        ({
+          ...job,
+          type: "deliver",
+          targetSubscriptionId: subscription.id,
+          mailboxDisplayName: mailbox.displayName,
+        }) satisfies MailboxPushJob
+    )
   );
 }
 
@@ -551,12 +538,12 @@ async function deliverPushJob(
     return;
   }
 
-  const suppressed = await mailboxStub(env, job.mailboxId).shouldSuppressPush(
+  const destination = await mailboxStub(env, job.mailboxId).pushDestination(
     job.messageId,
     subscription.userId
   );
 
-  if (suppressed) return;
+  if (!destination) return;
 
   try {
     const delivered = await sendPushNotification(
@@ -567,7 +554,11 @@ async function deliverPushJob(
       {
         title: `New email in ${job.mailboxDisplayName}`,
         body: `${job.sender} · ${job.subject || "(no subject)"}`,
-        url: mailPath(job.mailboxId, "inbox", job.conversationId),
+        url: mailPath(
+          job.mailboxId,
+          destination.folder,
+          destination.conversationId
+        ),
         tag: `message-${job.messageId}`,
       },
       configuration,

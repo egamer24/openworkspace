@@ -30,7 +30,7 @@ let cookie: string;
 let userId: string;
 let mailboxId: string;
 
-function incoming(id: string, conversationId: string, at: number): NewEmail {
+function incoming(id: string, conversationId: string, at: number) {
   return {
     id,
     conversationId,
@@ -42,7 +42,7 @@ function incoming(id: string, conversationId: string, at: number): NewEmail {
     bodyText: id,
     timelineAt: new Date(at),
     transportState: "received",
-  };
+  } satisfies NewEmail;
 }
 
 async function api(path: string, init: RequestInit = {}) {
@@ -134,7 +134,19 @@ describe("mailbox inbox counts in D1", () => {
       method: "PATCH",
       body: JSON.stringify({ isRead: true }),
     });
-    await expectListedUnread(3);
+    const readVersion = (await expectListedUnread(3)).version;
+    // The folder changes the web version. Both the total and this user's
+    // read count must survive the version-only update.
+    await mailbox(mailboxId).createFolder("fld_counts", "Receipts");
+
+    const afterFolder = await poll(
+      listedUnread,
+      (row) => row.version > readVersion,
+      { timeout: 5000, interval: 50 }
+    );
+
+    expect(afterFolder.version).toBeGreaterThan(readVersion);
+    expect(afterFolder.unreadCount).toBe(3);
     expect(
       await env.DB.prepare(
         "SELECT user_id, read_count FROM mailbox_read_counts WHERE mailbox_id = ?"
@@ -163,7 +175,8 @@ describe("mailbox inbox counts in D1", () => {
     await mailbox(mailboxId).bulkUpdateConversations(
       ["conv_count_a"],
       "inbox",
-      { mailboxState: "trash" }
+      { mailboxState: "trash" },
+      { userId: "usr_mover", trustSenders: true }
     );
     const afterMove = await expectListedUnread(1);
     expect(afterMove.version).toBe(
@@ -173,7 +186,8 @@ describe("mailbox inbox counts in D1", () => {
     await mailbox(mailboxId).bulkUpdateConversations(
       ["conv_count_c"],
       "inbox",
-      { mailboxState: "archive" }
+      { mailboxState: "archive" },
+      { userId: "usr_mover", trustSenders: true }
     );
     await expectListedUnread(0);
     expect(await d1Counts()).toMatchObject({ incoming_count: 1 });
@@ -183,7 +197,8 @@ describe("mailbox inbox counts in D1", () => {
     await mailbox(mailboxId).bulkUpdateConversations(
       ["conv_count_c"],
       "archive",
-      { mailboxState: "active" }
+      { mailboxState: "active" },
+      { userId: "usr_mover", trustSenders: true }
     );
     await expectListedUnread(1);
     await mailbox(mailboxId)

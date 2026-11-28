@@ -3,7 +3,9 @@ import { format, isThisYear, isToday } from "date-fns";
 
 import type { Mailbox, MessageDetail } from "./types";
 
-export function senderName(message: MessageDetail) {
+export function senderName(
+  message: Pick<MessageDetail, "fromName" | "fromAddress">
+) {
   return message.fromName || message.fromAddress;
 }
 
@@ -45,7 +47,11 @@ function recipientLabel(address: string, mailbox?: Mailbox) {
   return isOwnAddress(address, mailbox) ? "me" : address;
 }
 
-export function recipientSummary(message: MessageDetail, mailbox?: Mailbox) {
+export function recipientSummary(
+  message: Pick<MessageDetail, "toAddresses" | "ccAddresses" | "bccAddresses"> &
+    Partial<Pick<MessageDetail, "viaList">>,
+  mailbox?: Mailbox
+) {
   const to = message.toAddresses.map((address) =>
     recipientLabel(address, mailbox)
   );

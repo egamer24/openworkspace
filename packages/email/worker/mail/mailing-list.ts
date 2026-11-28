@@ -1,26 +1,26 @@
 import {
   createDb,
   mailboxAddressSql,
-  mailboxAccess,
-  mailboxes,
-  teamMembership,
-  users,
   emailDomain,
   normalizeEmail,
   normalizeMailboxAddress,
 } from "@open-workspace/core/module";
+import {
+  mailboxAccess,
+  mailboxes,
+  teamMembership,
+  users,
+} from "@open-workspace/core/schema";
 import type { ListPostingPolicy } from "@open-workspace/core/shared";
 import { and, eq, sql } from "drizzle-orm";
 
-import { mailboxStub } from "../mailbox";
-import { receiveArchived } from "./archive";
 import { parseInboundAuthentication } from "./auth-headers";
-import { rawHeaderText } from "./inbound";
-import { inboundDeliveryId } from "./inbound-delivery";
-import { rawMessageKey } from "./storage-keys";
+import { rawFromAddress, rawHeaderText } from "./inbound";
 
 export type MailingList = {
   id: string;
+  /** The list's own address, not an alias or plus address mail came by. */
+  address: string;
   teamId: string;
   listPosting: ListPostingPolicy;
 };
@@ -51,15 +51,7 @@ async function memberMailboxIds(db: D1Database, teamId: string) {
  * Cloudflare. Anything else may be forged and grants no posting rights.
  */
 async function verifiedSender(rawMime: ArrayBuffer) {
-  let from: string | null = null;
-
-  try {
-    const { default: PostalMime } = await import("postal-mime");
-    from =
-      (await PostalMime.parse(rawHeaderText(rawMime))).from?.address ?? null;
-  } catch {
-    return null;
-  }
+  const from = await rawFromAddress(rawMime);
 
   if (!from) return null;
 
@@ -121,81 +113,34 @@ async function mayPost(
 }
 
 /**
- * Copies mail sent to a team's mailing list into each member's own mailbox.
- * The copies share one stored original and never leave the workspace.
+ * Who gets mail sent to a team's mailing list: each member's own mailbox,
+ * with the list's address to mark the copies by (whichever of its
+ * addresses the mail was sent to). Null when the post is refused, which
+ * this says to the sender. The copies never leave the workspace.
  */
-export async function deliverToList(input: {
+export async function listRecipients(input: {
   env: Env;
   list: MailingList;
-  message: { from: string; to: string; setReject(reason: string): void };
+  message: { setReject(reason: string): void };
   raw: ArrayBuffer;
-  receivedAt: number;
 }) {
   const { env, list, message, raw } = input;
+  const listAddress = normalizeMailboxAddress(list.address);
 
   if (!(await mayPost(env.DB, list, raw))) {
-    message.setReject(
-      `You are not allowed to post to ${normalizeMailboxAddress(message.to)}`
-    );
+    message.setReject(`You are not allowed to post to ${listAddress}`);
 
-    return;
+    return null;
   }
 
-  const recipients = await memberMailboxIds(env.DB, list.teamId);
+  const targets = await memberMailboxIds(env.DB, list.teamId);
 
-  if (!recipients.length) return;
-  const listAddress = normalizeMailboxAddress(message.to);
+  // No one would get it: say so rather than accept and lose it.
+  if (!targets.length) {
+    message.setReject(`${listAddress} has no members`);
 
-  // Each member keeps its own original, so deleting one copy for good
-  // leaves the others theirs.
-  const deliveries = await Promise.all(
-    recipients.map(async (mailboxId) => {
-      const id = await inboundDeliveryId({
-        mailboxId,
-        envelopeFrom: message.from,
-        envelopeTo: message.to,
-        raw,
-      });
+    return null;
+  }
 
-      return { id, mailboxId, rawObjectKey: rawMessageKey(mailboxId, id) };
-    })
-  );
-
-  const deliveryId = await inboundDeliveryId({
-    mailboxId: list.id,
-    envelopeFrom: message.from,
-    envelopeTo: message.to,
-    raw,
-  });
-
-  // Archived once, as the list's, from the first member's copy (which its
-  // mailbox keeps until it is archived).
-  await receiveArchived(
-    env,
-    {
-      id: deliveryId,
-      mailboxId: list.id,
-      sourceKey: deliveries[0]?.rawObjectKey ?? null,
-      receivedAt: input.receivedAt,
-    },
-    raw,
-    async () => {
-      await Promise.all(
-        deliveries.map(async (delivery) => {
-          // Stored before it is queued: a failed upload bounces the
-          // message instead of leaving a delivery without its original.
-          await env.MAIL_STORAGE.put(delivery.rawObjectKey, raw, {
-            httpMetadata: { contentType: "message/rfc822" },
-          });
-          await mailboxStub(env, delivery.mailboxId).enqueueInbound({
-            ...delivery,
-            envelopeFrom: message.from,
-            envelopeTo: message.to,
-            listAddress,
-            receivedAt: input.receivedAt,
-          });
-        })
-      );
-    }
-  );
+  return { targets, listAddress };
 }

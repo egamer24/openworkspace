@@ -142,7 +142,21 @@ export function ComposerToolbar({
       ? value
       : `https://${value}`;
 
-    editor.chain().focus().extendMarkRange("link").setLink({ href }).run();
+    editor
+      .chain()
+      .focus()
+      .extendMarkRange("link")
+      .command(({ commands, tr }) => {
+        if (!commands.setLink({ href })) return false;
+
+        if (!tr.selection.empty) return true;
+
+        // With no label selected, insert the address under the validated link mark.
+        tr.insertText(href);
+
+        return commands.unsetMark("link");
+      })
+      .run();
     setLinkValue("");
     closeLinkEditor(true);
   }

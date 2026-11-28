@@ -18,7 +18,7 @@ type Tone = "pass" | "fail" | "warn" | "neutral";
 
 function resultTone(
   value: AuthResult | "pass" | "fail" | "none" | null | undefined
-): Tone {
+) {
   if (value === "pass") return "pass";
 
   if (value === "fail" || value === "permerror") return "fail";

@@ -1,15 +1,13 @@
 import { expect, it } from "bun:test";
 
 import { required } from "@open-workspace/core/shared";
-import {
-  MAX_OFFICE_PREVIEW_BYTES,
-  officePreviewKey,
-} from "@open-workspace/email/shared/office-preview.ts";
+import { MAX_OFFICE_PREVIEW_BYTES } from "@open-workspace/email/shared/office-preview.ts";
 import type { OfficePreviewJob } from "@open-workspace/email/shared/office-preview.ts";
 import { inboundMessageId } from "@open-workspace/email/worker/mail/inbound.ts";
+import { officePreviewKey } from "@open-workspace/email/worker/mail/storage-keys.ts";
 
 import { emailQueueRoles } from "../../shared/module.ts";
-import { runAlarmUntil } from "./mailbox-helpers.ts";
+import { runAlarmUntil, movedCount } from "./mailbox-helpers.ts";
 import {
   env,
   hooks,
@@ -113,9 +111,16 @@ it("persists preview work with the email, reuses PDFs on redelivery, and deletes
       ?.pdfPreviewStatus
   ).toBe("ready");
   expect(await consume(job)).toMatchObject({ ack: true, retry: false });
-  await mailbox.bulkUpdateConversations(["conv_preview"], "inbox", {
-    mailboxState: "trash",
-  });
+  movedCount(
+    await mailbox.bulkUpdateConversations(
+      ["conv_preview"],
+      "inbox",
+      {
+        mailboxState: "trash",
+      },
+      { userId: "usr_mover", trustSenders: true }
+    )
+  );
   await mailbox.permanentlyDeleteConversations(["conv_preview"]);
   await runAlarmUntil(
     mailboxId,
@@ -170,9 +175,16 @@ it("retries temporary converter failures and eventually leaves the original down
 
 it("cleans up a late PDF on redelivery after the email and its original cleanup are gone", async () => {
   const { mailboxId, mailbox, job } = await insertOffice();
-  await mailbox.bulkUpdateConversations(["conv_preview"], "inbox", {
-    mailboxState: "trash",
-  });
+  movedCount(
+    await mailbox.bulkUpdateConversations(
+      ["conv_preview"],
+      "inbox",
+      {
+        mailboxState: "trash",
+      },
+      { userId: "usr_mover", trustSenders: true }
+    )
+  );
   await mailbox.permanentlyDeleteConversations(["conv_preview"]);
   await runAlarmUntil(
     mailboxId,

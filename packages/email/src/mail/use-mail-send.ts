@@ -6,7 +6,8 @@ import type { ReplyActionMode } from "../../shared/mail";
 import type { StoredImageRef } from "../../shared/rich-content";
 import { mailApi } from "../lib/mail-api";
 import type { SubmittedComposerUpload } from "./composer-session";
-import { scheduleMailboxRefresh } from "./mail-query-cache";
+import { applyMailboxChange } from "./mail-query-cache";
+import { forgetDrafts } from "./use-drafts";
 
 export type SubmittedMessage = SuccessfulResponse<
   Awaited<ReturnType<typeof mailApi.api.mail.messages.$post>>
@@ -22,6 +23,7 @@ type MessageContent = {
   storedImages?: StoredImageRef[];
   /** The composer's draft, which the server deletes once the message is accepted. */
   draftId?: string;
+  draftVersion?: number;
 };
 
 type MailSendInput =
@@ -42,6 +44,7 @@ type MailSendInput =
     })
   | (MessageContent & {
       kind: "forward";
+      forwardedAttachmentIds?: string[];
       sourceEmailId: string;
       to: string[];
       cc: string[];
@@ -55,10 +58,7 @@ type WithoutRequestId<Input> = Input extends MailSendInput
 
 export type MailSendDraft = WithoutRequestId<MailSendInput>;
 
-export function withMailSendRequestId(
-  draft: MailSendDraft,
-  requestId: string
-): MailSendInput {
+export function withMailSendRequestId(draft: MailSendDraft, requestId: string) {
   switch (draft.kind) {
     case "compose": {
       return { ...draft, requestId };
@@ -92,6 +92,7 @@ export function useMailSend() {
         attachments: input.uploadedAttachments ?? [],
         storedImages: input.storedImages ?? [],
         draftId: input.draftId,
+        draftVersion: input.draftVersion,
       };
 
       if (input.kind === "reply") {
@@ -113,6 +114,7 @@ export function useMailSend() {
           await mailApi.api.mail.messages[":id"].forward.$post({
             param: { id: input.sourceEmailId },
             json: {
+              forwardedAttachmentIds: input.forwardedAttachmentIds,
               ...request,
               to: input.to,
               cc: input.cc,
@@ -140,8 +142,11 @@ export function useMailSend() {
     // message id from it, so a lost response cannot create a second message.
     retry: (failureCount, error) =>
       failureCount < 1 && (!(error instanceof ApiError) || error.status >= 500),
+    // Here, not in the composer: it may be gone (the person moved on) by
+    // the time the message is sent, and its draft must not come back.
     onSuccess: (_result, input) => {
-      scheduleMailboxRefresh(client, input.mailboxId);
+      if (input.draftId) forgetDrafts(client, input.mailboxId, [input.draftId]);
+      else applyMailboxChange(client, input.mailboxId);
     },
   });
 

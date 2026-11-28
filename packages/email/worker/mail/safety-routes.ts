@@ -16,8 +16,8 @@ import {
   MAIL_SEND_SCOPE,
 } from "../../shared/permissions";
 import { mailboxStub } from "../mailbox";
-import type { Email } from "../mailbox/schema";
 import { accessibleMailbox } from "./access";
+import { mayOrganizeMailbox, organizeRefusal } from "./capabilities";
 import { oneClickFetcher } from "./demo-routes";
 import { emailListKey } from "./message-view";
 import { submitOutgoing } from "./outbound-service";
@@ -30,12 +30,14 @@ import {
   unsubscribeSchema,
 } from "./schemas";
 import {
+  mailtoUnsubscribeAddress,
   oneClickHost,
-  parseMailtoUnsubscribe,
   postOneClick,
 } from "./unsubscribe";
 import {
-  recordWorkspaceFeedback,
+  blocksOwnMailDomain,
+  mailboxBlockRefused,
+  shareSpamVerdicts,
   workspaceBlockPatterns,
 } from "./workspace-safety";
 
@@ -43,33 +45,21 @@ function forbidden(c: Context<AppEnv>) {
   return apiError(c, 403, "FORBIDDEN", "Mailbox access is required");
 }
 
-/** Report one message as spam: Spam folder, sender feedback here and workspace-wide. */
-async function reportOne(input: {
-  env: Env;
-  mailboxId: string;
-  userId: string;
-  email: Email;
-}) {
-  const result = await mailboxStub(input.env, input.mailboxId).reportMessage({
-    emailId: input.email.id,
-    userId: input.userId,
-  });
+/** Report spam of messages or conversations, and the verdicts shared with the workspace. */
+async function reportSpam(
+  env: Env,
+  mailboxId: string,
+  input: Parameters<ReturnType<typeof mailboxStub>["reportSpam"]>[0]
+) {
+  const result = await mailboxStub(env, mailboxId).reportSpam(input);
 
   if (!result) return null;
-  const sender = result.email.fromJson[0]?.address;
 
-  if (sender) {
-    await recordWorkspaceFeedback(input.env.DB, {
-      mailboxId: input.mailboxId,
-      emailId: result.email.id,
-      address: sender,
-      label: "spam",
-    }).catch((error) =>
-      console.error(`Could not share the report for ${result.email.id}`, error)
-    );
+  if (!result.undoId) {
+    await shareSpamVerdicts(env.DB, mailboxId, result.verdicts);
   }
 
-  return { moved: result.moved };
+  return result;
 }
 
 export const mailSafetyRoutes = new Hono<AppEnv>()
@@ -193,9 +183,20 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
         detail = result.detail;
       }
 
-      const mailto = methods.mailto
-        ? parseMailtoUnsubscribe(methods.mailto)
+      const listAddress = methods.mailto
+        ? mailtoUnsubscribeAddress(methods.mailto)
         : null;
+
+      // Any incoming mail can name a target: one at the workspace's own
+      // domain would be a colleague, written to from this person's address.
+      const mailto =
+        listAddress && !blocksOwnMailDomain(listAddress.toLowerCase())
+          ? listAddress
+          : null;
+
+      if (listAddress && !mailto) {
+        detail = `Won't email ${listAddress} to unsubscribe: it is an address of this workspace`;
+      }
 
       if (mailto && access.canSend) {
         const submission = await submitOutgoing({
@@ -205,11 +206,11 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
             requestId: crypto.randomUUID(),
             mailboxId,
             userId: user.id,
-            to: [mailto.to],
+            to: [mailto],
             cc: [],
             bcc: [],
-            subject: mailto.subject,
-            bodyText: mailto.body,
+            subject: "unsubscribe",
+            bodyText: "unsubscribe",
             attachments: [],
           },
           conversationId: createId("conv"),
@@ -218,7 +219,6 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
           includeRelatedContext: false,
           fromAddress: access.address,
           fromName: access.displayName,
-          defer: (task) => c.executionCtx.waitUntil(task),
         });
 
         const failed = submission.email.transportState === "failed";
@@ -226,7 +226,7 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
         const unsubscription = await record(
           "mailto",
           failed ? "failed" : "requested",
-          mailto.to,
+          mailto,
           failed ? submission.email.transportError : detail
         );
 
@@ -291,24 +291,18 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
 
       if (!(await accessibleMailbox(c, mailboxId, "read"))) return forbidden(c);
 
-      const email = await mailboxStub(c.env, mailboxId).getEmail(
-        c.req.param("id")
-      );
-
-      if (!email || email.direction !== "incoming") {
-        return apiError(c, 404, "NOT_FOUND", "Message not found");
-      }
-
-      const result = await reportOne({
-        env: c.env,
-        mailboxId,
+      const result = await reportSpam(c.env, mailboxId, {
+        emailId: c.req.param("id"),
         userId: user.id,
-        email,
       });
 
       if (!result) return apiError(c, 404, "NOT_FOUND", "Message not found");
 
-      return c.json({ ok: true as const, ...result });
+      return c.json({
+        ok: true as const,
+        places: result.places,
+        undoId: result.undoId,
+      });
     }
   )
   .post(
@@ -324,20 +318,40 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
       if (!access) return forbidden(c);
       const input = c.req.valid("json");
 
-      const messages = await mailboxStub(c.env, mailboxId).latestIncomingEmails(
-        input.conversationIds
-      );
+      // Each conversation's received mail, as moving it into Spam does.
+      const result = await reportSpam(c.env, mailboxId, {
+        conversationIds: input.conversationIds,
+        userId: user.id,
+      });
 
-      // Each report concerns its own message; the mailbox serializes them.
-      const results = await Promise.all(
-        messages.map((email) =>
-          reportOne({ env: c.env, mailboxId, userId: user.id, email })
-        )
-      );
+      return c.json({ ok: true as const, places: result?.places ?? [] });
+    }
+  )
+  .post(
+    "/conversations/not-spam",
+    oauthScope(MAIL_ORGANIZE_SCOPE),
+    zValidator("query", mailboxQuerySchema),
+    zValidator("json", bulkReportSchema),
+    async (c) => {
+      const { mailboxId } = c.req.valid("query");
+      const user = c.get("user");
+      const access = await accessibleMailbox(c, mailboxId, "read");
 
-      const reported = results.filter(Boolean).length;
+      if (!access) return forbidden(c);
+      const stub = mailboxStub(c.env, mailboxId);
 
-      return c.json({ ok: true as const, reportedCount: reported });
+      // As Not spam does for each conversation's received mail: feedback,
+      // trusted senders (for those who may organize the mailbox), and back
+      // into the threads they were kept out of.
+      const result = await stub.markNotSpam({
+        conversationIds: c.req.valid("json").conversationIds,
+        userId: user.id,
+        trustSenders: mayOrganizeMailbox(c, access),
+      });
+
+      await shareSpamVerdicts(c.env.DB, mailboxId, result?.verdicts ?? []);
+
+      return c.json({ ok: true as const, places: result?.places ?? [] });
     }
   )
   .post(
@@ -348,37 +362,22 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
       const { mailboxId } = c.req.valid("query");
       const user = c.get("user");
 
-      if (!(await accessibleMailbox(c, mailboxId, "read"))) return forbidden(c);
+      const access = await accessibleMailbox(c, mailboxId, "read");
+
+      if (!access) return forbidden(c);
       const emailId = c.req.param("id");
 
+      // Its sender is trusted only by those who may organize the mailbox.
       const result = await mailboxStub(c.env, mailboxId).markNotSpam({
-        emailId,
+        emailIds: [emailId],
         userId: user.id,
+        trustSenders: mayOrganizeMailbox(c, access),
       });
 
-      if (!result) return apiError(c, 404, "NOT_FOUND", "Message not found");
+      await shareSpamVerdicts(c.env.DB, mailboxId, result?.verdicts ?? []);
 
-      if (result.address) {
-        await recordWorkspaceFeedback(c.env.DB, {
-          mailboxId,
-          emailId,
-          address: result.address,
-          label: "not_spam",
-        }).catch((error) =>
-          console.error(
-            `Could not share the not-spam verdict for ${emailId}`,
-            error
-          )
-        );
-      }
-
-      return c.json({
-        ok: true as const,
-        restored: result.restored,
-        conversationId: result.conversationId,
-        rejoined: result.rejoined,
-        folder: result.folder,
-      });
+      // Where its conversation is now; none when it wasn't in Spam.
+      return c.json({ ok: true as const, places: result?.places ?? [] });
     }
   )
   .get(
@@ -410,6 +409,9 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
     zValidator("json", blockSenderSchema),
     async (c) => {
       const mailboxId = c.req.param("id");
+      const refused = await organizeRefusal(c, mailboxId);
+
+      if (refused) return refused;
       const access = await accessibleMailbox(c, mailboxId, "read");
 
       if (!access) return forbidden(c);
@@ -425,9 +427,7 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
         );
       }
 
-      const own = access.address.toLocaleLowerCase();
-
-      if (pattern === own || own.endsWith(pattern)) {
+      if (mailboxBlockRefused(access.address, pattern)) {
         return apiError(
           c,
           400,
@@ -450,8 +450,9 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
     zValidator("query", blockPatternQuerySchema),
     async (c) => {
       const mailboxId = c.req.param("id");
+      const refused = await organizeRefusal(c, mailboxId);
 
-      if (!(await accessibleMailbox(c, mailboxId, "read"))) return forbidden(c);
+      if (refused) return refused;
       const pattern = normalizeBlockPattern(c.req.valid("query").pattern);
 
       if (
@@ -470,8 +471,9 @@ export const mailSafetyRoutes = new Hono<AppEnv>()
     zValidator("json", trustSenderSchema),
     async (c) => {
       const mailboxId = c.req.param("id");
+      const refused = await organizeRefusal(c, mailboxId);
 
-      if (!(await accessibleMailbox(c, mailboxId, "read"))) return forbidden(c);
+      if (refused) return refused;
       const input = c.req.valid("json");
       await mailboxStub(c.env, mailboxId).setSenderTrusted(
         input.address,

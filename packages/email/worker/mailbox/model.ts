@@ -44,6 +44,7 @@ export type EmailScreening = {
 };
 
 export type StoredAttachment = {
+  backupFile?: import("../backups/file-parts").BackupFile;
   id: string;
   r2Key: string;
   filename: string;

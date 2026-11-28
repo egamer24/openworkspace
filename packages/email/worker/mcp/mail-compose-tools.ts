@@ -11,6 +11,7 @@ import {
 } from "../../shared/mail";
 import { MAIL_SEND_SCOPE } from "../../shared/permissions";
 import { dedupeRecipientFields, recipientCount } from "../mail/recipients";
+import { forwardedAttachmentIdsSchema } from "../mail/schemas";
 import {
   entityIdSchema,
   mailboxIdSchema,
@@ -49,6 +50,11 @@ const forwardInputSchema = z
   .object({
     mailboxId: mailboxIdSchema,
     sourceMessageId: entityIdSchema,
+    forwardedAttachmentIds: forwardedAttachmentIdsSchema
+      .optional()
+      .describe(
+        "Original attachment IDs to include. Omit for all, or pass [] for none."
+      ),
     ...recipientFields,
     replyTo: emailSchema.optional(),
     ...messageContentFields,
@@ -183,7 +189,7 @@ export function registerMailComposeTools(
         sourceMessageId: entityIdSchema,
         mode: replyModeSchema.default("reply"),
         cc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).optional(),
-        bcc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).default([]),
+        bcc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).optional(),
         ...messageContentFields,
       }),
       annotations: sendAnnotations,

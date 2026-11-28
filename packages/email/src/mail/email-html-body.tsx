@@ -1,12 +1,11 @@
 import { Skeleton, cn } from "@open-workspace/core/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { translatedEmailHtml } from "./translation-html";
-import type { MessageDetail } from "./types";
-import { useSanitizedEmailHtml } from "./use-sanitized-email-html";
+import type { MessageBodyContent } from "./message-body";
+import { PlainMessageText } from "./plain-message-text";
 
 /** Reading measure and rhythm shared by plain-text bodies. */
-export const messageTextClassName =
+const messageTextClassName =
   "max-w-[72ch] whitespace-pre-wrap text-[14.5px] leading-[1.7] [overflow-wrap:anywhere]";
 
 const MIN_FRAME_HEIGHT = 48;
@@ -15,14 +14,72 @@ const MIN_FRAME_HEIGHT = 48;
 // inner scrollbar.
 const MAX_FRAME_HEIGHT = 20_000;
 
-export function EmailHtmlBody({
-  mailboxId,
-  message,
-  translations,
+export function MessageBody({
+  body,
+  subject,
+  ready,
+  hideQuote,
+  focusQuote,
 }: {
-  mailboxId: string;
-  message: MessageDetail;
-  translations?: string[];
+  body: MessageBodyContent;
+  subject: string;
+  ready: boolean;
+  hideQuote: boolean;
+  focusQuote: boolean;
+}) {
+  const rich = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (focusQuote) {
+      rich.current
+        ?.querySelector("[data-mail-quote]")
+        ?.scrollIntoView({ block: "start" });
+    }
+  }, [focusQuote]);
+
+  if (!ready) return <BodySkeleton />;
+
+  if (body.format === "text") {
+    return (
+      <div className={messageTextClassName}>
+        <PlainMessageText text={body.value} />
+      </div>
+    );
+  }
+
+  if (body.format === "document") {
+    return (
+      <EmailFrame
+        srcDoc={body.value}
+        subject={subject}
+        hideQuote={hideQuote}
+        focusQuote={focusQuote}
+      />
+    );
+  }
+
+  return (
+    <div
+      ref={rich}
+      className={cn(
+        "composer-message-body max-w-[72ch] text-[14.5px] leading-[1.7]",
+        hideQuote && "[&_[data-mail-quote]]:hidden!"
+      )}
+      // oxlint-disable-next-line react/no-danger -- composer HTML is sanitized for the app document
+      dangerouslySetInnerHTML={{ __html: body.value }}
+    />
+  );
+}
+
+function EmailFrame({
+  srcDoc,
+  subject,
+  hideQuote,
+  focusQuote,
+}: {
+  srcDoc: string;
+  subject: string;
+  hideQuote: boolean;
+  focusQuote: boolean;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const frameObserver = useRef<ResizeObserver | null>(null);
@@ -33,20 +90,8 @@ export function EmailHtmlBody({
     height: number;
   } | null>(null);
 
-  const html = useSanitizedEmailHtml(mailboxId, message);
-
-  const composerHtml =
-    translations && message.direction === "outgoing" && html.data?.composerHtml
-      ? translatedEmailHtml(html.data.composerHtml, translations, false)
-      : html.data?.composerHtml;
-
-  const srcDoc =
-    translations && message.direction === "incoming" && html.data?.srcDoc
-      ? translatedEmailHtml(html.data.srcDoc, translations, true)
-      : html.data?.srcDoc;
-
   // A new document shows the skeleton until it has loaded and been fitted.
-  const fitted = srcDoc && loadedFrame?.srcDoc === srcDoc ? loadedFrame : null;
+  const fitted = loadedFrame?.srcDoc === srcDoc ? loadedFrame : null;
   const frameReady = fitted !== null;
   const height = fitted?.height ?? MIN_FRAME_HEIGHT;
 
@@ -58,11 +103,25 @@ export function EmailHtmlBody({
     []
   );
 
+  // Toggle the existing document so opening a quote keeps its formatting,
+  // loaded images and scroll position. The printed document stays complete.
+  useLayoutEffect(() => {
+    const doc = iframe.current?.contentDocument;
+    doc?.documentElement.toggleAttribute("data-hide-quote", hideQuote);
+
+    if (focusQuote && frameReady) {
+      doc
+        ?.querySelector("[data-mail-quote]")
+        ?.scrollIntoView({ block: "start" });
+    }
+  }, [hideQuote, focusQuote, frameReady]);
+
   function observeFrameSize() {
     const frame = iframe.current;
     const document = frame?.contentDocument;
 
-    if (!frame || !document || !srcDoc) return;
+    if (!frame || !document) return;
+    document.documentElement.toggleAttribute("data-hide-quote", hideQuote);
     const loadedSrcDoc = srcDoc;
 
     // Fixed-width newsletters (often 600–700px) are scaled down to the pane,
@@ -145,30 +204,6 @@ export function EmailHtmlBody({
     );
   }
 
-  const fallback = (
-    <div className={messageTextClassName}>
-      {message.bodyText || message.preview || "No text body"}
-    </div>
-  );
-
-  if (html.isPending) {
-    return <BodySkeleton />;
-  }
-
-  if (message.direction === "outgoing") {
-    return composerHtml ? (
-      <div
-        className="composer-message-body max-w-[72ch] text-[14.5px] leading-[1.7]"
-        // oxlint-disable-next-line react/no-danger -- composerHtml is sanitized email HTML
-        dangerouslySetInnerHTML={{ __html: composerHtml }}
-      />
-    ) : (
-      fallback
-    );
-  }
-
-  if (!html.data?.renderAsHtml || !srcDoc) return fallback;
-
   return (
     <div className="relative">
       {frameReady ? null : <BodySkeleton />}
@@ -181,7 +216,7 @@ export function EmailHtmlBody({
             : "pointer-events-none absolute inset-x-0 top-0 h-0 opacity-0"
         )}
         style={frameReady ? { height } : undefined}
-        title={`HTML body of ${message.subject}`}
+        title={`HTML body of ${subject}`}
         sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin"
         referrerPolicy="no-referrer"
         srcDoc={srcDoc}
@@ -191,9 +226,18 @@ export function EmailHtmlBody({
   );
 }
 
-function BodySkeleton() {
+/**
+ * The one placeholder a message body shows from the moment its conversation
+ * opens until the body is laid out. Its height is a short email's, so the
+ * swap neither collapses the page nor pushes it far down.
+ */
+export function BodySkeleton() {
   return (
-    <div aria-hidden="true" className="max-w-[72ch] space-y-2.5 py-1">
+    <div
+      aria-hidden="true"
+      data-body-placeholder
+      className="min-h-40 max-w-[72ch] space-y-2.5 py-1"
+    >
       <Skeleton className="h-3.5 w-11/12" />
       <Skeleton className="h-3.5 w-full" />
       <Skeleton className="h-3.5 w-4/5" />

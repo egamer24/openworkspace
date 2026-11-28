@@ -1,11 +1,16 @@
+import { asc, eq, inArray, lte, sql } from "drizzle-orm";
+
 import {
   MAX_OFFICE_PREVIEW_BYTES,
   officePreviewExtension,
 } from "../../shared/office-preview";
 import type { OfficePreviewJob } from "../../shared/office-preview";
+import { pendingOfficePreviews } from "./schema";
 import type { NewEmail } from "./schema";
+import type { MailboxDatabase } from "./support";
+import { retryDelay } from "./support";
 
-export function prepareOfficePreviews(email: NewEmail): NewEmail {
+export function prepareOfficePreviews(email: NewEmail) {
   return {
     ...email,
     attachmentsJson: email.attachmentsJson?.map((file) => ({
@@ -16,7 +21,7 @@ export function prepareOfficePreviews(email: NewEmail): NewEmail {
           : "failed"
         : undefined,
     })),
-  };
+  } satisfies NewEmail;
 }
 
 export function hasPendingOfficePreviews(email: NewEmail) {
@@ -27,38 +32,41 @@ export function hasPendingOfficePreviews(email: NewEmail) {
   );
 }
 
-export function insertOfficePreviewJobs(sql: SqlStorage, email: NewEmail) {
+export function insertOfficePreviewJobs(
+  db: Pick<MailboxDatabase, "insert">,
+  email: NewEmail
+) {
   for (const file of email.attachmentsJson ?? []) {
     if (file.pdfPreviewStatus !== "pending") continue;
-    // Runs on the same SQLite connection inside the email insert transaction.
-    sql.exec(
-      `insert into pending_office_previews
-        (source_key, email_id, attachment_id, attempts, next_attempt_at)
-        values (?, ?, ?, 0, ?) on conflict do nothing`,
-      file.r2Key,
-      email.id,
-      file.id,
-      Date.now()
-    );
+    db.insert(pendingOfficePreviews)
+      .values({
+        sourceKey: file.r2Key,
+        emailId: email.id,
+        attachmentId: file.id,
+        nextAttemptAt: new Date(),
+      })
+      .onConflictDoNothing()
+      .run();
   }
 }
 
 export async function dispatchOfficePreviewJobs(
-  sql: SqlStorage,
+  db: MailboxDatabase,
   env: Env,
   mailboxId: string
 ) {
-  const jobs = sql
-    .exec<{
-      source_key: string;
-      email_id: string;
-      attachment_id: string;
-      attempts: number;
-    }>(
-      "select * from pending_office_previews where next_attempt_at <= ? order by next_attempt_at limit 10",
-      Date.now()
-    )
-    .toArray();
+  const jobs = db
+    .select({
+      sourceKey: pendingOfficePreviews.sourceKey,
+      messageId: pendingOfficePreviews.emailId,
+      attachmentId: pendingOfficePreviews.attachmentId,
+      attempts: pendingOfficePreviews.attempts,
+    })
+    .from(pendingOfficePreviews)
+    .where(lte(pendingOfficePreviews.nextAttemptAt, new Date()))
+    .orderBy(asc(pendingOfficePreviews.nextAttemptAt))
+    .limit(10)
+    .all();
 
   if (!jobs.length) return;
 
@@ -67,38 +75,42 @@ export async function dispatchOfficePreviewJobs(
       jobs.map((job) => ({
         body: {
           mailboxId,
-          messageId: job.email_id,
-          attachmentId: job.attachment_id,
-          sourceKey: job.source_key,
+          messageId: job.messageId,
+          attachmentId: job.attachmentId,
+          sourceKey: job.sourceKey,
         } satisfies OfficePreviewJob,
       }))
     );
 
-    for (const job of jobs) {
-      sql.exec(
-        "delete from pending_office_previews where source_key = ?",
-        job.source_key
-      );
-    }
+    db.delete(pendingOfficePreviews)
+      .where(
+        inArray(
+          pendingOfficePreviews.sourceKey,
+          jobs.map((job) => job.sourceKey)
+        )
+      )
+      .run();
   } catch (error) {
     for (const job of jobs) {
-      const delay = Math.min(3_600_000, 5000 * 2 ** Math.min(job.attempts, 10));
-
-      sql.exec(
-        "update pending_office_previews set attempts = attempts + 1, next_attempt_at = ? where source_key = ?",
-        Date.now() + delay,
-        job.source_key
-      );
+      db.update(pendingOfficePreviews)
+        .set({
+          attempts: sql`${pendingOfficePreviews.attempts} + 1`,
+          nextAttemptAt: new Date(Date.now() + retryDelay(job.attempts + 1)),
+        })
+        .where(eq(pendingOfficePreviews.sourceKey, job.sourceKey))
+        .run();
     }
 
     console.error("Could not queue Office previews", error);
   }
 }
 
-export function nextOfficePreviewAttempt(sql: SqlStorage) {
-  return sql
-    .exec<{ next_attempt_at: number }>(
-      "select next_attempt_at from pending_office_previews order by next_attempt_at limit 1"
-    )
-    .toArray()[0]?.next_attempt_at;
+export function nextOfficePreviewAttempt(db: MailboxDatabase) {
+  return db
+    .select({ at: pendingOfficePreviews.nextAttemptAt })
+    .from(pendingOfficePreviews)
+    .orderBy(asc(pendingOfficePreviews.nextAttemptAt))
+    .limit(1)
+    .get()
+    ?.at.getTime();
 }

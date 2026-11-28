@@ -1,3 +1,35 @@
+import { insertOfficePreviewJobs } from "./office-preview-jobs";
+import { emails } from "./schema";
+import type { NewEmail } from "./schema";
+import { recordCorrespondents } from "./senders";
+import type { MailboxDatabase } from "./support";
+
+/**
+ * Stores one message, the one way every path does (delivery, sending,
+ * import, tests): its row, its conversation and search rows, its Office
+ * preview jobs and its correspondents. Call it inside a transaction. Null
+ * when a message with its id is stored already.
+ */
+export function storeEmail(
+  db: Pick<MailboxDatabase, "insert">,
+  sql: SqlStorage,
+  email: NewEmail
+) {
+  const inserted = db
+    .insert(emails)
+    .values(email)
+    .onConflictDoNothing()
+    .returning()
+    .all()[0];
+
+  if (!inserted) return null;
+  indexInsertedEmail(sql, inserted.id);
+  insertOfficePreviewJobs(db, email);
+  recordCorrespondents(db, email);
+
+  return inserted;
+}
+
 /**
  * Keeps the conversation projection and the search index in step with one
  * stored message. Call it inside the transaction that inserted the row, right
@@ -28,9 +60,7 @@ export function indexInsertedEmail(sql: SqlStorage, emailId: string) {
        end,
        timeline_at = max(conversations.timeline_at, excluded.timeline_at),
        mailbox_state = case
-         when conversations.mailbox_state in ('archive', 'trash')
-           or (conversations.mailbox_state = 'spam' and excluded.has_outgoing)
-         then 'active'
+         when conversations.mailbox_state in ('archive', 'trash') then 'active'
          else conversations.mailbox_state
        end,
        has_incoming = conversations.has_incoming or excluded.has_incoming,
@@ -38,16 +68,7 @@ export function indexInsertedEmail(sql: SqlStorage, emailId: string) {
     emailId
   );
   sql.exec(
-    `insert into email_search (email_id, conversation_id, subject, addresses, body)
-     select id, conversation_id, subject,
-       coalesce(from_json, '') || ' '
-         || coalesce(reply_to_json, '') || ' '
-         || coalesce(to_json, '') || ' '
-         || coalesce(cc_json, '') || ' '
-         || coalesce(bcc_json, ''),
-       coalesce(body_text, '') || ' ' || coalesce(preview, '')
-     from emails
-     where id = ?`,
+    "insert into email_search select * from email_search_document where email_id = ?",
     emailId
   );
 }
@@ -74,29 +95,38 @@ export function mergeConversation(
     intoId,
     fromId
   );
+  // Reply drafts follow their conversation, or they'd name one that's gone.
   sql.exec(
-    `update conversations set
-       latest_email_id = (
-         select message.id from emails message
-         where message.conversation_id = conversations.id
-         order by message.timeline_at desc, message.id desc limit 1
-       ),
-       timeline_at = (
-         select max(message.timeline_at) from emails message
-         where message.conversation_id = conversations.id
-       ),
-       has_incoming = exists (
-         select 1 from emails message
-         where message.conversation_id = conversations.id
-           and message.direction = 'incoming'
-       ),
-       has_outgoing = exists (
-         select 1 from emails message
-         where message.conversation_id = conversations.id
-           and message.direction = 'outgoing'
-       )
-     where id = ?`,
-    intoId
+    "update drafts set conversation_id = ?, version = version + 1 where conversation_id = ?",
+    intoId,
+    fromId
   );
+  refreshConversation(sql, intoId);
   sql.exec("delete from conversations where id = ?", fromId);
+}
+
+/**
+ * Recomputes a conversation's latest message, timeline and directions from
+ * the messages it holds, after messages moved in or out of it.
+ */
+export function refreshConversation(
+  sql: SqlStorage,
+  conversationId: string,
+  excluding: string[] = []
+) {
+  sql.exec(
+    `with remaining as (
+       select id, timeline_at, direction from emails
+       where conversation_id = ? and id not in (select value from json_each(?))
+     )
+     update conversations set
+       latest_email_id = (select id from remaining order by timeline_at desc, id desc limit 1),
+       timeline_at = (select max(timeline_at) from remaining),
+       has_incoming = exists (select 1 from remaining where direction = 'incoming'),
+       has_outgoing = exists (select 1 from remaining where direction = 'outgoing')
+     where id = ? and exists (select 1 from remaining)`,
+    conversationId,
+    JSON.stringify(excluding),
+    conversationId
+  );
 }

@@ -29,6 +29,15 @@ export function unreadOf(folder: MailFolder) {
   return folderShowsUnreadCount(folder) ? folder.unreadCount : 0;
 }
 
+/** What a folder's count (`unreadOf`) says, read aloud: Drafts counts drafts. */
+export function folderCountLabel(folder: MailFolder, count: number) {
+  if (folder.systemType === "drafts") {
+    return `${count} ${count === 1 ? "draft" : "drafts"}`;
+  }
+
+  return `${count} unread`;
+}
+
 /**
  * Every folder in the mailbox's one order, as the sidebar, rail, dock and
  * folder pickers list them: Inbox first, then system and custom folders
@@ -42,6 +51,6 @@ export function orderedFolders(folders: readonly MailFolder[]) {
 export function folderAfterMailboxSwitch(
   folder: Folder,
   targetFolders: MailFolder[] | undefined
-): Folder {
+) {
   return targetFolders?.some((item) => item.id === folder) ? folder : "inbox";
 }

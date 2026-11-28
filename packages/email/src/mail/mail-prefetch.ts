@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { parseMailPath } from "../../shared/mail-path";
+import { autoReplyQuery } from "../settings/settings-queries";
 import {
   conversationQuery,
   conversationsQuery,
@@ -27,32 +28,52 @@ export function prefetchMail({
   if (pathname !== "/" && !route) return;
   const folder = route?.folder ?? "inbox";
 
+  const params = new URLSearchParams(
+    pathname === window.location.pathname ? window.location.search : ""
+  );
+
   const start = (mailboxId: string, conversationId: string | null) => {
     void queryClient.prefetchQuery(foldersQuery(mailboxId));
     void queryClient.prefetchInfiniteQuery(
-      conversationsQuery(mailboxId, folder, "", false)
+      conversationsQuery(
+        mailboxId,
+        folder,
+        params.get("q")?.trim() ?? "",
+        false
+      )
     );
 
     if (conversationId) {
       void queryClient.prefetchInfiniteQuery(
-        conversationQuery(mailboxId, conversationId)
+        conversationQuery(
+          mailboxId,
+          conversationId,
+          params.get("match") ?? undefined
+        )
       );
     }
   };
 
   const mailboxes = queryClient.fetchQuery(mailboxesQuery());
 
-  if (route) {
-    start(route.mailboxId, route.conversationId);
-
-    return;
-  }
+  if (route) start(route.mailboxId, route.conversationId);
 
   void mailboxes.then(
     (data) => {
-      const first = data.mailboxes[0];
+      const mailbox = route
+        ? data.mailboxes.find((box) => box.id === route.mailboxId)
+        : data.mailboxes[0];
 
-      if (first) start(first.id, null);
+      if (!mailbox) return;
+
+      if (!route) start(mailbox.id, null);
+
+      if (mailbox.kind === "personal") {
+        void queryClient.prefetchQuery({
+          ...autoReplyQuery(mailbox.id),
+          staleTime: 60_000,
+        });
+      }
     },
     () => undefined
   );

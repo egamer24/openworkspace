@@ -6,11 +6,9 @@ import {
 } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 
-import {
-  CONVERSATION_PAGE_SIZE,
-  MAX_BULK_CONVERSATION_COUNT,
-} from "../../shared/mail";
+import { CONVERSATION_PAGE_SIZE } from "../../shared/mail";
 import { mailApi } from "../lib/mail-api";
+import { folderAfterMailboxSwitch } from "./mail-folders";
 import type { MessageDetail } from "./types";
 
 /**
@@ -19,7 +17,7 @@ import type { MessageDetail } from "./types";
  * Kept free of UI imports so the app's entry stays small.
  */
 
-const MESSAGE_PAGE_SIZE = 25;
+export const MESSAGE_PAGE_SIZE = 25;
 
 /**
  * Realtime updates (with versions) say when mail data changed, so cached
@@ -92,18 +90,33 @@ export function conversationsQuery(
             )
           )
       : skipToken,
-    getNextPageParam: (page, pages) => {
-      const loadedCount = pages.reduce(
-        (count, loadedPage) => count + loadedPage.conversations.length,
-        0
-      );
-
-      return loadedCount < MAX_BULK_CONVERSATION_COUNT
-        ? (page.nextCursor ?? undefined)
-        : undefined;
-    },
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
     retry: retryServerErrors,
   });
+}
+
+/** A mailbox switch opens a fresh list with its search and unread filter cleared. */
+export async function prefetchMailboxSwitch(
+  client: QueryClient,
+  mailboxId: string,
+  currentFolder: string,
+  selectedFolder?: string
+) {
+  const target =
+    selectedFolder ??
+    folderAfterMailboxSwitch(
+      currentFolder,
+      (
+        await client.fetchQuery({
+          ...foldersQuery(mailboxId),
+          staleTime: 30_000,
+        })
+      ).folders
+    );
+
+  await client.prefetchInfiniteQuery(
+    conversationsQuery(mailboxId, target, "", false)
+  );
 }
 
 let sanitizer: Promise<typeof import("./sanitize-email-html")> | undefined;
@@ -156,11 +169,14 @@ function sanitizeAhead(
   client: QueryClient,
   mailboxId: string,
   messages: MessageDetail[],
-  firstPage: boolean
+  firstPage: boolean,
+  matchId?: string
 ) {
   messages.forEach((message, index) => {
     const expanded =
-      !message.isRead || (firstPage && index === messages.length - 1);
+      message.id === matchId ||
+      !message.isRead ||
+      (firstPage && index === messages.length - 1);
 
     if (expanded && message.bodyHtml) {
       void client.prefetchQuery(sanitizedHtmlQuery(mailboxId, message));
@@ -170,7 +186,8 @@ function sanitizeAhead(
 
 export function conversationQuery(
   mailboxId: string | undefined,
-  conversationId: string | undefined
+  conversationId: string | undefined,
+  matchId?: string
 ) {
   return infiniteQueryOptions({
     queryKey: ["conversation", mailboxId, conversationId],
@@ -185,6 +202,7 @@ export function conversationQuery(
                   query: {
                     mailboxId,
                     limit: String(MESSAGE_PAGE_SIZE),
+                    match: pageParam ? undefined : matchId,
                     cursor: pageParam,
                   },
                 },
@@ -196,14 +214,98 @@ export function conversationQuery(
               client,
               mailboxId,
               page.messages,
-              pageParam === undefined
+              pageParam === undefined,
+              matchId
             );
 
             return page;
           }
         : skipToken,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
-    staleTime: CONVERSATION_STALE_MS,
+    // Autosaves in another window do not broadcast mailbox changes. Recheck
+    // a saved reply on return, reusing a just-completed hover prefetch.
+    staleTime: (query) =>
+      query.state.data?.pages[0]?.replyDraft ? 1000 : CONVERSATION_STALE_MS,
     retry: retryServerErrors,
   });
+}
+
+/**
+ * Loads a conversation the person is about to open, with the sanitized
+ * bodies it opens with. A fetch sanitizes them as it lands; a conversation
+ * already cached (realtime updates bring new messages without a fetch) has
+ * them sanitized here. Sanitizing is local: it sends no request.
+ */
+export async function prefetchConversation(
+  client: QueryClient,
+  mailboxId: string,
+  conversationId: string,
+  matchId?: string
+) {
+  const query = conversationQuery(mailboxId, conversationId, matchId);
+  const cached = client.getQueryData(query.queryKey);
+
+  const missing =
+    matchId &&
+    cached &&
+    !cached.pages.some((page) =>
+      page.messages.some((message) => message.id === matchId)
+    );
+
+  await client.prefetchInfiniteQuery(
+    missing ? { ...query, staleTime: 0 } : query
+  );
+  const latestPage = client.getQueryData(query.queryKey)?.pages[0];
+
+  if (latestPage) {
+    sanitizeAhead(client, mailboxId, latestPage.messages, true, matchId);
+  }
+}
+
+/** A mailbox's blocked senders, its own and the workspace's. */
+export function blockedSendersQuery(mailboxId: string) {
+  return queryOptions({
+    queryKey: ["blocked-senders", mailboxId],
+    queryFn: async ({ signal }) =>
+      responseJson(
+        await mailApi.api.mail.mailboxes[":id"]["blocked-senders"].$get(
+          { param: { id: mailboxId } },
+          { init: { signal } }
+        )
+      ),
+  });
+}
+
+export function mailboxRulesQuery(mailboxId: string) {
+  return queryOptions({
+    queryKey: ["mailbox-rules", mailboxId],
+    queryFn: async () =>
+      responseJson(
+        await mailApi.api.mail.mailboxes[":id"].rules.$get({
+          param: { id: mailboxId },
+        })
+      ),
+  });
+}
+
+export function mailboxAiQuery(mailboxId: string) {
+  return queryOptions({
+    queryKey: ["mailbox-ai", mailboxId],
+    queryFn: async () =>
+      responseJson(
+        await mailApi.api.mail.mailboxes[":id"].ai.$get({
+          param: { id: mailboxId },
+        })
+      ),
+  });
+}
+
+/** Loads every tab of a mailbox's "Folders & AI sorting" dialog, so none waits when picked. */
+export function prefetchMailboxOrganization(
+  client: QueryClient,
+  mailboxId: string
+) {
+  void client.prefetchQuery(blockedSendersQuery(mailboxId));
+  void client.prefetchQuery(mailboxRulesQuery(mailboxId));
+  void client.prefetchQuery(mailboxAiQuery(mailboxId));
 }

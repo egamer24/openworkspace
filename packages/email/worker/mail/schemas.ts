@@ -7,6 +7,8 @@ import {
   MAX_BULK_CONVERSATION_COUNT,
   MAX_COMPOSER_ATTACHMENT_BYTES,
   MAX_COMPOSER_ATTACHMENT_COUNT,
+  MAX_COMPOSER_HTML_LENGTH,
+  MAX_COMPOSER_TEXT_LENGTH,
   MAX_CUSTOM_FOLDER_COUNT,
   MAX_MAIL_RECIPIENTS,
   replyActionModes,
@@ -69,6 +71,7 @@ export const conversationListQuerySchema = mailboxQuerySchema.extend({
 });
 
 export const conversationMessagesQuerySchema = mailboxQuerySchema.extend({
+  match: z.string().min(1).max(512).optional(),
   limit: z.coerce.number().int().min(1).max(25).default(25),
   cursor: z.string().trim().min(1).max(512).optional(),
 });
@@ -165,13 +168,13 @@ export const signatureSchema = z.object({
 });
 
 /** Saved images (a signature's) a body shows by `cid:`, by owner and content id. */
+export const storedImageRefSchema = z.object({
+  ownerId: z.string().min(1).max(80),
+  contentId: contentIdSchema,
+});
+
 const storedImagesSchema = z
-  .array(
-    z.object({
-      ownerId: z.string().min(1).max(80),
-      contentId: contentIdSchema,
-    })
-  )
+  .array(storedImageRefSchema)
   .max(MAX_COMPOSER_ATTACHMENT_COUNT)
   .default([]);
 
@@ -193,7 +196,7 @@ const autoReplyMessageFields = {
 };
 
 export const autoReplyFields = {
-  enabled: z.boolean(),
+  enabled: z.boolean().optional(),
   startsAt: timestamp.nullable().default(null),
   endsAt: timestamp.nullable().default(null),
   replyIntervalDays: z.number().int().min(1).max(30).default(4),
@@ -254,12 +257,18 @@ export const outboundMessageContentFields = {
     ),
 };
 
-const hasMessageBody = (value: { bodyText: string; bodyHtml?: string }) =>
-  Boolean(value.bodyText.trim() || value.bodyHtml?.trim());
+const hasMessageContent = (value: {
+  bodyText: string;
+  bodyHtml?: string;
+  attachments: readonly unknown[];
+}) =>
+  Boolean(
+    value.bodyText.trim() || value.bodyHtml?.trim() || value.attachments.length
+  );
 
 const missingMessageBody = {
   path: ["bodyText"],
-  message: "Add text to the message before sending",
+  message: "Add text or a file to the message before sending",
 };
 
 export const outboundContentFields = {
@@ -275,6 +284,7 @@ const outboundRequestFields = {
   requestId: z.uuid(),
   /** The sender's draft of this message, deleted once it is accepted. */
   draftId: draftIdSchema.optional(),
+  draftVersion: z.number().int().positive().optional(),
   ...outboundContentFields,
 };
 
@@ -295,7 +305,7 @@ export const composeSchema = z
     ...value,
     ...dedupeRecipientFields(value),
   }))
-  .refine(hasMessageBody, missingMessageBody)
+  .refine(hasMessageContent, missingMessageBody)
   .refine((value) => recipientCount(value) > 0, {
     message: "Add at least one recipient in To, Cc, or Bcc",
   })
@@ -308,12 +318,15 @@ export const replySchema = z
     ...outboundRequestFields,
     mode: z.enum(replyActionModes),
     cc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).optional(),
-    bcc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).default([]),
+    bcc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).optional(),
   })
-  .refine(hasMessageBody, missingMessageBody);
+  .refine(hasMessageContent, missingMessageBody);
+
+export const forwardedAttachmentIdsSchema = z.array(z.string().min(1).max(255));
 
 export const forwardSchema = z
   .object({
+    forwardedAttachmentIds: forwardedAttachmentIdsSchema.optional(),
     ...outboundRequestFields,
     ...outboundRecipientFields,
     replyTo: emailSchema.optional(),
@@ -338,6 +351,7 @@ export const attachmentPreflightSchema = z.discriminatedUnion("kind", [
   z.object({
     ...outboundContentFields,
     kind: z.literal("forward"),
+    forwardedAttachmentIds: forwardedAttachmentIdsSchema.optional(),
     sourceEmailId: z.string().trim().min(1).max(255),
   }),
   z.object({
@@ -346,7 +360,7 @@ export const attachmentPreflightSchema = z.discriminatedUnion("kind", [
     sourceEmailId: z.string().trim().min(1).max(255),
     mode: z.enum(replyActionModes),
     cc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).optional(),
-    bcc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).default([]),
+    bcc: z.array(emailSchema).max(MAX_MAIL_RECIPIENTS).optional(),
   }),
 ]);
 
@@ -359,17 +373,6 @@ export const updateConversationSchema = z
     (value) => value.mailboxState !== undefined || value.folderId !== undefined,
     {
       message: "No changes supplied",
-    }
-  )
-  .refine(
-    (value) =>
-      value.folderId === undefined ||
-      value.folderId === null ||
-      value.mailboxState === undefined ||
-      value.mailboxState === "active",
-    {
-      path: ["mailboxState"],
-      message: "Moving to a custom folder requires the active mailbox state",
     }
   );
 
@@ -385,12 +388,30 @@ export const bulkConversationActionSchema = z.discriminatedUnion("type", [
     conversationIds: bulkConversationIdsSchema,
     isRead: z.boolean(),
   }),
-  z.object({
-    type: z.literal("update"),
-    conversationIds: bulkConversationIdsSchema,
-    sourceFolderId: z.string().trim().min(1).max(255),
-    update: updateConversationSchema,
-  }),
+  z
+    .object({
+      type: z.literal("update"),
+      conversationIds: bulkConversationIdsSchema,
+      sourceFolderId: z.string().trim().min(1).max(255),
+      update: updateConversationSchema,
+      /**
+       * Puts conversations back as an Undo: into or out of Spam it is no
+       * verdict on their senders, and trusts none of them.
+       */
+      undo: z.boolean().default(false),
+      offerUndo: z.boolean().optional(),
+    })
+    .refine(
+      ({ undo, update }) =>
+        undo ||
+        !update.folderId ||
+        !update.mailboxState ||
+        update.mailboxState === "active",
+      {
+        path: ["update", "mailboxState"],
+        message: "Moving to a custom folder requires the active mailbox state",
+      }
+    ),
   z.object({
     type: z.literal("delete_permanently"),
     conversationIds: bulkConversationIdsSchema,
@@ -453,6 +474,9 @@ export const saveDraftSchema = z
     expectedVersion: z.number().int().nonnegative(),
     kind: z.enum(["compose", "reply", "forward"]),
     sourceEmailId: draftReferenceSchema,
+    forwardedAttachmentIds: forwardedAttachmentIdsSchema
+      .nullable()
+      .default(null),
     conversationId: draftReferenceSchema,
     replyMode: z.enum(replyActionModes).nullable().default(null),
     to: draftAddressesSchema,
@@ -460,9 +484,13 @@ export const saveDraftSchema = z
     bcc: draftAddressesSchema,
     replyTo: z.string().trim().max(320).nullable().default(null),
     subject: z.string().max(998).default(""),
-    bodyText: z.string().max(150_000).default(""),
-    bodyHtml: z.string().max(200_000).nullable().default(null),
-    editorHtml: z.string().max(200_000).nullable().default(null),
+    bodyText: z.string().max(MAX_COMPOSER_TEXT_LENGTH).default(""),
+    bodyHtml: z.string().max(MAX_COMPOSER_HTML_LENGTH).nullable().default(null),
+    editorHtml: z
+      .string()
+      .max(MAX_COMPOSER_HTML_LENGTH)
+      .nullable()
+      .default(null),
     attachments: draftAttachmentsSchema,
     /** Signature images the HTML shows; the draft keeps its own copies. */
     storedImages: storedImagesSchema,
@@ -470,6 +498,10 @@ export const saveDraftSchema = z
   .refine((value) => value.kind === "compose" || value.sourceEmailId, {
     path: ["sourceEmailId"],
     message: "Replies and forwards name their message",
+  })
+  .refine((value) => value.kind !== "reply" || value.conversationId, {
+    path: ["conversationId"],
+    message: "Replies name their conversation",
   })
   .refine((value) => value.kind !== "reply" || value.replyMode, {
     path: ["replyMode"],

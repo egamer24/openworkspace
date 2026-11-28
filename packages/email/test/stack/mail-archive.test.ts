@@ -7,7 +7,7 @@ import { z } from "zod";
 import { fakeEmailRouting } from "./fake-email-routing.ts";
 import { readJson } from "./json.ts";
 import { bootstrapAdmin, drainInbound } from "./mail-flow-helpers.ts";
-import { runAlarmUntil } from "./mailbox-helpers.ts";
+import { runAlarmUntil, movedCount } from "./mailbox-helpers.ts";
 import { pollUntil } from "./poll.ts";
 import { env, hooks, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
 
@@ -221,14 +221,19 @@ describe("mail archive", () => {
     ).conversation_id;
 
     const target = mailbox(mailboxId);
-    await target.bulkUpdateConversations([conversationId], "inbox", {
-      mailboxState: "trash",
-    });
+    movedCount(
+      await target.bulkUpdateConversations(
+        [conversationId],
+        "inbox",
+        {
+          mailboxState: "trash",
+        },
+        { userId: "usr_mover", trustSenders: true }
+      )
+    );
     expect(
       await target.permanentlyDeleteConversations([conversationId])
-    ).toMatchObject({
-      outcome: "deleted",
-    });
+    ).toMatchObject({ deletedIds: { length: 1 } });
 
     const purgeDue = () =>
       hooks.mailboxSql(
@@ -250,6 +255,34 @@ describe("mail archive", () => {
       mailboxId,
       async () => (await env.MAIL_STORAGE.head(sourceKey)) === null
     );
+  });
+
+  it("archives a list's mail before the member whose copy it reads from goes", async () => {
+    // A list's entry reads the first member's raw copy.
+    const sourceKey = `mailboxes/${mailboxId}/raw/list_delivery.eml`;
+    const archiveKey = "incoming/test/list_delivery.eml";
+    await env.MAIL_STORAGE.put(sourceKey, raw("list1", "To the list"));
+    await env.DB.prepare(
+      `INSERT INTO mail_archive_entries
+         (id, mailbox_id, direction, source_key, status, attempts, archive_key, created_at, updated_at)
+       VALUES ('list_delivery', 'mbx_some_list', 'incoming', ?, 'failed', 1, ?, ?, ?)`
+    )
+      .bind(sourceKey, archiveKey, Date.now(), Date.now())
+      .run();
+
+    // That member's mailbox is deleted: the list's copy is archived first.
+    const kept = await hooks.call<string[]>(
+      "mailFlow.archiveMailboxNow",
+      mailboxId
+    );
+
+    expect(kept).not.toContain(sourceKey);
+    expect(
+      await env.DB.prepare(
+        "SELECT status FROM mail_archive_entries WHERE id = 'list_delivery'"
+      ).first()
+    ).toEqual({ status: "archived" });
+    expect(await env.MAIL_ARCHIVE.head(archiveKey)).not.toBeNull();
   });
 
   it("never replaces a different object already at the key", async () => {
@@ -610,5 +643,102 @@ describe("mail archive", () => {
         expect.objectContaining({ id: "dlv_gone", status: "abandoned" }),
       ]),
     });
+  });
+
+  it("deletes a deleted mailbox's raw copy when its archive copy is given up on", async () => {
+    // A mailbox deleted while its copy failed kept the raw message for the
+    // archive; a week of failures later, the copy is given up on.
+    const sourceKey = "mailboxes/mbx_deleted_long_ago/raw/dlv_stuck.eml";
+    const archiveKey = "2026/03/incoming/dlv_stuck.eml";
+
+    await env.MAIL_STORAGE.put(sourceKey, raw("stuck1", "Stuck"));
+    await env.MAIL_ARCHIVE.put(archiveKey, "something else", {
+      customMetadata: { sha256: "0".repeat(64) },
+    });
+    await env.DB.prepare(
+      `INSERT INTO mail_archive_entries (id, mailbox_id, direction, source_key, status, attempts, archive_key, created_at, updated_at)
+       VALUES ('dlv_stuck', 'mbx_deleted_long_ago', 'incoming', ?, 'failed', 40, ?, ?, 0)`
+    )
+      .bind(sourceKey, archiveKey, Date.now() - 8 * 24 * 60 * 60 * 1000)
+      .run();
+
+    await retryNow();
+
+    expect(
+      (await entries()).find((entry) => entry.id === "dlv_stuck")
+    ).toMatchObject({ status: "abandoned" });
+    expect(await env.MAIL_STORAGE.head(sourceKey)).toBeNull();
+  });
+  it("retries each send from its own saved MIME after Send again", async () => {
+    const id = "msg_archive_resend";
+    const firstKey = `mailboxes/${mailboxId}/raw/${id}.eml`;
+    const firstArchive = `2026/03/outgoing/${id}.eml`;
+    const target = mailbox(mailboxId);
+    // Email Sending didn't confirm the first attempt. Its journal exists, but no MIME was saved.
+    await target.seedMailbox(
+      [],
+      [
+        {
+          id,
+          conversationId: "conv_archive_resend",
+          direction: "outgoing",
+          fromJson: [{ address: "ada@example.test", name: "Ada" }],
+          toJson: [{ address: "rosa@fernhollow.example", name: null }],
+          subject: "Send again",
+          bodyText: "Confirmed on retry.",
+          timelineAt: new Date(),
+          transportState: "unconfirmed",
+        },
+      ]
+    );
+    await env.DB.prepare(
+      "INSERT INTO mail_archive_entries (id, mailbox_id, direction, source_key, archive_key, created_at, updated_at) VALUES (?, ?, 'outgoing', ?, ?, ?, 0)"
+    )
+      .bind(id, mailboxId, firstKey, firstArchive, Date.now())
+      .run();
+
+    const response = await hooks.fetchAndWait(
+      `${origin}/api/mail/messages/${id}/send-again?mailboxId=${mailboxId}`,
+      {
+        method: "POST",
+        headers: { cookie },
+      }
+    );
+
+    expect(response.status).toBe(200);
+
+    const second = required(
+      (await entries()).find((entry) => entry.id.startsWith(`${id}~`)),
+      "the resend's entry"
+    );
+
+    const email = required(await target.getEmail(id), "the resent email");
+    expect(second.status).toBe("archived");
+    expect(second.source_key).toBe(email.rawMimeR2Key);
+    expect(second.source_key).not.toBe(firstKey);
+
+    // Run the hourly retry with both entries open and only the resend's source on disk.
+    await env.MAIL_ARCHIVE.delete(second.archive_key);
+    await env.DB.prepare(
+      "UPDATE mail_archive_entries SET status='pending' WHERE id=?"
+    )
+      .bind(second.id)
+      .run();
+    await retryNow();
+
+    expect(await env.MAIL_ARCHIVE.head(firstArchive)).toBeNull();
+    expect((await entries()).find((row) => row.id === id)).toMatchObject({
+      status: "failed",
+      last_error: "No saved copy for this send attempt",
+    });
+
+    const copy = required(
+      await env.MAIL_ARCHIVE.get(second.archive_key),
+      "the retried copy"
+    );
+
+    expect((await PostalMime.parse(await copy.arrayBuffer())).messageId).toBe(
+      required(email.messageIdHeader, "the confirmed resend Message-ID")
+    );
   });
 });

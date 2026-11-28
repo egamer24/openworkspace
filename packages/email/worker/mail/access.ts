@@ -1,8 +1,5 @@
 import {
   createDb,
-  mailboxAccess,
-  mailboxes,
-  sessions,
   mailboxAddressSql,
   mailboxKind,
   mailboxKindOrderSql,
@@ -13,6 +10,11 @@ import type {
   AppEnv,
   Database,
 } from "@open-workspace/core/module";
+import {
+  mailboxAccess,
+  mailboxes,
+  sessions,
+} from "@open-workspace/core/schema";
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -165,10 +167,7 @@ export async function getMailboxAccess(
 }
 
 /** Mailboxes a person can open, personal first, then primary, then by name. */
-export function listAccessibleMailboxes(
-  db: Database,
-  userId: string
-): Promise<MailboxListRow[]> {
+export function listAccessibleMailboxes(db: Database, userId: string) {
   return listQuery(db, userId).all();
 }
 
@@ -179,14 +178,14 @@ type MailboxTarget = { kind: "list" } | { kind: "mailbox"; mailboxId: string };
  * routes read it: `/mail/mailboxes` (the list), `/mail/mailboxes/:id/...`, or
  * a `mailboxId` query parameter.
  */
-function mailboxTarget(c: Context<AppEnv>): MailboxTarget | null {
+function mailboxTarget(c: Context<AppEnv>) {
   const match = /^(?:\/api)?\/mail\/mailboxes(?:\/([^/]+))?\/?/u.exec(
     c.req.path
   );
 
   if (match && !match[1]) {
     return c.req.method === "GET" && /\/mailboxes\/?$/u.test(c.req.path)
-      ? { kind: "list" }
+      ? ({ kind: "list" } satisfies MailboxTarget)
       : null;
   }
 
@@ -198,7 +197,7 @@ function mailboxTarget(c: Context<AppEnv>): MailboxTarget | null {
     return {
       kind: "mailbox",
       mailboxId: match?.[1] ? decodeURIComponent(raw) : raw,
-    };
+    } satisfies MailboxTarget;
   } catch {
     return null;
   }

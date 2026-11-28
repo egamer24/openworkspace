@@ -3,8 +3,8 @@ import {
   aiFeatureEnabled,
   createDb,
   createId,
-  mailboxAccess,
 } from "@open-workspace/core/module";
+import { mailboxAccess } from "@open-workspace/core/schema";
 import { asc, desc, eq } from "drizzle-orm";
 
 import { evaluateRules, ruleMatches } from "../mail/rules";
@@ -21,7 +21,7 @@ import {
   ruleView,
 } from "./support";
 
-export function aiConfiguration(m: MailboxContext): MailboxAiConfiguration {
+export function aiConfiguration(m: MailboxContext) {
   const stored = m.db
     .select()
     .from(mailboxAiConfiguration)
@@ -39,15 +39,19 @@ export function aiConfiguration(m: MailboxContext): MailboxAiConfiguration {
       };
 }
 
-/** `folderDeleted`: a "Move to folder" action whose folder is gone, so it files nothing. */
-export function listRules(m: MailboxContext) {
-  const custom = new Set(
+function customFolderIds(m: MailboxContext) {
+  return new Set(
     m.db
       .select({ id: folders.id })
       .from(folders)
       .all()
       .map((folder) => folder.id)
   );
+}
+
+/** `folderDeleted`: a "Move to folder" action whose folder is gone, so it files nothing. */
+export function listRules(m: MailboxContext) {
+  const custom = customFolderIds(m);
 
   return m.db
     .select()
@@ -70,7 +74,7 @@ export function listRules(m: MailboxContext) {
  */
 export function ruleFolderError(
   m: MailboxContext,
-  input: RuleInput,
+  input: Pick<RuleInput, "actions">,
   kept: readonly string[] = []
 ) {
   return input.actions.some(
@@ -112,7 +116,11 @@ export function createRule(m: MailboxContext, input: RuleInput) {
   return { status: "ok" as const, rule: ruleView(rule) };
 }
 
-export function updateRule(m: MailboxContext, id: string, input: RuleInput) {
+export function updateRule(
+  m: MailboxContext,
+  id: string,
+  input: Omit<RuleInput, "enabled">
+) {
   const stored = m.db
     .select({ actions: mailRules.actionsJson })
     .from(mailRules)
@@ -135,7 +143,6 @@ export function updateRule(m: MailboxContext, id: string, input: RuleInput) {
     .update(mailRules)
     .set({
       name: input.name,
-      enabled: input.enabled,
       match: input.match,
       conditionsJson: input.conditions,
       actionsJson: input.actions,
@@ -149,6 +156,21 @@ export function updateRule(m: MailboxContext, id: string, input: RuleInput) {
   if (!updated) return { status: "not_found" as const };
 
   return { status: "ok" as const, rule: ruleView(updated) };
+}
+
+export function setRuleEnabled(
+  m: MailboxContext,
+  id: string,
+  enabled: boolean
+) {
+  return (
+    m.db
+      .update(mailRules)
+      .set({ enabled, updatedAt: new Date() })
+      .where(eq(mailRules.id, id))
+      .returning({ id: mailRules.id })
+      .get() !== undefined
+  );
 }
 
 export function deleteRule(m: MailboxContext, id: string) {
@@ -190,7 +212,18 @@ export function testRule(
   rule: Pick<RuleInput, "match" | "conditions">
 ) {
   const recent = m.db
-    .select()
+    .select({
+      id: emails.id,
+      conversationId: emails.conversationId,
+      timelineAt: emails.timelineAt,
+      subject: emails.subject,
+      fromJson: emails.fromJson,
+      toJson: emails.toJson,
+      ccJson: emails.ccJson,
+      envelopeTo: emails.envelopeTo,
+      listId: emails.listId,
+      attachmentsJson: emails.attachmentsJson,
+    })
     .from(emails)
     .where(eq(emails.direction, "incoming"))
     .orderBy(desc(emails.timelineAt))
@@ -217,10 +250,12 @@ export function inboundRules(
   m: MailboxContext,
   email: NewEmail,
   jobId: string
-): RuleOutcome | null {
+) {
   let outcome: RuleOutcome;
 
   try {
+    // Only a matching Move action needs the folders, once per delivery.
+    let custom: Set<string> | undefined;
     outcome = evaluateRules(
       m.db
         .select()
@@ -237,7 +272,8 @@ export function inboundRules(
         subject: email.subject ?? "",
         listId: email.listId ?? null,
         attachmentsJson: email.attachmentsJson ?? [],
-      }
+      },
+      (id) => (custom ??= customFolderIds(m)).has(id)
     );
   } catch (error) {
     // A broken rule never holds up the delivery.

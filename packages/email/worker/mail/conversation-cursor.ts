@@ -5,24 +5,15 @@ import type { ConversationCursorPosition } from "../mailbox/support";
 const CURSOR_VERSION = 1;
 
 function toBase64Url(value: string) {
-  const bytes = new TextEncoder().encode(value);
-  const binary = String.fromCharCode(...bytes);
-
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/[=]+$/u, "");
+  return new TextEncoder()
+    .encode(value)
+    .toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
 function fromBase64Url(value: string) {
-  const base64 = value.replaceAll("-", "+").replaceAll("_", "/");
-  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
-
-  const bytes = Uint8Array.from(atob(padded), (character) =>
-    character.charCodeAt(0)
+  return new TextDecoder().decode(
+    Uint8Array.fromBase64(value, { alphabet: "base64url" })
   );
-
-  return new TextDecoder().decode(bytes);
 }
 
 export function encodeConversationCursor(position: ConversationCursorPosition) {

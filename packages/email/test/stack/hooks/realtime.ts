@@ -33,7 +33,7 @@ export const hooks = {
   /** A JMAP state change pushed with the Worker's VAPID keys. */
   "realtime.deliverJmapStateChange": (
     { env },
-    job: { mailboxId: string; state: string }
+    job: { mailboxId: string; state: string; delivered: boolean }
   ) =>
     deliverJmapStateChange(env, job, {
       publicKey: required(env.VAPID_PUBLIC_KEY, "the stack binds VAPID keys"),
@@ -46,14 +46,13 @@ export const hooks = {
 
   /**
    * Runs the push consumer on one job with the push queue's producer
-   * replaced by a recorder, and optionally other VAPID settings or a fetch
-   * that fails locally (as the pool's `vi.stubGlobal("fetch", ...)` did).
-   * Returns the message's outcome and what the consumer queued.
+   * replaced by a recorder, and optionally other VAPID settings. Returns the
+   * message's outcome and what the consumer queued.
    */
   "realtime.consumePushJob": async (
     { env },
     body: MailboxPushJob,
-    options: { vapid?: PushBindings; failFetch?: string } = {}
+    options: { vapid?: PushBindings } = {}
   ) => {
     const outcome = { ack: 0, retry: 0 };
     const sent: MessageSendRequest<MailboxPushJob>[][] = [];
@@ -79,22 +78,7 @@ export const hooks = {
       VAPID_SUBJECT: options.vapid?.VAPID_SUBJECT ?? env.VAPID_SUBJECT,
     };
 
-    const fetchBefore = globalThis.fetch;
-
-    const { failFetch } = options;
-
-    if (failFetch) {
-      globalThis.fetch = Object.assign(
-        () => Promise.reject(new Error(failFetch)),
-        { preconnect: fetchBefore.preconnect }
-      );
-    }
-
-    try {
-      await consumePushNotifications(batch, bindings);
-    } finally {
-      globalThis.fetch = fetchBefore;
-    }
+    await consumePushNotifications(batch, bindings);
 
     return { ...outcome, sent };
   },

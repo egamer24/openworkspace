@@ -338,5 +338,5 @@ it("stores a received text body too long for a row, cut short", async () => {
   );
 
   expect(email.subject).toBe("Nightly log");
-  expect(email.bodyText.length).toBe(200_000);
+  expect(email.bodyText?.length).toBe(200_000);
 });

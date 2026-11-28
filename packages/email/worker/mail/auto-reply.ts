@@ -1,8 +1,11 @@
 import { normalizeEmail } from "@open-workspace/core/module";
 
-import type { AutoReplyStatus, MailboxState } from "../../shared/mail";
+import type { MailboxState } from "../../shared/mail";
 import type { AutoReplySettings, Email } from "../mailbox/schema";
 import { replyThreadHeaders } from "./rfc";
+import { isEmptyRichContent } from "./rich-content";
+import type { RichContentInput } from "./rich-content";
+import { mailboxPrefix } from "./storage-keys";
 
 /** Replies a mailbox may send in one hour, whatever else allows them. */
 export const AUTO_REPLY_HOURLY_CAP = 50;
@@ -12,13 +15,13 @@ const HEADER_SCAN_BYTES = 64 * 1024;
 
 /** Where a mailbox's auto-reply images live; they go with the mailbox's objects. */
 export function autoReplyImagePrefix(mailboxId: string) {
-  return `mailboxes/${mailboxId}/auto-reply/`;
+  return `${mailboxPrefix(mailboxId)}auto-reply/`;
 }
 
 export function autoReplyStatus(
   settings: Pick<AutoReplySettings, "enabled" | "startsAt" | "endsAt"> | null,
   now: Date
-): AutoReplyStatus {
+) {
   if (!settings?.enabled) return "off";
 
   if (settings.startsAt && now < settings.startsAt) return "scheduled";
@@ -26,6 +29,29 @@ export function autoReplyStatus(
   if (settings.endsAt && now >= settings.endsAt) return "ended";
 
   return "active";
+}
+
+/** A disabled reply can be saved while its messages are still being written. */
+export function autoReplyContentError(
+  enabled: boolean,
+  messages: Record<
+    "inside" | "outside",
+    RichContentInput & { enabled: boolean }
+  >
+) {
+  if (!enabled) return null;
+
+  if (!messages.inside.enabled && !messages.outside.enabled) {
+    return "Turn on the message for people inside or outside the workspace";
+  }
+
+  for (const who of ["inside", "outside"] as const) {
+    if (messages[who].enabled && isEmptyRichContent(messages[who])) {
+      return `Write the message for people ${who} the workspace`;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -83,7 +109,7 @@ export function messageSkipReason(input: {
   /** Where its conversation is now. */
   mailboxState: MailboxState | undefined;
   email: Pick<Email, "attachmentsJson">;
-}): string | null {
+}) {
   const { headers } = input;
 
   // Spam, and mail a rule discarded; Archive and folders still get a reply.

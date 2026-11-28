@@ -4,11 +4,15 @@ import {
   normalizeMailboxAddress,
 } from "@open-workspace/core/module";
 
+export async function inboundMessageDigest(raw: ArrayBuffer) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
+}
+
 export async function inboundDeliveryId(input: {
   mailboxId: string;
   envelopeFrom: string;
   envelopeTo: string;
-  raw: ArrayBuffer;
+  rawDigest: Uint8Array;
 }) {
   const prefix = new TextEncoder().encode(
     [
@@ -19,10 +23,7 @@ export async function inboundDeliveryId(input: {
     ].join("\0")
   );
 
-  const rawDigest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", input.raw)
-  );
-
+  const { rawDigest } = input;
   const digestInput = new Uint8Array(prefix.byteLength + rawDigest.byteLength);
   digestInput.set(prefix);
   digestInput.set(rawDigest, prefix.byteLength);

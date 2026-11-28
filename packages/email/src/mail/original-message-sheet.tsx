@@ -1,6 +1,7 @@
 import {
   Button,
   buttonVariants,
+  DelayedFallback,
   Sheet,
   SheetContent,
   SheetDescription,
@@ -23,7 +24,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
@@ -384,23 +385,20 @@ function OriginalMessageBody({
   const original = details.data?.original;
   const senderIntel = details.data?.senderIntel ?? message.senderIntel;
 
-  const parsed = useMemo(() => {
-    if (!source.data) return null;
-    const hops = receivedHops(source.data);
+  const hops = source.data ? receivedHops(source.data) : [];
 
-    return {
-      hops,
-      transit: transitTime(source.data, hops),
-      sender: originalSenderDetails(source.data, authentication, hops),
-      parts: mimeStructure(source.data),
-    };
-  }, [source.data, authentication]);
+  const parsed = source.data
+    ? {
+        hops,
+        transit: transitTime(source.data, hops),
+        sender: originalSenderDetails(source.data, authentication, hops),
+        parts: mimeStructure(source.data),
+      }
+    : null;
 
-  const sourceBytes = useMemo(
-    () =>
-      source.data ? new TextEncoder().encode(source.data).byteLength : null,
-    [source.data]
-  );
+  const sourceBytes = source.data
+    ? new TextEncoder().encode(source.data).byteLength
+    : null;
 
   function senderRows(sender: NonNullable<typeof parsed>["sender"]) {
     const rows: [string, ReactNode][] = [
@@ -503,18 +501,23 @@ function OriginalMessageBody({
               ) : undefined
             }
           >
-            {details.isLoading ? (
-              <p className="text-muted-foreground flex items-center gap-2 py-2 text-xs">
-                <LoaderCircle className="size-3.5 animate-spin" /> Reading
-                authentication results…
-              </p>
-            ) : details.isError ? (
-              <p className="text-destructive text-xs">
-                {details.error.message}
-              </p>
-            ) : (
-              <SenderAuthentication authentication={authentication} />
-            )}
+            <DelayedFallback
+              pending={details.isLoading}
+              fallback={
+                <p className="text-muted-foreground flex items-center gap-2 py-2 text-xs">
+                  <LoaderCircle className="size-3.5 animate-spin" /> Reading
+                  authentication results…
+                </p>
+              }
+            >
+              {details.isError ? (
+                <p className="text-destructive text-xs">
+                  {details.error.message}
+                </p>
+              ) : (
+                <SenderAuthentication authentication={authentication} />
+              )}
+            </DelayedFallback>
           </Section>
 
           {parsed && (
@@ -525,15 +528,20 @@ function OriginalMessageBody({
         </div>
         <div className="min-w-0">
           <Section title="Delivery path">
-            {parsed ? (
-              <DeliveryPath
-                hops={parsed.hops}
-                transit={parsed.transit}
-                deliveredAt={new Date(message.timelineAt)}
-              />
-            ) : (
-              <p className="text-muted-foreground text-xs">Loading…</p>
-            )}
+            <DelayedFallback
+              pending={!parsed}
+              fallback={
+                <p className="text-muted-foreground text-xs">Loading…</p>
+              }
+            >
+              {parsed ? (
+                <DeliveryPath
+                  hops={parsed.hops}
+                  transit={parsed.transit}
+                  deliveredAt={new Date(message.timelineAt)}
+                />
+              ) : null}
+            </DelayedFallback>
           </Section>
           {parsed && parsed.parts.length > 0 && (
             <Section title="Structure">
@@ -570,17 +578,22 @@ function OriginalMessageBody({
           </div>
         }
       >
-        {source.isLoading ? (
-          <div className="bg-surface-sunken text-muted-foreground grid h-40 place-items-center rounded-md">
-            <LoaderCircle className="size-4 animate-spin" />
-          </div>
-        ) : source.isError ? (
-          <p className="text-destructive text-xs">{source.error.message}</p>
-        ) : (
-          <pre className="bg-surface-sunken ring-border max-h-[50dvh] overflow-auto rounded-md p-3 font-mono text-[11px] leading-[1.6] whitespace-pre ring-1">
-            {source.data}
-          </pre>
-        )}
+        <DelayedFallback
+          pending={source.isLoading}
+          fallback={
+            <div className="bg-surface-sunken text-muted-foreground grid h-40 place-items-center rounded-md">
+              <LoaderCircle className="size-4 animate-spin" />
+            </div>
+          }
+        >
+          {source.isError ? (
+            <p className="text-destructive text-xs">{source.error.message}</p>
+          ) : (
+            <pre className="bg-surface-sunken ring-border max-h-[50dvh] overflow-auto rounded-md p-3 font-mono text-[11px] leading-[1.6] whitespace-pre ring-1">
+              {source.data}
+            </pre>
+          )}
+        </DelayedFallback>
       </Section>
     </div>
   );

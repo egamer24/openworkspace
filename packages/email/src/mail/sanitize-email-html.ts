@@ -1,7 +1,9 @@
 import DOMPurify from "dompurify";
 
 import { isComposerInlineImageContentType } from "../../shared/mail";
+import { safeLink } from "../../shared/mail-html";
 import { isRemoteHttpUrl, mailRemoteProxyPath } from "../../shared/mail-remote";
+import { normalizedContentId } from "../../shared/rich-content";
 import type { MessageAttachment } from "./types";
 
 const FORBIDDEN_TAGS = [
@@ -25,13 +27,19 @@ const FORBIDDEN_TAGS = [
   "math",
 ];
 
-const FORBIDDEN_ATTRIBUTES = ["poster", "action", "formaction"];
+const FORBIDDEN_ATTRIBUTES = [
+  "poster",
+  "action",
+  "formaction",
+  "data-mail-quote",
+];
 
 const COMPOSER_TAGS = [
   "a",
   "b",
   "blockquote",
   "br",
+  "caption",
   "code",
   "div",
   "em",
@@ -45,26 +53,39 @@ const COMPOSER_TAGS = [
   "section",
   "span",
   "strong",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
   "u",
   "ul",
 ];
 
 const COMPOSER_ATTRIBUTES = [
   "alt",
+  "colspan",
   "data-forwarded-message",
+  "data-mail-quote",
   "data-linked-attachment-card",
   "href",
   "loading",
   "referrerpolicy",
   "rel",
+  "rowspan",
   "src",
   "srcset",
   "target",
   "title",
 ];
 
+// A backslash escape spells any of these without the letters (`u\72l(` is
+// `url(`), and `image-set()` loads plain strings as URLs; neither is
+// left for the browser to read.
 const DANGEROUS_CSS =
-  /expression\s*\(|-moz-binding|behavior\s*:|@import|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/giu;
+  /expression\s*\(|-moz-binding|behavior\s*:|@import|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|image-set\s*\(|\\/giu;
 
 /**
  * Keep email layout CSS while blocking scriptable CSS.
@@ -81,9 +102,20 @@ export function sanitizeEmailCss(
     "/* blocked */"
   );
 
+  // A quoted URL holds anything but its own quote; an unquoted one no
+  // quote or parenthesis. Any other `url(` is not left for the
+  // browser to read some other way.
   return withoutDanger.replaceAll(
-    /url\s*\(\s*(['"]?)([^)'"]*?)\1\s*\)/giu,
-    (match, _quote: string, rawUrl: string) => {
+    /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()]*))\s*\)|url\s*\(/giu,
+    (
+      match,
+      doubleQuoted: string | undefined,
+      singleQuoted: string | undefined,
+      unquoted: string | undefined
+    ) => {
+      const rawUrl = doubleQuoted ?? singleQuoted ?? unquoted;
+
+      if (rawUrl === undefined) return "/* blocked */";
       const url = rawUrl.trim();
 
       if (/^data:image\/(?:gif|jpeg|jpg|png|webp)/iu.test(url)) return match;
@@ -99,32 +131,6 @@ export function sanitizeEmailCss(
       return "/* remote url blocked */";
     }
   );
-}
-
-function normalizedContentId(value: string) {
-  let decoded = value;
-
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    // Malformed percent escapes are treated as an opaque content ID.
-  }
-
-  return decoded
-    .replace(/^cid:/iu, "")
-    .replaceAll(/^<|>$/gu, "")
-    .trim()
-    .toLocaleLowerCase();
-}
-
-function safeLink(value: string) {
-  try {
-    const url = new URL(value);
-
-    return ["http:", "https:", "mailto:"].includes(url.protocol);
-  } catch {
-    return false;
-  }
 }
 
 function inlineAttachmentUrls(
@@ -250,6 +256,7 @@ type SafeEmailDocument = {
   srcDoc: string;
   proxiedRemoteImages: number;
   renderAsHtml: boolean;
+  hasHtmlQuote: boolean;
 };
 
 /**
@@ -264,7 +271,7 @@ export function sanitizeEmailHtml(input: {
   messageId: string;
   attachments: MessageAttachment[];
   remoteTokens: Record<string, string> | null;
-}): SafeEmailDocument {
+}) {
   const { remoteTokens } = input;
 
   const rewriteRemoteUrl = (url: string) => {
@@ -279,6 +286,7 @@ export function sanitizeEmailHtml(input: {
   const sanitized = DOMPurify.sanitize(input.html, {
     USE_PROFILES: { html: true },
     ADD_TAGS: ["style"],
+    FORCE_BODY: true,
     ADD_ATTR: [
       "style",
       "bgcolor",
@@ -379,6 +387,12 @@ export function sanitizeEmailHtml(input: {
     .map((node) => node.outerHTML)
     .join("\n");
 
+  // Keep only the quote marker when stripping sender classes for composer HTML.
+  const quotes = document.querySelectorAll<HTMLElement>(
+    '.gmail_quote:has(blockquote), blockquote.gmail_quote, blockquote[type="cite" i]'
+  );
+
+  for (const quote of quotes) quote.dataset.mailQuote = "";
   const body = document.body.innerHTML;
 
   // Composer HTML is rendered in the app document, so sender-controlled CSS,
@@ -416,6 +430,7 @@ export function sanitizeEmailHtml(input: {
   </style>
   ${headStyles}
   <style>
+    html[data-hide-quote] [data-mail-quote] { display: none !important; }
     html, body {
       width: 100% !important;
       max-width: 100% !important;
@@ -429,5 +444,11 @@ export function sanitizeEmailHtml(input: {
 <body>${body}</body>
 </html>`;
 
-  return { composerHtml, srcDoc, proxiedRemoteImages, renderAsHtml };
+  return {
+    composerHtml,
+    srcDoc,
+    proxiedRemoteImages,
+    renderAsHtml,
+    hasHtmlQuote: quotes.length > 0,
+  } satisfies SafeEmailDocument;
 }

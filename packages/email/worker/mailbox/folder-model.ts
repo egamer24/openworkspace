@@ -44,26 +44,6 @@ export function customFolderPredicate(conversationAlias: string) {
   return inboxDistributionPredicate(conversationAlias);
 }
 
-export function folderAggregateJoinPredicate(
-  folderAlias: string,
-  conversationAlias: string
-) {
-  const custom = `(
-    ${folderAlias}.kind = 'custom'
-    and ${conversationAlias}.folder_id = ${folderAlias}.id
-    and ${customFolderPredicate(conversationAlias)}
-  )`;
-
-  const system = systemFolderTypes.map(
-    (systemType) => `(
-    ${folderAlias}.system_type = '${systemType}'
-    and ${systemFolderPredicate(systemType, conversationAlias)}
-  )`
-  );
-
-  return [custom, ...system].join("\n or ");
-}
-
 /**
  * System folders are views over conversations, not stored folder records.
  * Only user-defined classification folders live in SQLite, with the places

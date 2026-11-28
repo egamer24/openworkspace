@@ -14,6 +14,8 @@ import {
   cn,
   initials,
   AppSwitcher,
+  prefetchScreen,
+  usePrefetchOnIntent,
   useWorkspaceBrand,
   WorkspaceLogo,
 } from "@open-workspace/core/ui";
@@ -113,7 +115,8 @@ export function SearchField({
         ref={inputRef}
         type="search"
         value={mail.search}
-        placeholder={`Search ${mail.folderName.toLowerCase() === "inbox" ? "mail" : `in ${mail.folderName}`}`}
+        // The server searches the open folder only.
+        placeholder={`Search in ${mail.folderName}`}
         onChange={(event) => mail.setSearch(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -150,6 +153,7 @@ function AccountMenu({ mail }: { mail: MailController }) {
   const auth = useAuth();
   const { user } = auth;
   const fallback = initials(user?.name ?? "?");
+  const intent = usePrefetchOnIntent();
 
   return (
     <DropdownMenu>
@@ -200,12 +204,20 @@ function AccountMenu({ mail }: { mail: MailController }) {
         <DropdownMenuSeparator />
         <AppearanceMenuRow />
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={mail.openSettings}>
+        <DropdownMenuItem
+          {...intent((queryClient) =>
+            prefetchScreen(queryClient, "/settings/profile")
+          )}
+          onClick={mail.openSettings}
+        >
           <Settings />
           Settings
         </DropdownMenuItem>
         {Boolean(user?.permissions.length) && (
-          <DropdownMenuItem onClick={mail.openAdministration}>
+          <DropdownMenuItem
+            {...intent((queryClient) => prefetchScreen(queryClient, "/admin"))}
+            onClick={mail.openAdministration}
+          >
             <ShieldCheck />
             Administration
           </DropdownMenuItem>

@@ -5,7 +5,7 @@ import {
   InputGroupInput,
   InputGroupText,
 } from "@open-workspace/core/ui";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
 import { normalizeExternalEmailAddress } from "../../shared/mail";
 import type { RecipientFieldValue } from "./composer-recipients";
@@ -26,6 +26,7 @@ export function ComposerRecipientFields({
   cc,
   bcc,
   replyTo,
+  replyToInvalid,
   subject,
   subjectReadOnly,
   disabled,
@@ -40,6 +41,7 @@ export function ComposerRecipientFields({
   cc: RecipientFieldValue;
   bcc: RecipientFieldValue;
   replyTo: string;
+  replyToInvalid: boolean;
   subject: string;
   subjectReadOnly: boolean;
   disabled: boolean;
@@ -49,27 +51,33 @@ export function ComposerRecipientFields({
   onReplyToChange: (value: string) => void;
   onSubjectChange: (value: string) => void;
 }) {
-  const [showCc, setShowCc] = useState(false);
-  const [showBcc, setShowBcc] = useState(false);
-  const [showReplyTo, setShowReplyTo] = useState(false);
-
-  const excludedFromTo = useMemo(
-    () => new Set([...committedAddresses(cc), ...committedAddresses(bcc)]),
-    [cc, bcc]
+  const [showCc, setShowCc] = useState(
+    cc.recipients.length > 0 || Boolean(cc.input)
   );
 
-  const excludedFromCc = useMemo(
-    () => new Set([...committedAddresses(to), ...committedAddresses(bcc)]),
-    [to, bcc]
+  const [showBcc, setShowBcc] = useState(
+    bcc.recipients.length > 0 || Boolean(bcc.input)
   );
 
-  const excludedFromBcc = useMemo(
-    () => new Set([...committedAddresses(to), ...committedAddresses(cc)]),
-    [to, cc]
-  );
+  const [showReplyTo, setShowReplyTo] = useState(Boolean(replyTo));
+
+  const excludedFromTo = new Set([
+    ...committedAddresses(cc),
+    ...committedAddresses(bcc),
+  ]);
+
+  const excludedFromCc = new Set([
+    ...committedAddresses(to),
+    ...committedAddresses(bcc),
+  ]);
+
+  const excludedFromBcc = new Set([
+    ...committedAddresses(to),
+    ...committedAddresses(cc),
+  ]);
 
   return (
-    <div className="divide-border/70 border-border/70 shrink-0 divide-y border-b px-4">
+    <div className="divide-border/70 border-border/70 max-h-[45%] shrink-0 divide-y overflow-y-auto border-b px-4">
       <RecipientCombobox
         mailboxId={mailboxId}
         label="To"
@@ -139,6 +147,7 @@ export function ComposerRecipientFields({
       {showReplyTo ? (
         <RecipientFieldRow
           label="Reply-to"
+          invalid={replyToInvalid}
           value={replyTo}
           disabled={disabled}
           onChange={onReplyToChange}

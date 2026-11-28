@@ -5,46 +5,34 @@ import { Link } from "react-router";
 import { toast } from "sonner";
 
 import { mailApi } from "../lib/mail-api";
-import { autoReplyQuery } from "../settings/auto-reply-editor";
+import { autoReplyQuery } from "../settings/settings-queries";
 import type { Mailbox } from "./types";
 
 /** Shown while one of your own mailboxes answers mail automatically, with a quick way out. */
 export function AutoReplyBanner({ mailbox }: { mailbox: Mailbox }) {
   const client = useQueryClient();
 
-  const own = useQuery({
-    queryKey: ["auto-reply-mailboxes"],
-    queryFn: async () =>
-      responseJson(await mailApi.api.mail["auto-replies"].$get()),
-    staleTime: 5 * 60_000,
-  });
-
-  const isOwn = Boolean(
-    own.data?.mailboxes.some((candidate) => candidate.id === mailbox.id)
-  );
-
   const query = useQuery({
     ...autoReplyQuery(mailbox.id),
-    enabled: isOwn,
     staleTime: 60_000,
   });
 
   const turnOff = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (mailboxId: string) =>
       responseJson(
         await mailApi.api.mail.mailboxes[":id"]["auto-reply"].$patch({
-          param: { id: mailbox.id },
+          param: { id: mailboxId },
           json: { enabled: false },
         })
       ),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ["auto-reply", mailbox.id] });
+    onSuccess: (result, mailboxId) => {
+      client.setQueryData(autoReplyQuery(mailboxId).queryKey, result);
       toast.success("Auto-reply turned off");
     },
     onError: (error) => toast.error(error.message),
   });
 
-  if (!isOwn || query.data?.status !== "active") return null;
+  if (query.data?.status !== "active") return null;
 
   return (
     <div className="border-border bg-primary/10 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3.5 py-2 text-sm">
@@ -63,7 +51,7 @@ export function AutoReplyBanner({ mailbox }: { mailbox: Mailbox }) {
         size="sm"
         variant="outline"
         disabled={turnOff.isPending}
-        onClick={() => turnOff.mutate()}
+        onClick={() => turnOff.mutate(mailbox.id)}
       >
         {turnOff.isPending && <LoaderCircle className="animate-spin" />}
         Turn off

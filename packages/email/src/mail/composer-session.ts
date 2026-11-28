@@ -57,7 +57,14 @@ export function isComposerSessionBusy(phase: ComposerSessionPhase) {
   return phase === "preflighting" || phase === "submitting";
 }
 
+export type ForwardedAttachment = {
+  id: string;
+  filename: string;
+  size: number;
+};
+
 type ComposerSessionSnapshot = {
+  forwardedAttachments: readonly ForwardedAttachment[];
   /** Every asset still held, including those removed but kept for undo. */
   assets: readonly ComposerAsset[];
   /**
@@ -68,11 +75,12 @@ type ComposerSessionSnapshot = {
   phase: ComposerSessionPhase;
   planError: boolean;
   linkedAssetIds: ReadonlySet<string>;
+  linkedForwardedIds: ReadonlySet<string>;
 };
 
 type Listener = () => void;
 
-const EMPTY_RESERVED_ASSETS: readonly { size: number }[] = [];
+const NO_FORWARDED_FILES: readonly ForwardedAttachment[] = [];
 const EMPTY_LINKED_ASSETS: ReadonlySet<string> = new Set();
 
 /**
@@ -83,11 +91,13 @@ export class ComposerSession {
   readonly progress = createComposerUploadProgressStore();
 
   private snapshot: ComposerSessionSnapshot = {
+    forwardedAttachments: NO_FORWARDED_FILES,
     assets: [],
     documentAssetIds: EMPTY_LINKED_ASSETS,
     phase: "editing",
     planError: false,
     linkedAssetIds: EMPTY_LINKED_ASSETS,
+    linkedForwardedIds: EMPTY_LINKED_ASSETS,
   };
   private readonly listeners = new Set<Listener>();
   private readonly files = new Map<string, File>();
@@ -95,6 +105,7 @@ export class ComposerSession {
   private readonly operations = new Map<string, string>();
   private claimedAssetIds: ReadonlySet<string> = EMPTY_LINKED_ASSETS;
   private planKey: string | null = null;
+  private planReady = false;
   private submissionAttempt: { id: string; key: string } | null = null;
   private owners = 0;
   private disposed = false;
@@ -107,15 +118,14 @@ export class ComposerSession {
 
   constructor(
     readonly mailboxId: string,
-    private readonly reservedAssets: readonly {
-      size: number;
-    }[] = EMPTY_RESERVED_ASSETS,
+    forwardedAttachments: readonly ForwardedAttachment[] = NO_FORWARDED_FILES,
     /** Uploaded assets a reopened draft brings back. */
     restoredAssets: readonly ComposerAsset[] = []
   ) {
     this.snapshot = {
       ...this.snapshot,
       assets: restoredAssets,
+      forwardedAttachments,
       // The editor bookmarks every asset it opens with.
       documentAssetIds: new Set(restoredAssets.map((asset) => asset.id)),
     };
@@ -167,17 +177,24 @@ export class ComposerSession {
     this.publish({ ...this.snapshot, documentAssetIds: next });
   };
 
+  removeForwardedAttachment(id: string) {
+    if (this.snapshot.phase !== "editing") return;
+    this.publish({
+      ...this.snapshot,
+      forwardedAttachments: this.snapshot.forwardedAttachments.filter(
+        (file) => file.id !== id
+      ),
+    });
+  }
+
   limitError() {
     return composerAttachmentLimitError([
       ...this.documentAssets(),
-      ...this.reservedAssets,
+      ...this.snapshot.forwardedAttachments,
     ]);
   }
 
-  addFiles(
-    selected: Iterable<File>,
-    intent: ComposerAssetIntent
-  ): ComposerAsset[] | null {
+  addFiles(selected: Iterable<File>, intent: ComposerAssetIntent) {
     if (this.snapshot.phase !== "editing") {
       toast.error("Wait for the message to finish sending");
 
@@ -199,7 +216,7 @@ export class ComposerSession {
 
     const limitError = composerAttachmentLimitError([
       ...this.documentAssets(),
-      ...this.reservedAssets,
+      ...this.snapshot.forwardedAttachments,
       ...accepted.map((file) => ({ size: file.size })),
     ]);
 
@@ -317,13 +334,20 @@ export class ComposerSession {
       return false;
     }
 
+    if (this.planKey === planKey && this.planReady) return false;
     this.planKey = planKey;
+    this.planReady = false;
 
     return true;
   }
 
-  resolvePlan(planKey: string, linkedAssetIds: Iterable<string>) {
+  resolvePlan(
+    planKey: string,
+    linkedAssetIds: Iterable<string>,
+    linkedForwardedIds: ReadonlySet<string>
+  ) {
     if (this.planKey !== planKey) return false;
+    this.planReady = true;
     const nextLinkedAssetIds = new Set(linkedAssetIds);
 
     const linkedAssetsChanged = !setsEqual(
@@ -331,10 +355,18 @@ export class ComposerSession {
       nextLinkedAssetIds
     );
 
-    if (!this.snapshot.planError && !linkedAssetsChanged) return true;
+    if (
+      !this.snapshot.planError &&
+      !linkedAssetsChanged &&
+      setsEqual(this.snapshot.linkedForwardedIds, linkedForwardedIds)
+    ) {
+      return true;
+    }
+
     this.publish({
       ...this.snapshot,
       planError: false,
+      linkedForwardedIds,
       linkedAssetIds: linkedAssetsChanged
         ? nextLinkedAssetIds
         : this.snapshot.linkedAssetIds,
@@ -344,7 +376,10 @@ export class ComposerSession {
   }
 
   failPlan(planKey: string) {
-    if (this.planKey !== planKey || this.snapshot.planError) return;
+    if (this.planKey !== planKey) return;
+    this.planReady = false;
+
+    if (this.snapshot.planError) return;
     this.publish({ ...this.snapshot, planError: true });
   }
 
@@ -374,6 +409,10 @@ export class ComposerSession {
     this.publish({ ...this.snapshot, phase: "submitting" });
 
     return this.submissionAttempt.id;
+  }
+
+  hasUnconfirmedSubmission() {
+    return this.submissionAttempt !== null;
   }
 
   releaseSubmission(preserveAttempt = false) {
@@ -420,10 +459,7 @@ export class ComposerSession {
     this.publish({ ...this.snapshot, phase: "closed" });
   };
 
-  private startUpload = async (
-    assetId: string,
-    file: File
-  ): Promise<ComposerAsset | null> => {
+  private startUpload = async (assetId: string, file: File) => {
     const operationId = crypto.randomUUID();
     this.operations.set(assetId, operationId);
     let uploadId: string | null = null;
@@ -589,13 +625,13 @@ function setsEqual<T>(left: ReadonlySet<T>, right: ReadonlySet<T>) {
 
 export function useComposerSession(
   mailboxId: string,
-  reservedAssets?: readonly { size: number }[],
+  forwardedAttachments?: readonly ForwardedAttachment[],
   restoredAssets?: readonly ComposerAsset[]
 ) {
   // One session for the composer's lifetime: created once, never replaced.
   // oxlint-disable-next-line react/hook-use-state -- the lazy initializer keeps one instance; there is nothing to set
   const [session] = useState(
-    () => new ComposerSession(mailboxId, reservedAssets, restoredAssets)
+    () => new ComposerSession(mailboxId, forwardedAttachments, restoredAssets)
   );
 
   const snapshot = useSyncExternalStore(

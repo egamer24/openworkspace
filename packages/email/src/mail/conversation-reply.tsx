@@ -21,7 +21,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useImperativeHandle, useMemo, useState } from "react";
+import { useImperativeHandle, useState } from "react";
 import type { Ref } from "react";
 import { toast } from "sonner";
 
@@ -29,8 +29,10 @@ import { normalizeExternalEmailAddress } from "../../shared/mail";
 import { ComposerAttachmentList } from "./composer-attachment-list";
 import { ComposerEditor } from "./composer-editor";
 import type { ComposerContent } from "./composer-editor";
+import { sentBody } from "./composer-editor-document";
 import {
-  recipientAddresses,
+  draftRecipientAddresses,
+  recipientsWithPendingInput,
   recipientField,
   validateComposerRecipients,
 } from "./composer-recipients";
@@ -38,23 +40,24 @@ import type { RecipientFieldValue } from "./composer-recipients";
 import { notifyOutboundResult } from "./outbound-notification";
 import { RecipientCombobox } from "./recipient-combobox";
 import { ReplyToWarning } from "./reply-to-warning";
-import type {
-  Mailbox,
-  MessageDetail,
-  ReplyAction,
-  ReplyActionMode,
-} from "./types";
+import type { Mailbox, ReplySource, ReplyActionMode } from "./types";
 import { useComposerAttachmentPreflight } from "./use-composer-attachment-preflight";
 import { useComposerCore } from "./use-composer-core";
+import { useComposerLeaveCheck } from "./use-composer-navigation";
 import {
-  hasAuthoredContent,
+  hasContentToSend,
   useComposerSubmission,
 } from "./use-composer-submission";
-import { newDraftId, useDraftAutosave } from "./use-drafts";
+import { useDraftAutosave } from "./use-draft-autosave";
+import { newDraftId } from "./use-drafts";
 import type { DraftContent, SavedDraft } from "./use-drafts";
 import type { SubmittedMessage } from "./use-mail-send";
+import { useReplyCc } from "./use-reply-cc";
 
-export type SentReply = Pick<SubmittedMessage, "conversationId" | "detached">;
+export type SentReply = Pick<
+  SubmittedMessage,
+  "messageId" | "conversationId" | "detached"
+>;
 
 /** What the conversation asks the open reply box before replacing it. */
 export type ReplyHandle = {
@@ -70,7 +73,11 @@ const EMPTY_RECIPIENT_FIELD: RecipientFieldValue = {
 };
 
 function recipientAddressSet(value: RecipientFieldValue) {
-  return new Set(recipientAddresses(value).map(normalizeExternalEmailAddress));
+  return new Set(
+    recipientsWithPendingInput(value).map(({ address }) =>
+      normalizeExternalEmailAddress(address)
+    )
+  );
 }
 
 export function ConversationReply({
@@ -84,7 +91,7 @@ export function ConversationReply({
   ref,
 }: {
   mailbox?: Mailbox;
-  parent: MessageDetail;
+  parent: ReplySource;
   mode: ReplyActionMode;
   onModeChange: (mode: ReplyActionMode) => void;
   onCancel: () => void;
@@ -93,8 +100,7 @@ export function ConversationReply({
   draft?: SavedDraft;
   ref?: Ref<ReplyHandle>;
 }) {
-  const initialAction = findAction(parent, mode);
-  const fieldsSource = `${mode}\0${parent.id}`;
+  const action = findAction(parent, mode);
 
   const core = useComposerCore({ mailbox, draft, signature: "reply" });
 
@@ -105,7 +111,7 @@ export function ConversationReply({
     activeAssets,
     dropProps,
     addFiles,
-    attachmentError,
+    statusError,
     attachmentListProps,
     content: reportedContent,
     editorProps,
@@ -121,32 +127,34 @@ export function ConversationReply({
     uploadsPending,
   } = core;
 
-  const initialCc = draft?.cc ?? initialAction?.cc ?? [];
-  const [cc, setCc] = useState(() => recipientField(initialCc));
+  const initialCc = draft?.cc ?? action?.cc ?? [];
 
-  const [bcc, setBcc] = useState<RecipientFieldValue>(() =>
-    recipientField(draft?.bcc ?? [])
+  const { value: cc, onChange: setCc } = useReplyCc(
+    action?.cc ?? [],
+    draft?.cc
   );
 
-  const [showCc, setShowCc] = useState(initialCc.length > 0);
-  const [showBcc, setShowBcc] = useState(Boolean(draft?.bcc.length));
-  const [ccSource, setCcSource] = useState(fieldsSource);
+  const initialBcc = draft?.bcc ?? action?.bcc ?? [];
 
-  // Another reply mode or parent message resets Cc to its own; adjusted
-  // while rendering, so the old Cc never shows with the new reply.
-  if (ccSource !== fieldsSource) {
-    setCcSource(fieldsSource);
-    setCc(recipientField(initialAction?.cc ?? []));
-    setShowCc(Boolean(initialAction?.cc.length));
-  }
+  const [bcc, setBcc] = useState<RecipientFieldValue>(() =>
+    recipientField(initialBcc)
+  );
 
-  const action = useMemo(() => findAction(parent, mode), [mode, parent]);
+  const [ccOpened, setCcOpened] = useState(Boolean(draft?.cc.length));
+
+  const showCc = ccOpened || Boolean(action?.cc.length);
+
+  const [showBcc, setShowBcc] = useState(Boolean(initialBcc.length));
+  const ccAddresses = draftRecipientAddresses(cc);
+  const bccAddresses = draftRecipientAddresses(bcc);
 
   const recipients = validateComposerRecipients({
     to: recipientField(action?.to ?? []),
     cc,
     bcc,
   });
+
+  const footerError = recipients.feedback ?? statusError;
 
   const preflightContext = (content: ComposerContent) => ({
     kind: "reply" as const,
@@ -155,8 +163,7 @@ export function ConversationReply({
     mode: action?.mode ?? mode,
     cc: recipients.cc,
     bcc: recipients.bcc,
-    bodyText: content.bodyText,
-    bodyHtml: content.bodyHtml || undefined,
+    ...sentBody(content),
   });
 
   useComposerAttachmentPreflight(
@@ -173,28 +180,46 @@ export function ConversationReply({
   const draftContent = (
     body: ComposerContent,
     attachments: DraftContent["attachments"]
-  ): DraftContent => ({
-    kind: "reply",
-    sourceEmailId: parent.id,
-    conversationId: parent.conversationId,
-    replyMode: action?.mode ?? mode,
-    // Shown in the drafts list; sending works out the recipients again.
-    to: action?.to ?? [],
-    cc: recipientAddresses(cc),
-    bcc: recipientAddresses(bcc),
-    replyTo: null,
-    subject: parent.subject,
-    bodyText: body.bodyText,
-    bodyHtml: body.bodyHtml || null,
-    // The editor's HTML, so the reopened editor puts the files back in place.
-    editorHtml: body.editorHtml || null,
-    attachments,
-    storedImages: body.storedImages,
-  });
+  ) =>
+    ({
+      kind: "reply",
+      sourceEmailId: parent.id,
+      conversationId: parent.conversationId,
+      replyMode: action?.mode ?? mode,
+      // Shown in the drafts list; sending works out the recipients again.
+      to: action?.to ?? [],
+      cc: ccAddresses,
+      bcc: bccAddresses,
+      replyTo: null,
+      subject: parent.subject,
+      bodyText: body.bodyText,
+      bodyHtml: body.bodyHtml || null,
+      // The editor's HTML, so the reopened editor puts the files back in place.
+      editorHtml: body.editorHtml || null,
+      attachments,
+      storedImages: body.storedImages,
+    }) satisfies DraftContent;
 
-  // A reopened draft already exists, so it is never blank.
+  // Compare against the reply as opened, including recipients supplied by Reply all.
+  // oxlint-disable-next-line react/hook-use-state -- the opening is fixed for this editor
+  const [opening] = useState(() => ({
+    reopened: Boolean(draft),
+    mode,
+    cc: initialCc,
+    bcc: initialBcc,
+  }));
+
+  const untouchedBody = (
+    saved: Pick<DraftContent, "bodyText" | "attachments">
+  ) => !opening.reopened && holdsOnlyOpening(saved);
+
   const blank = (saved: Pick<DraftContent, "bodyText" | "attachments">) =>
-    !draft && holdsOnlyOpening(saved);
+    untouchedBody(saved) &&
+    mode === opening.mode &&
+    bccAddresses.length === opening.bcc.length &&
+    bccAddresses.every((address, index) => address === opening.bcc[index]) &&
+    ccAddresses.length === opening.cc.length &&
+    ccAddresses.every((address, index) => address === opening.cc[index]);
 
   const autosave = useDraftAutosave({
     mailboxId: mailbox?.id ?? "",
@@ -208,6 +233,11 @@ export function ConversationReply({
       snapshot.phase === "editing" && Boolean(mailbox?.canSend && action),
   });
 
+  useComposerLeaveCheck(
+    "reply",
+    () => core.closeUploadError ?? autosave.beforeLeave()
+  );
+
   const submission = useComposerSubmission({
     session,
     phase: snapshot.phase,
@@ -216,34 +246,34 @@ export function ConversationReply({
       !mailbox?.canSend || !action
         ? "Reply is no longer available"
         : (recipients.error ?? uploadsError),
-    missingText: (content) =>
-      hasAuthoredContent(content) &&
-      !blank({
-        bodyText: content.bodyText,
-        attachments: keptAttachments(),
-      })
+    missingText: (content) => {
+      const attachments = keptAttachments();
+
+      return hasContentToSend(content, attachments, () =>
+        untouchedBody({ bodyText: content.bodyText, attachments })
+      )
         ? null
-        : "Add text to the reply before sending",
+        : "Add text or a file to the reply before sending";
+    },
     context: preflightContext,
     command: (content, uploadedAttachments) => ({
       kind: "reply",
       mailboxId: mailbox?.id ?? "",
       cc: recipients.cc,
       bcc: recipients.bcc,
-      bodyText: content.bodyText,
-      bodyHtml: content.bodyHtml,
+      ...sentBody(content),
       uploadedAttachments,
-      storedImages: content.storedImages,
       parentEmailId: parent.id,
       mode: action?.mode ?? mode,
-      draftId: autosave.draftId,
     }),
+    draftForSubmission: autosave.forSubmission,
     failureLabel: "Could not send reply",
     onSuccess: (result) => {
       notifyOutboundResult(result, "reply");
-      autosave.sent();
+      autosave.ended();
       setBcc(EMPTY_RECIPIENT_FIELD);
       onSent({
+        messageId: result.messageId,
         conversationId: result.conversationId,
         detached: result.detached,
       });
@@ -252,6 +282,7 @@ export function ConversationReply({
 
   // What the reply holds right now, not as of the editor's last report.
   const holdsNothing = () =>
+    !activeAssets.length &&
     blank({
       bodyText: readContent().bodyText,
       attachments: keptAttachments(),
@@ -279,23 +310,14 @@ export function ConversationReply({
     ...recipientAddressSet(cc),
   ]);
 
-  if (!mailbox?.canSend || !action || action.to.length === 0) return null;
-
-  function selectAction(next: ReplyAction) {
-    onModeChange(next.mode);
-    setCc(recipientField(next.cc));
-    setShowCc(next.cc.length > 0);
-  }
+  if (!mailbox?.canSend || !action) return null;
 
   async function cancel() {
     if (
       !holdsNothing() &&
       !(await confirm({
         title: "Discard this reply?",
-        description:
-          activeAssets.length > 0
-            ? "The text you wrote and its attachments are deleted."
-            : "The text you wrote is deleted.",
+        description: "The draft and any attachments will be deleted.",
         action: "Discard reply",
         destructive: true,
       }))
@@ -363,7 +385,7 @@ export function ConversationReply({
                   <DropdownMenuItem
                     key={candidate.mode}
                     disabled={busy}
-                    onClick={() => selectAction(candidate)}
+                    onClick={() => onModeChange(candidate.mode)}
                   >
                     <ReplyActionIcon mode={candidate.mode} />
                     <span className="min-w-0 flex-1">
@@ -392,7 +414,7 @@ export function ConversationReply({
                 size="xs"
                 className="text-muted-foreground"
                 disabled={busy}
-                onClick={() => setShowCc(true)}
+                onClick={() => setCcOpened(true)}
               >
                 Cc
               </Button>
@@ -445,7 +467,10 @@ export function ConversationReply({
               value={cc}
               excludedAddresses={ccExcludedAddresses}
               disabled={busy}
-              onChange={setCc}
+              onChange={(value) => {
+                setCcOpened(true);
+                setCc(value);
+              }}
             />
           </div>
         )}
@@ -470,7 +495,9 @@ export function ConversationReply({
             placeholder={
               action.mode === "reply_all"
                 ? "Reply to everyone"
-                : `Reply to ${action.to.join(", ")}`
+                : action.to.length
+                  ? `Reply to ${action.to.join(", ")}`
+                  : "Write a reply"
             }
           />
         </div>
@@ -513,10 +540,10 @@ export function ConversationReply({
           <span
             className={cn(
               "min-w-0 flex-1 text-xs",
-              attachmentError && "text-destructive"
+              footerError && "text-destructive"
             )}
           >
-            {attachmentError ??
+            {footerError ??
               (activeAssets.length ? (
                 `${activeAssets.length} attachment${activeAssets.length === 1 ? "" : "s"}`
               ) : (
@@ -527,7 +554,11 @@ export function ConversationReply({
             type="submit"
             size="sm"
             disabled={
-              busy || Boolean(limitError) || uploadsPending || uploadsFailed
+              busy ||
+              Boolean(recipients.error) ||
+              Boolean(limitError) ||
+              uploadsPending ||
+              uploadsFailed
             }
           >
             {busy ? <LoaderCircle className="animate-spin" /> : <Send />}
@@ -542,7 +573,7 @@ export function ConversationReply({
 }
 
 /** The plan's action for the mode, else its default; none for an empty plan. */
-function findAction(parent: MessageDetail, requestedMode: ReplyActionMode) {
+function findAction(parent: ReplySource, requestedMode: ReplyActionMode) {
   return (
     parent.replyPlan.actions.find((action) => action.mode === requestedMode) ??
     parent.replyPlan.actions.find(

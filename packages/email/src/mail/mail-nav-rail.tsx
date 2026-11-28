@@ -2,7 +2,7 @@ import { TooltipProvider, cn } from "@open-workspace/core/ui";
 
 import { FolderGlyph } from "./folder-glyph";
 import { FolderManager } from "./folder-manager";
-import { orderedFolders, unreadOf } from "./mail-folders";
+import { folderCountLabel, orderedFolders, unreadOf } from "./mail-folders";
 import { ComposeButton, MailboxGlyph } from "./mail-nav";
 import { ToolbarTooltip } from "./toolbar-tooltip";
 import type { MailController } from "./use-mail-controller";
@@ -59,7 +59,8 @@ export function NavRail({ mail }: { mail: MailController }) {
                   type="button"
                   aria-current={active ? "true" : undefined}
                   aria-label={`${item.displayName}${item.unreadCount && !active ? `, ${item.unreadCount} unread` : ""}`}
-                  onClick={() => mail.selectMailbox(item.id)}
+                  {...(active ? {} : mail.listIntent(item.id))}
+                  onClick={() => void mail.switchMailbox(item.id)}
                   className={cn(
                     railItemClass,
                     active ? "bg-sidebar-accent" : "hover:bg-foreground/[0.045]"
@@ -88,12 +89,13 @@ export function NavRail({ mail }: { mail: MailController }) {
               <ToolbarTooltip
                 key={entry.id}
                 side="right"
-                label={`${entry.name}${unread ? ` · ${unread} unread` : ""}`}
+                label={`${entry.name}${unread ? ` · ${folderCountLabel(entry, unread)}` : ""}`}
               >
                 <button
                   type="button"
                   aria-current={active ? "page" : undefined}
-                  aria-label={`${entry.name}${unread ? `, ${unread} unread` : ""}`}
+                  aria-label={`${entry.name}${unread ? `, ${folderCountLabel(entry, unread)}` : ""}`}
+                  {...mail.listIntent(mail.mailbox?.id, entry.id)}
                   onClick={() => mail.selectFolder(entry.id)}
                   className={cn(
                     railItemClass,

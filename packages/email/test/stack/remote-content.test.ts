@@ -33,7 +33,7 @@ const conversationBody = z.object({
 async function createPerson(
   name: string,
   workspace: { domain: string; adminId: string }
-): Promise<Person> {
+) {
   const suffix = crypto.randomUUID().slice(0, 8);
   const userId = `usr_${suffix}`;
   const mailboxId = `mbx_${suffix}`;

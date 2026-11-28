@@ -1,14 +1,13 @@
 import {
   createDb,
-  mailboxes,
   mailboxAddressPredicate,
   normalizeMailboxAddress,
 } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { z } from "zod";
 
 import { mailboxStub } from "../mailbox";
 import { deliveryStatuses } from "../mailbox/model";
-import type { RecipientDeliveryStatus } from "../mailbox/model";
 
 const deliveryEventSchema = z
   .object({
@@ -62,7 +61,7 @@ function deliveryDetail(event: DeliveryEvent) {
   );
 }
 
-function recipientStatus(event: DeliveryEvent): RecipientDeliveryStatus {
+function recipientStatus(event: DeliveryEvent) {
   return {
     recipient: normalizeMailboxAddress(event.payload.recipient),
     status: event.payload.delivery.status,
@@ -109,8 +108,10 @@ export async function consumeDeliveryEvents(
       try {
         const result = await processDeliveryEvent(env, parsed.data);
 
-        if (result === "not_found") {
-          // Delivery events can beat the write that stores EmailSendResult.messageId.
+        // Delivery events can beat the write that stores
+        // EmailSendResult.messageId: one more try covers that. A send never
+        // stored (an auto-reply) or deleted since stays not found.
+        if (result === "not_found" && message.attempts < 2) {
           message.retry({ delaySeconds: 10 });
 
           return;

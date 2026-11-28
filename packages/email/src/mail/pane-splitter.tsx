@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import type { RefObject } from "react";
 
 const STORAGE_KEY = "openworkspace.mail.list-width";
@@ -25,7 +25,7 @@ function readWidth() {
 export function useListWidth() {
   const [storedWidth, setStoredWidth] = useState(readWidth);
 
-  const rememberWidth = useCallback((next: number) => {
+  function rememberWidth(next: number) {
     setStoredWidth(next);
 
     try {
@@ -33,7 +33,7 @@ export function useListWidth() {
     } catch {
       // Preference only.
     }
-  }, []);
+  }
 
   return [storedWidth, rememberWidth] as const;
 }

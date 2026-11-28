@@ -2,10 +2,94 @@ import { normalizeMailboxAddress } from "@open-workspace/core/module";
 
 import { mailboxStub } from "../mailbox";
 import { receiveArchived } from "./archive";
-import { inboundDeliveryId } from "./inbound-delivery";
-import { deliverToList } from "./mailing-list";
+import { inboundDeliveryId, inboundMessageDigest } from "./inbound-delivery";
+import { listRecipients } from "./mailing-list";
 import { forwardInbound, resolveInboundRoute } from "./routing";
 import { rawMessageKey } from "./storage-keys";
+
+type ReceivedMessage = { from: string; to: string };
+
+/**
+ * Stores a received message in each of `targets`' mailboxes, each with its
+ * own original (deleting one copy for good leaves the others theirs), and
+ * archives it once as `archiveAs`'s from the first copy. Members of a list
+ * get `listAddress`, the list's own address. A target that fails is logged
+ * and the others still get it; only when every one fails does this throw,
+ * and the sender gets a bounce.
+ */
+async function deliverInto(input: {
+  env: Env;
+  message: ReceivedMessage;
+  raw: ArrayBuffer;
+  receivedAt: number;
+  targets: readonly string[];
+  archiveAs: string;
+  listAddress?: string;
+}) {
+  const { env, message, raw, receivedAt } = input;
+  const rawDigest = await inboundMessageDigest(raw);
+
+  const deliveryOf = async (mailboxId: string) => {
+    const id = await inboundDeliveryId({
+      mailboxId,
+      envelopeFrom: message.from,
+      envelopeTo: message.to,
+      rawDigest,
+    });
+
+    return { id, mailboxId, rawObjectKey: rawMessageKey(mailboxId, id) };
+  };
+
+  const deliveries = await Promise.all(input.targets.map(deliveryOf));
+
+  const archived =
+    deliveries.find(({ mailboxId }) => mailboxId === input.archiveAs) ??
+    (await deliveryOf(input.archiveAs));
+
+  await receiveArchived(
+    env,
+    {
+      id: archived.id,
+      mailboxId: input.archiveAs,
+      sourceKey: deliveries[0]?.rawObjectKey ?? null,
+      receivedAt,
+    },
+    raw,
+    async () => {
+      const results = await Promise.allSettled(
+        deliveries.map(async (delivery) => {
+          // Stored before it is queued: a failed upload fails this copy
+          // instead of leaving a delivery without its original.
+          await env.MAIL_STORAGE.put(delivery.rawObjectKey, raw, {
+            httpMetadata: { contentType: "message/rfc822" },
+          });
+          await mailboxStub(env, delivery.mailboxId).enqueueInbound({
+            ...delivery,
+            envelopeFrom: message.from,
+            envelopeTo: message.to,
+            listAddress: input.listAddress,
+            receivedAt,
+          });
+        })
+      );
+
+      for (const [index, delivery] of deliveries.entries()) {
+        const result = results[index];
+
+        if (result?.status === "rejected") {
+          console.error(
+            `Could not deliver mail for ${message.to} into ${delivery.mailboxId}`,
+            result.reason
+          );
+        }
+      }
+
+      if (results.every((result) => result.status === "rejected")) {
+        throw new Error(`Delivering mail for ${message.to} failed`);
+      }
+    }
+  );
+}
 
 /**
  * Stores incoming mail for a workspace address, fans a list's mail out, or
@@ -41,7 +125,7 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
               mailboxId: route.id,
               envelopeFrom: message.from,
               envelopeTo: message.to,
-              raw,
+              rawDigest: await inboundMessageDigest(raw),
             }),
             mailboxId: route.id,
             sourceKey: null,
@@ -57,48 +141,38 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
   const { mailbox } = route;
 
   if (mailbox.delivery === "list" && mailbox.teamId) {
-    await deliverToList({
+    const recipients = await listRecipients({
       env,
       list: {
         id: mailbox.id,
+        address: `${mailbox.localPart}@${mailbox.domain}`,
         teamId: mailbox.teamId,
         listPosting: mailbox.listPosting,
       },
       message,
       raw,
-      receivedAt,
     });
+
+    if (recipients) {
+      await deliverInto({
+        env,
+        message,
+        raw,
+        receivedAt,
+        ...recipients,
+        archiveAs: mailbox.id,
+      });
+    }
 
     return;
   }
 
-  const deliveryId = await inboundDeliveryId({
-    mailboxId: mailbox.id,
-    envelopeFrom: message.from,
-    envelopeTo: message.to,
-    raw,
-  });
-
-  const objectKey = rawMessageKey(mailbox.id, deliveryId);
-
-  await receiveArchived(
+  await deliverInto({
     env,
-    { id: deliveryId, mailboxId: mailbox.id, sourceKey: objectKey, receivedAt },
+    message,
     raw,
-    async () => {
-      // Stored before it is queued: a failed upload bounces the message
-      // instead of leaving a delivery without its original.
-      await env.MAIL_STORAGE.put(objectKey, raw, {
-        httpMetadata: { contentType: "message/rfc822" },
-      });
-      await mailboxStub(env, mailbox.id).enqueueInbound({
-        id: deliveryId,
-        mailboxId: mailbox.id,
-        rawObjectKey: objectKey,
-        envelopeFrom: message.from,
-        envelopeTo: message.to,
-        receivedAt,
-      });
-    }
-  );
+    receivedAt,
+    targets: [mailbox.id],
+    archiveAs: mailbox.id,
+  });
 }

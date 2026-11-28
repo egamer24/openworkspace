@@ -56,7 +56,7 @@ export async function classifyInboundEmail(input: {
   model: string;
   run: AiObjectRunner;
   now?: () => number;
-}): Promise<EmailAiClassification> {
+}) {
   const trustedFolderIds = new Set(input.folders.map((folder) => folder.id));
   const threshold = input.configuration.confidenceThreshold / 100;
 
@@ -125,7 +125,7 @@ export async function classifyInboundEmail(input: {
       folderId,
       folderConfidence: folderId ? parsed.folderConfidence : 0,
       reason: parsed.reason,
-    };
+    } satisfies EmailAiClassification;
   } catch (error) {
     throw new EmailAiClassificationError(
       "The AI model could not classify the incoming message",

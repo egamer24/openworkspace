@@ -65,11 +65,11 @@ export function createDohResolver(
     signal?: AbortSignal;
     endpoint?: string;
   } = {}
-): DnsResolver {
+) {
   const fetcher = options.fetch ?? fetch;
   const endpoint = options.endpoint ?? DOH_ENDPOINT;
 
-  return async (name, type) => {
+  return (async (name, type) => {
     if (options.signal?.aborted) return { status: "timeout", records: [] };
     const url = new URL(endpoint);
     url.searchParams.set("name", name);
@@ -109,5 +109,5 @@ export function createDohResolver(
         records: [],
       };
     }
-  };
+  }) satisfies DnsResolver;
 }

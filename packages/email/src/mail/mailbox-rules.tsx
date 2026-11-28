@@ -1,3 +1,4 @@
+import { zodResolver } from "@hookform/resolvers/zod";
 import {
   Badge,
   Button,
@@ -6,6 +7,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  FieldError,
   Input,
   Label,
   Select,
@@ -13,9 +15,11 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  PlaceholderFrame,
   Skeleton,
   Switch,
   responseJson,
+  useDelayedPending,
 } from "@open-workspace/core/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -29,10 +33,13 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
-import type { FormEvent } from "react";
+import { useFieldArray, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
+import { z } from "zod";
 
+import { ruleActionConflict } from "../../shared/mail-rule-actions";
 import { mailApi } from "../lib/mail-api";
+import { mailboxRulesQuery } from "./mail-queries";
 import type {
   MailFolder,
   MailRule,
@@ -58,8 +65,8 @@ const actionLabels: Record<Action["type"], string> = {
   archive: "Archive",
   trash: "Move to Trash",
   spam: "Move to Spam",
-  notSpam: "Never send to Spam",
   markRead: "Mark as read",
+  notSpam: "Never send to Spam",
 };
 
 const opLabels = {
@@ -69,38 +76,51 @@ const opLabels = {
   exists: "exists",
 } as const;
 
-type Op = keyof typeof opLabels;
+type Comparison = Exclude<Condition, { type: "hasAttachment" }>;
 
-function conditionOps(type: Condition["type"]): Op[] {
-  if (type === "from") return ["contains", "equals", "domain"];
+function comparisonOptions(condition: Comparison) {
+  const { type } = condition;
+  const value = "value" in condition ? condition.value : "";
 
-  if (type === "listId") return ["exists", "contains"];
+  if (type === "listId") {
+    return [
+      { type, op: "exists" },
+      { type, op: "contains", value },
+    ] satisfies Comparison[];
+  }
 
-  return type === "hasAttachment" ? [] : ["contains", "equals"];
+  const options: Comparison[] = [
+    { type, op: "contains", value },
+    { type, op: "equals", value },
+  ];
+
+  if (type === "from") options.push({ type, op: "domain", value });
+
+  return options;
 }
 
-function defaultCondition(type: Condition["type"]): Condition {
+function defaultCondition(type: Condition["type"]) {
   switch (type) {
     case "from":
     case "recipient":
     case "subject": {
-      return { type, op: "contains", value: "" };
+      return { type, op: "contains", value: "" } satisfies Condition;
     }
 
     case "listId": {
-      return { type, op: "exists" };
+      return { type, op: "exists" } satisfies Condition;
     }
 
     default: {
-      return { type: "hasAttachment" };
+      return { type: "hasAttachment" } satisfies Condition;
     }
   }
 }
 
-function defaultAction(type: Action["type"], folders: MailFolder[]): Action {
+function defaultAction(type: Action["type"], folders: MailFolder[]) {
   return type === "moveToFolder"
-    ? { type, folderId: folders[0]?.id ?? "" }
-    : { type };
+    ? ({ type, folderId: folders[0]?.id ?? "" } satisfies Action)
+    : ({ type } satisfies Action);
 }
 
 function placeholder(condition: Condition) {
@@ -118,7 +138,9 @@ function placeholder(condition: Condition) {
 }
 
 /** A condition that compares against text the person has to type. */
-function needsValue(condition: Condition) {
+function needsValue(
+  condition: Condition
+): condition is Extract<Condition, { value: string }> {
   return "op" in condition && condition.op !== "exists";
 }
 
@@ -152,32 +174,51 @@ const valueErrors = {
   hasAttachment: null,
 };
 
-/** What's wrong with a draft, by field; nothing set means it can be saved. */
-function draftErrors(draft: MailRuleInput, folders: MailFolder[]) {
-  return {
-    name: draft.name.trim() ? null : "Give the rule a name",
-    conditions: draft.conditions.map((condition) =>
-      needsValue(condition) && "value" in condition && !condition.value?.trim()
-        ? valueErrors[condition.type]
-        : null
-    ),
-    actions: draft.actions.map((action) =>
-      action.type === "moveToFolder" &&
-      !folders.some((folder) => folder.id === action.folderId)
-        ? "Pick a folder"
-        : null
-    ),
-  };
-}
+/** A rule the person can save: named, each value typed, each folder picked. */
+function ruleSchema(folders: MailFolder[]) {
+  return z.custom<MailRuleInput>().superRefine((draft, context) => {
+    if (!draft.name.trim()) {
+      context.addIssue({
+        code: "custom",
+        path: ["name"],
+        message: "Give the rule a name",
+      });
+    }
 
-type DraftErrors = ReturnType<typeof draftErrors>;
+    for (const [index, condition] of draft.conditions.entries()) {
+      const message = valueErrors[condition.type];
 
-function hasErrors(errors: DraftErrors) {
-  return Boolean(
-    errors.name ||
-    errors.conditions.some(Boolean) ||
-    errors.actions.some(Boolean)
-  );
+      if (message && needsValue(condition) && !condition.value?.trim()) {
+        context.addIssue({
+          code: "custom",
+          path: ["conditions", index],
+          message,
+        });
+      }
+    }
+
+    for (const [index, action] of draft.actions.entries()) {
+      const message = ruleActionConflict(
+        action.type,
+        draft.actions.slice(0, index)
+      );
+
+      if (message) {
+        context.addIssue({ code: "custom", path: ["actions", index], message });
+      }
+
+      if (
+        action.type === "moveToFolder" &&
+        !folders.some((folder) => folder.id === action.folderId)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["actions", index],
+          message: "Pick a folder",
+        });
+      }
+    }
+  });
 }
 
 /** One of core's Selects over a fixed list of labelled options. */
@@ -232,36 +273,26 @@ function Choice<T extends string>({
   );
 }
 
-function FieldError({ id, error }: { id: string; error: string | null }) {
-  return error ? (
-    <p id={id} className="text-destructive w-full text-xs">
-      {error}
-    </p>
-  ) : null;
-}
-
 const emptyRule: MailRuleInput = {
   name: "",
-  enabled: true,
   match: "all",
   conditions: [{ type: "from", op: "contains", value: "" }],
   actions: [{ type: "archive" }],
   stopProcessing: false,
 };
 
-function ruleInput(rule: MailRule): MailRuleInput {
+function ruleInput(rule: MailRule) {
   return {
     name: rule.name,
-    enabled: rule.enabled,
     match: rule.match,
     conditions: rule.conditions,
     actions: rule.actions,
     stopProcessing: rule.stopProcessing,
-  };
+  } satisfies MailRuleInput;
 }
 
 /** A new rule for mail like this message: its sender, and its list if any. */
-function filterDraft(message: MessageDetail): MailRuleInput {
+function filterDraft(message: MessageDetail) {
   const conditions: Condition[] = [
     { type: "from", op: "equals", value: message.fromAddress },
   ];
@@ -274,7 +305,7 @@ function filterDraft(message: MessageDetail): MailRuleInput {
     ...emptyRule,
     name: `Mail from ${message.listId ?? message.fromAddress}`,
     conditions,
-  };
+  } satisfies MailRuleInput;
 }
 
 /** Rules tab: ordered deterministic rules for new mail, with an inline editor. */
@@ -291,14 +322,9 @@ export function MailboxRules({
   const [editing, setEditing] = useState<MailRule | "new" | null>(null);
   const customFolders = folders.filter((folder) => folder.kind === "custom");
   const route = mailApi.api.mail.mailboxes[":id"].rules;
-  const queryKey = ["mailbox-rules", mailboxId];
-
-  const rules = useQuery({
-    queryKey,
-    queryFn: async () =>
-      responseJson(await route.$get({ param: { id: mailboxId } })),
-    enabled: active,
-  });
+  const { queryKey } = mailboxRulesQuery(mailboxId);
+  const rules = useQuery({ ...mailboxRulesQuery(mailboxId), enabled: active });
+  const skeleton = useDelayedPending(rules.isLoading);
 
   const change = useMutation({
     mutationFn: async (
@@ -309,9 +335,9 @@ export function MailboxRules({
     ) => {
       if (operation.type === "toggle") {
         return responseJson(
-          await route[":ruleId"].$put({
+          await route[":ruleId"].$patch({
             param: { id: mailboxId, ruleId: operation.rule.id },
-            json: { ...ruleInput(operation.rule), enabled: operation.enabled },
+            json: { enabled: operation.enabled },
           })
         );
       }
@@ -347,12 +373,14 @@ export function MailboxRules({
     );
   }
 
-  if (rules.isLoading) {
+  if (rules.isLoading || skeleton) {
     return (
-      <div className="space-y-2 py-2">
-        <Skeleton className="h-12" />
-        <Skeleton className="h-12" />
-      </div>
+      <PlaceholderFrame shown={skeleton}>
+        <div className="space-y-2 py-2">
+          <Skeleton className="h-12" />
+          <Skeleton className="h-12" />
+        </div>
+      </PlaceholderFrame>
     );
   }
 
@@ -510,7 +538,7 @@ export function FilterMessagesDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent anchor="top" className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Filter messages like this</DialogTitle>
           <DialogDescription>
@@ -545,13 +573,30 @@ function RuleEditor({
 }) {
   const client = useQueryClient();
   const route = mailApi.api.mail.mailboxes[":id"].rules;
-  const [draft, setDraft] = useState(initial);
-  // Errors show once the person tried to save or test, then follow edits.
-  const [checked, setChecked] = useState(false);
-  const [testResult, setTestResult] = useState<string | null>(null);
-  const errors = draftErrors(draft, folders);
-  const shown = checked ? errors : null;
   const id = (field: string) => `rule-${mailboxId}-${field}`;
+
+  // Errors show once the person tried to save or test, then follow edits.
+  const {
+    control,
+    formState: { errors, isSubmitted },
+    handleSubmit,
+    register,
+    setValue,
+    trigger,
+  } = useForm<MailRuleInput>({
+    resolver: zodResolver(ruleSchema(folders)),
+    defaultValues: initial,
+  });
+
+  const conditionRows = useFieldArray({ control, name: "conditions" });
+  const actionRows = useFieldArray({ control, name: "actions" });
+
+  const draft = useWatch({
+    control,
+    compute: (values: MailRuleInput) => ({ ...values }),
+  });
+
+  const { conditions, actions } = draft;
 
   const save = useMutation({
     mutationFn: async (input: MailRuleInput) =>
@@ -575,64 +620,52 @@ function RuleEditor({
     onError: (error) => toast.error(error.message),
   });
 
+  const criteria = { match: draft.match, conditions };
+
   const test = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (input: typeof criteria) =>
       responseJson(
-        await route.test.$post({
-          param: { id: mailboxId },
-          json: { match: draft.match, conditions: draft.conditions },
-        })
+        await route.test.$post({ param: { id: mailboxId }, json: input })
       ),
-    onSuccess: (result) =>
-      setTestResult(
-        `Matches ${result.matches} of the last ${result.scanned} incoming messages.`
-      ),
-    onError: (error) => setTestResult(error.message),
   });
 
-  const { conditions } = draft;
-  const { actions } = draft;
+  const showTestResult =
+    (test.isSuccess || test.isError) &&
+    JSON.stringify(test.variables) === JSON.stringify(criteria);
+
+  // Shown errors follow edits.
+  const edit = {
+    shouldDirty: true,
+    shouldValidate: isSubmitted || Object.keys(errors).length > 0,
+  };
 
   const setCondition = (index: number, next: Condition) =>
-    setDraft({
-      ...draft,
-      conditions: conditions.map((item, i) => (i === index ? next : item)),
-    });
+    setValue(`conditions.${index}`, next, edit);
 
   const setAction = (index: number, next: Action) =>
-    setDraft({
-      ...draft,
-      actions: actions.map((item, i) => (i === index ? next : item)),
-    });
+    setValue(`actions.${index}`, next, edit);
 
-  // Each action can appear once in a rule.
-  const actionOptions = (current: Action["type"]) =>
-    Object.entries(actionLabels).flatMap(([value, label]) => {
+  function actionOptions(index?: number) {
+    const others = actions.filter((_, i) => i !== index);
+
+    return Object.entries(actionLabels).flatMap(([value, label]) => {
       // SAFETY: actionLabels' keys are the action types.
       const type = value as Action["type"];
 
-      return type === current ||
-        (!actions.some((action) => action.type === type) &&
+      return (index !== undefined && type === actions[index]?.type) ||
+        (!ruleActionConflict(type, others) &&
           (type !== "moveToFolder" || folders.length))
         ? [[type, label] as const]
         : [];
     });
-
-  const unusedAction = actionOptions("archive").find(
-    ([type]) => !actions.some((action) => action.type === type)
-  )?.[0];
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    setChecked(true);
-
-    if (!hasErrors(errors)) save.mutate(draft);
   }
 
-  function runTest() {
-    setChecked(true);
+  const unusedAction = actionOptions()[0]?.[0];
 
-    if (!errors.conditions.some(Boolean)) test.mutate();
+  const submit = handleSubmit((input) => save.mutate(input));
+
+  async function runTest() {
+    if (await trigger("conditions")) test.mutate(structuredClone(criteria));
   }
 
   return (
@@ -643,12 +676,11 @@ function RuleEditor({
           id={id("name")}
           maxLength={120}
           placeholder="Receipts to Archive"
-          value={draft.name}
-          aria-invalid={Boolean(shown?.name) || undefined}
-          aria-describedby={shown?.name ? id("name-error") : undefined}
-          onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+          aria-invalid={Boolean(errors.name) || undefined}
+          aria-describedby={errors.name ? id("name-error") : undefined}
+          {...register("name")}
         />
-        <FieldError id={id("name-error")} error={shown?.name ?? null} />
+        <FieldError id={id("name-error")} errors={[errors.name]} />
       </div>
 
       <fieldset className="space-y-2">
@@ -663,18 +695,23 @@ function RuleEditor({
                 ["any", "any"],
               ] as const
             }
-            onChange={(match) => setDraft({ ...draft, match })}
+            onChange={(match) => setValue("match", match, edit)}
           />
           of these are true:
         </legend>
-        {conditions.map((condition, index) => {
-          const error = shown?.conditions[index] ?? null;
+        {conditionRows.fields.map((row, index) => {
+          const condition = conditions[index];
+
+          if (!condition) return null;
+
+          const comparisons =
+            "op" in condition ? comparisonOptions(condition) : [];
+
+          const error = errors.conditions?.[index]?.message ?? null;
           const errorId = id(`condition-${index}-error`);
 
           return (
-            // Rows have no identity of their own; editing keeps their order.
-            // oxlint-disable-next-line react/no-array-index-key -- see above
-            <div key={index} className="flex flex-wrap items-center gap-2">
+            <div key={row.id} className="flex flex-wrap items-center gap-2">
               <Choice
                 label="Condition"
                 value={condition.type}
@@ -689,19 +726,19 @@ function RuleEditor({
                 <Choice
                   label="Comparison"
                   value={condition.op}
-                  options={conditionOps(condition.type).map(
-                    (op) => [op, opLabels[op]] as const
+                  options={comparisons.map(
+                    ({ op }) => [op, opLabels[op]] as const
                   )}
-                  onChange={(op) =>
-                    setCondition(
-                      index,
-                      // SAFETY: the options are conditionOps(condition.type).
-                      { ...condition, op } as Condition
-                    )
-                  }
+                  onChange={(op) => {
+                    const selected = comparisons.find(
+                      (option) => option.op === op
+                    );
+
+                    if (selected) setCondition(index, selected);
+                  }}
                 />
               ) : null}
-              {needsValue(condition) && "value" in condition ? (
+              {needsValue(condition) ? (
                 <Input
                   aria-label="Value"
                   className="h-8 min-w-40 flex-1"
@@ -723,17 +760,14 @@ function RuleEditor({
                 variant="ghost"
                 size="icon-sm"
                 aria-label="Remove condition"
-                disabled={conditions.length === 1}
-                onClick={() =>
-                  setDraft({
-                    ...draft,
-                    conditions: conditions.filter((_, i) => i !== index),
-                  })
-                }
+                disabled={conditionRows.fields.length === 1}
+                onClick={() => conditionRows.remove(index)}
               >
                 <X />
               </Button>
-              <FieldError id={errorId} error={error} />
+              <FieldError id={errorId} className="w-full">
+                {error}
+              </FieldError>
             </div>
           );
         })}
@@ -741,13 +775,8 @@ function RuleEditor({
           type="button"
           variant="outline"
           size="sm"
-          disabled={conditions.length >= 10}
-          onClick={() =>
-            setDraft({
-              ...draft,
-              conditions: [...conditions, defaultCondition("subject")],
-            })
-          }
+          disabled={conditionRows.fields.length >= 10}
+          onClick={() => conditionRows.append(defaultCondition("subject"))}
         >
           <Plus />
           Condition
@@ -756,17 +785,21 @@ function RuleEditor({
 
       <fieldset className="space-y-2">
         <legend className="mb-2 text-sm">Then:</legend>
-        {actions.map((action, index) => {
-          const error = shown?.actions[index] ?? null;
+        {actionRows.fields.map((row, index) => {
+          const action = actions[index];
+
+          if (!action) return null;
+          const error = errors.actions?.[index]?.message ?? null;
           const errorId = id(`action-${index}-error`);
 
           return (
-            // oxlint-disable-next-line react/no-array-index-key -- rows have no identity of their own
-            <div key={index} className="flex flex-wrap items-center gap-2">
+            <div key={row.id} className="flex flex-wrap items-center gap-2">
               <Choice
                 label="Action"
                 value={action.type}
-                options={actionOptions(action.type)}
+                options={actionOptions(index)}
+                invalid={Boolean(error)}
+                describedBy={error ? errorId : undefined}
                 onChange={(type) =>
                   setAction(index, defaultAction(type, folders))
                 }
@@ -791,17 +824,14 @@ function RuleEditor({
                 variant="ghost"
                 size="icon-sm"
                 aria-label="Remove action"
-                disabled={actions.length === 1}
-                onClick={() =>
-                  setDraft({
-                    ...draft,
-                    actions: actions.filter((_, i) => i !== index),
-                  })
-                }
+                disabled={actionRows.fields.length === 1}
+                onClick={() => actionRows.remove(index)}
               >
                 <X />
               </Button>
-              <FieldError id={errorId} error={error} />
+              <FieldError id={errorId} className="w-full">
+                {error}
+              </FieldError>
             </div>
           );
         })}
@@ -812,10 +842,7 @@ function RuleEditor({
           disabled={!unusedAction}
           onClick={() =>
             unusedAction &&
-            setDraft({
-              ...draft,
-              actions: [...actions, defaultAction(unusedAction, folders)],
-            })
+            actionRows.append(defaultAction(unusedAction, folders))
           }
         >
           <Plus />
@@ -830,15 +857,17 @@ function RuleEditor({
         <Switch
           checked={draft.stopProcessing ?? false}
           onCheckedChange={(stopProcessing) =>
-            setDraft({ ...draft, stopProcessing })
+            setValue("stopProcessing", stopProcessing, edit)
           }
         />
         Stop running later rules when this one matches
       </label>
 
-      {testResult ? (
+      {showTestResult ? (
         <p className="bg-muted rounded-md px-3 py-2 text-sm" role="status">
-          {testResult}
+          {test.isError
+            ? test.error.message
+            : `Matches ${test.data.matches} of the last ${test.data.scanned} incoming messages.`}
         </p>
       ) : null}
 
@@ -850,7 +879,7 @@ function RuleEditor({
           type="button"
           variant="outline"
           disabled={test.isPending}
-          onClick={runTest}
+          onClick={() => void runTest()}
         >
           {test.isPending ? (
             <LoaderCircle className="animate-spin" />

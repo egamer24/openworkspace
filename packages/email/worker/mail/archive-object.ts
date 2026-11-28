@@ -1,5 +1,4 @@
 import { serializeEml } from "../backups/eml";
-import type { MailAddress } from "../mailbox/model";
 
 /** The pure rules of the mail archive (worker/mail/archive.ts). */
 
@@ -55,9 +54,7 @@ export type SentMessage = EmailMessageBuilder & {
 };
 
 function mailAddresses(value: string | string[] | undefined) {
-  return [value ?? []]
-    .flat()
-    .map((address): MailAddress => ({ address, name: null }));
+  return [value ?? []].flat().map((address) => ({ address, name: null }));
 }
 
 /**

@@ -17,15 +17,17 @@ import { MAIL_SEND_SCOPE } from "../../shared/permissions";
 import type { StoredImageRef } from "../../shared/rich-content";
 import { mailboxStub } from "../mailbox";
 import type { Draft, DraftAttachment } from "../mailbox/schema";
+import { MAX_DRAFTS_PER_USER } from "../mailbox/support";
 import type { SaveDraftResult } from "../mailbox/support";
 import { accessibleMailbox } from "./access";
+import { draftSenderResolver } from "./draft-sender";
 import {
   draftIdSchema,
   mailboxQuerySchema,
   saveDraftSchema,
   uploadIdSchema,
 } from "./schemas";
-import { withSignature } from "./signatures";
+import { signatureImagePrefix, withSignature } from "./signatures";
 import {
   copyDraftFile,
   draftFileKey,
@@ -37,9 +39,13 @@ import {
 const draftParamSchema = z.object({ id: draftIdSchema });
 
 /** A draft as the API returns it; the owner is always the caller. */
-export function draftView({ userId: _, attachments, ...draft }: Draft) {
+export function draftView(
+  { userId: _, attachments, ...draft }: Draft,
+  fromAddress?: string
+) {
   return {
     ...draft,
+    ...(fromAddress && { fromAddress }),
     attachments: attachments.map(({ r2Key: _key, ...file }) => file),
   };
 }
@@ -62,13 +68,11 @@ type ResolvedFile = { file: DraftAttachment; copyFrom: string | null };
 async function resolveUploads(
   owner: DraftOwner,
   files: DraftSave["attachments"],
-  current: Draft | null
-): Promise<ResolvedFile[]> {
+  currentFiles: DraftAttachment[]
+) {
   const { env, user, mailbox } = owner;
 
-  const held = new Map(
-    current?.attachments.map((file) => [file.uploadId, file])
-  );
+  const held = new Map(currentFiles.map((file) => [file.uploadId, file]));
 
   const resolved = await Promise.all(
     files.map(async (file) => {
@@ -106,7 +110,7 @@ async function resolveUploads(
           size: upload.size,
           r2Key,
         },
-      };
+      } satisfies ResolvedFile;
     })
   );
 
@@ -129,10 +133,10 @@ const storedKey = (ref: StoredImageRef) => `${ref.ownerId}/${ref.contentId}`;
 async function resolveStoredImages(
   owner: DraftOwner,
   refs: readonly StoredImageRef[],
-  current: Draft | null
-): Promise<ResolvedFile[]> {
+  currentFiles: DraftAttachment[]
+) {
   const held = new Map(
-    current?.attachments.flatMap((file) =>
+    currentFiles.flatMap((file) =>
       file.storedImage ? [[storedKey(file.storedImage), file] as const] : []
     )
   );
@@ -153,33 +157,39 @@ async function resolveStoredImages(
       })
     : { inlineImages: [] };
 
-  const copied = inlineImages.map((image, index): ResolvedFile => {
+  // Keep the editor's order on the first save and on replay, even when some
+  // images already belong to the draft or have disappeared from the signature.
+  const sources = new Map(inlineImages.map((image) => [image.r2Key, image]));
+
+  return unique.flatMap<ResolvedFile>((ref) => {
+    const file = held.get(storedKey(ref));
+
+    if (file) return [{ file, copyFrom: null }];
+
+    const image = sources.get(
+      `${signatureImagePrefix(ref.ownerId)}${ref.contentId}`
+    );
+
+    if (!image) return [];
     const uploadId = createId("upl");
 
-    return {
-      copyFrom: image.r2Key,
-      file: {
-        assetId: crypto.randomUUID(),
-        uploadId,
-        disposition: "inline",
-        contentId: image.contentId,
-        filename: image.filename,
-        contentType: image.contentType,
-        size: image.size,
-        r2Key: draftFileKey(owner.mailbox.id, owner.user.id, uploadId),
-        storedImage: missing[index],
+    return [
+      {
+        copyFrom: image.r2Key,
+        file: {
+          assetId: crypto.randomUUID(),
+          uploadId,
+          disposition: "inline",
+          contentId: image.contentId,
+          filename: image.filename,
+          contentType: image.contentType,
+          size: image.size,
+          r2Key: draftFileKey(owner.mailbox.id, owner.user.id, uploadId),
+          storedImage: ref,
+        },
       },
-    };
+    ];
   });
-
-  return [
-    ...unique.flatMap((ref) => {
-      const file = held.get(storedKey(ref));
-
-      return file ? [{ file, copyFrom: null }] : [];
-    }),
-    ...copied,
-  ];
 }
 
 export type StoreDraftResult =
@@ -196,21 +206,29 @@ export async function storeDraft(
   owner: DraftOwner,
   id: string,
   save: DraftSave
-): Promise<StoreDraftResult> {
+) {
   const { expectedVersion, attachments, storedImages, ...input } = save;
   const stub = mailboxStub(owner.env, owner.mailbox.id);
-  const current = await stub.getDraft(owner.user.id, id);
+
+  const currentFiles =
+    attachments.length || storedImages.length
+      ? await stub.getDraftAttachments(owner.user.id, id)
+      : [];
+
   let files: ResolvedFile[];
 
   try {
     files = [
-      ...(await resolveUploads(owner, attachments, current)),
-      ...(await resolveStoredImages(owner, storedImages, current)),
+      ...(await resolveUploads(owner, attachments, currentFiles)),
+      ...(await resolveStoredImages(owner, storedImages, currentFiles)),
     ];
   } catch (error) {
     if (!(error instanceof UploadValidationError)) throw error;
 
-    return { status: "invalid", message: error.message };
+    return {
+      status: "invalid",
+      message: error.message,
+    } satisfies StoreDraftResult;
   }
 
   const copied = files.filter((entry) => entry.copyFrom !== null);
@@ -231,41 +249,27 @@ export async function storeDraft(
     await stub.forgetDraftFiles(copiedKeys);
 
     if (failed.reason instanceof UploadValidationError) {
-      return { status: "invalid", message: failed.reason.message };
+      return {
+        status: "invalid",
+        message: failed.reason.message,
+      } satisfies StoreDraftResult;
     }
 
     throw failed.reason;
   }
 
-  return stub.saveDraft(
+  const saved: StoreDraftResult = await stub.saveDraft(
     owner.user.id,
     { ...input, id, attachments: files.map((entry) => entry.file) },
     expectedVersion,
     copiedKeys
   );
+
+  return saved;
 }
 
 function forbidden(c: Context<AppEnv>) {
   return apiError(c, 403, "FORBIDDEN", "Send access is required");
-}
-
-/**
- * Deletes the sender's draft once its message is accepted, before answering,
- * so the client's next drafts list no longer has it. A failure leaves a stale
- * draft, which is harmless next to the sent message.
- */
-export async function discardSentDraft(
-  c: Context<AppEnv>,
-  mailboxId: string,
-  draftId: string | undefined
-) {
-  if (!draftId) return;
-
-  try {
-    await mailboxStub(c.env, mailboxId).deleteDraft(c.get("user").id, draftId);
-  } catch (error) {
-    console.error("Could not delete the sent draft", error);
-  }
 }
 
 /**
@@ -284,11 +288,16 @@ export const mailDraftRoutes = new Hono<AppEnv>()
         return forbidden(c);
       }
 
-      const rows = await mailboxStub(c.env, mailboxId).listDrafts(
-        c.get("user").id
-      );
+      const { drafts, version } = await mailboxStub(
+        c.env,
+        mailboxId
+      ).versionedDrafts(c.get("user").id);
 
-      return c.json({ ok: true as const, drafts: rows.map(draftView) });
+      return c.json({
+        ok: true as const,
+        drafts: drafts.map((draft) => draftView(draft)),
+        version,
+      });
     }
   )
   .get(
@@ -321,6 +330,33 @@ export const mailDraftRoutes = new Hono<AppEnv>()
         "content-type": contentType,
         "cache-control": "private, max-age=3600",
         "x-content-type-options": "nosniff",
+      });
+    }
+  )
+  .get(
+    "/:id",
+    oauthScope(MAIL_SEND_SCOPE),
+    zValidator("param", draftParamSchema),
+    zValidator("query", mailboxQuerySchema),
+    async (c) => {
+      const { mailboxId } = c.req.valid("query");
+
+      const access = await accessibleMailbox(c, mailboxId, "send");
+
+      if (!access) return forbidden(c);
+
+      const row = await mailboxStub(c.env, mailboxId).draftForEditor(
+        c.get("user").id,
+        c.req.valid("param").id
+      );
+
+      if (!row) return apiError(c, 404, "NOT_FOUND", "Draft was not found");
+
+      const sender = await draftSenderResolver(c.env, access)(row.parent);
+
+      return c.json({
+        ok: true as const,
+        draft: draftView(row.draft, sender.address),
       });
     }
   )
@@ -372,22 +408,65 @@ export const mailDraftRoutes = new Hono<AppEnv>()
       return c.json({ ok: true as const, draft: draftView(result.draft) });
     }
   )
+  .post(
+    "/discard",
+    oauthScope(MAIL_SEND_SCOPE),
+    zValidator("query", mailboxQuerySchema),
+    zValidator(
+      "json",
+      z.object({
+        drafts: z
+          .array(
+            draftParamSchema.extend({ version: z.number().int().positive() })
+          )
+          .min(1)
+          .max(MAX_DRAFTS_PER_USER),
+      })
+    ),
+    async (c) => {
+      const { mailboxId } = c.req.valid("query");
+
+      if (!(await accessibleMailbox(c, mailboxId, "send"))) return forbidden(c);
+
+      const discarded = await mailboxStub(c.env, mailboxId).discardDrafts(
+        c.get("user").id,
+        c.req.valid("json").drafts
+      );
+
+      return c.json({ ok: true as const, discarded });
+    }
+  )
   .delete(
     "/:id",
     oauthScope(MAIL_SEND_SCOPE),
     zValidator("param", draftParamSchema),
-    zValidator("query", mailboxQuerySchema),
+    zValidator(
+      "query",
+      mailboxQuerySchema.extend({
+        version: z.coerce.number().int().positive().optional(),
+      })
+    ),
     async (c) => {
-      const { mailboxId } = c.req.valid("query");
+      const { mailboxId, version } = c.req.valid("query");
 
       if (!(await accessibleMailbox(c, mailboxId, "send"))) {
         return forbidden(c);
       }
 
-      await mailboxStub(c.env, mailboxId).deleteDraft(
+      const deleted = await mailboxStub(c.env, mailboxId).deleteDraft(
         c.get("user").id,
-        c.req.valid("param").id
+        c.req.valid("param").id,
+        version
       );
+
+      if (!deleted && version !== undefined) {
+        return apiError(
+          c,
+          409,
+          "CONFLICT",
+          "This draft changed or was removed. Reopen it before discarding."
+        );
+      }
 
       return c.json({ ok: true as const });
     }

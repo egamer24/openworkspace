@@ -1,5 +1,6 @@
 import { getDomainWithoutSuffix } from "tldts";
 
+import { confusablesData } from "./confusables-data";
 import { organizationalDomain } from "./org-domain";
 
 // --- Punycode (RFC 3492 decoding only) ------------------------------------
@@ -84,74 +85,54 @@ export function domainToUnicode(domain: string) {
     .join(".");
 }
 
-// --- Confusable skeleton (a practical subset of UTS #39) ------------------
+// --- UTS #39 confusable skeleton ---------------------------------------------
 
-const CONFUSABLES = new Map(
-  Object.entries({
-    // Cyrillic
-    а: "a",
-    в: "b",
-    е: "e",
-    ё: "e",
-    к: "k",
-    м: "m",
-    н: "h",
-    о: "o",
-    р: "p",
-    с: "c",
-    т: "t",
-    у: "y",
-    х: "x",
-    ѕ: "s",
-    і: "i",
-    ї: "i",
-    ј: "j",
-    ԁ: "d",
-    һ: "h",
-    ӏ: "l",
-    ԛ: "q",
-    ԝ: "w",
-    ɡ: "g",
-    // Greek
-    α: "a",
-    β: "b",
-    ε: "e",
-    η: "n",
-    ι: "i",
-    κ: "k",
-    ν: "v",
-    ο: "o",
-    ρ: "p",
-    τ: "t",
-    υ: "u",
-    χ: "x",
-    ω: "w",
-    // Look-alike digits and symbols
-    "0": "o",
-    "1": "l",
-    "3": "e",
-    "5": "s",
-    "|": "l",
-    ı: "i",
-    ł: "l",
-    ø: "o",
-    đ: "d",
-  })
-);
+const CONFUSABLES = new Map<string, string>();
 
-/** Lowercased, accent-free, confusables folded, with multi-letter look-alikes merged. */
-export function confusableSkeleton(value: string) {
-  const folded = [...value.normalize("NFKD").toLocaleLowerCase()]
-    .flatMap((char) =>
-      /\p{M}/u.test(char) ? [] : [CONFUSABLES.get(char) ?? char]
-    )
-    .join("");
+{
+  let point = 0;
 
-  return folded
-    .replaceAll("rn", "m")
-    .replaceAll("vv", "w")
-    .replaceAll("cl", "d")
-    .replaceAll("i", "l");
+  for (const entry of confusablesData.split(",")) {
+    const [delta, to] = entry.split(":");
+
+    point += Number.parseInt(delta, 36);
+    CONFUSABLES.set(
+      String.fromCodePoint(point),
+      String.fromCodePoint(
+        ...to.split(".").map((code) => Number.parseInt(code, 36))
+      )
+    );
+  }
+}
+
+/**
+ * UTS #39 `skeleton(X) = NFD(map each character of NFD(X) via
+ * confusables.txt)`: two strings that look alike have the same skeleton.
+ * Case is kept: a capital Greek Nu is drawn like an N, its lowercase like a v.
+ */
+export function skeleton(value: string) {
+  return Array.from(
+    value.normalize("NFD"),
+    (char) => CONFUSABLES.get(char) ?? char
+  )
+    .join("")
+    .normalize("NFD");
+}
+
+/**
+ * The skeletons of a text written in lowercase and in capitals. The
+ * confusables data is case-sensitive, so a look-alike may show in one case
+ * only: a capital Greek Nu in "Νikοs" is an N, its lowercase a v; "1BM"
+ * reads as "IBM", "1bm" not as "ibm". Folding before the skeleton would
+ * miss the first; folding after it would merge "Ian" (I→l) with "Lan".
+ * Mail shows a name as written and a domain in either case, so two texts
+ * that share either skeleton look alike.
+ */
+function caseSkeletons(value: string) {
+  return [
+    skeleton(value.toLocaleLowerCase()),
+    skeleton(value.toLocaleUpperCase()),
+  ] as const;
 }
 
 export function levenshtein(left: string, right: string) {
@@ -186,10 +167,14 @@ function maxEdits(length: number) {
   return length < 7 ? 1 : 2;
 }
 
+const notAlphanumeric = /[^\p{L}\p{M}\p{N}]/gu;
+
 /**
  * The workspace domain that `senderDomain` imitates, if any. Compares the
- * registrable labels after Unicode/punycode confusable folding, and the
- * whole registrable name without separators (`demo-examp1e.com` vs `demo.example`).
+ * registrable labels decoded from punycode by their UTS #39 skeletons, and
+ * the whole registrable name without separators (`demo-examp1e.com` vs
+ * `demo.example`); a few edits away (`nortwind`, `northvvind`) is close
+ * enough for a longer name.
  */
 export function lookalikeOf(
   senderDomain: string | null,
@@ -197,40 +182,43 @@ export function lookalikeOf(
 ) {
   if (!senderDomain) return null;
   const unicode = domainToUnicode(senderDomain.toLocaleLowerCase());
-  const senderOrg = organizationalDomain(senderDomain) ?? senderDomain;
 
-  const senderLabel = confusableSkeleton(
-    registrableLabel(domainToUnicode(senderOrg))
+  const senderOrg = domainToUnicode(
+    (organizationalDomain(senderDomain) ?? senderDomain).toLocaleLowerCase()
   );
 
-  const senderFlat = senderLabel.replaceAll(/[^\p{L}\p{N}]/gu, "");
+  const senderName = registrableLabel(senderOrg);
+  const senderLabel = caseSkeletons(senderName);
+  const senderFlat = skeleton(senderName.replaceAll(notAlphanumeric, ""));
 
   for (const workspace of workspaceDomains) {
     const own = workspace.toLocaleLowerCase();
     const ownOrg = organizationalDomain(own) ?? own;
 
-    if (senderOrg === ownOrg) continue;
-    const ownLabel = confusableSkeleton(registrableLabel(ownOrg));
+    if (domainToUnicode(ownOrg) === senderOrg) continue;
+    const ownName = registrableLabel(ownOrg);
 
-    const ownFlat = confusableSkeleton(ownOrg).replaceAll(
-      /[^\p{L}\p{N}]/gu,
-      ""
-    );
-
-    if (ownLabel.length < 3) continue;
+    if (ownName.length < 3) continue;
+    const ownLabel = caseSkeletons(ownName);
+    const ownPlain = ownOrg.replaceAll(notAlphanumeric, "");
+    const ownFlat = skeleton(ownPlain);
 
     // Same name under another suffix, or a homoglyph/punycode spelling of it.
-    if (senderLabel === ownLabel || senderFlat === ownFlat) {
+    if (
+      senderLabel[0] === ownLabel[0] ||
+      senderLabel[1] === ownLabel[1] ||
+      senderFlat === ownFlat
+    ) {
       return { domain: unicode, resembles: own };
     }
 
-    if (levenshtein(senderLabel, ownLabel) <= maxEdits(ownLabel.length)) {
+    if (levenshtein(senderLabel[0], ownLabel[0]) <= maxEdits(ownName.length)) {
       return { domain: unicode, resembles: own };
     }
 
     if (
-      ownFlat.length >= 6 &&
-      levenshtein(senderFlat, ownFlat) <= maxEdits(ownFlat.length)
+      ownPlain.length >= 6 &&
+      levenshtein(senderFlat, ownFlat) <= maxEdits(ownPlain.length)
     ) {
       return { domain: unicode, resembles: own };
     }
@@ -241,27 +229,40 @@ export function lookalikeOf(
 
 // --- Display names ----------------------------------------------------------
 
-export function normalizedPersonName(value: string | null | undefined) {
-  if (!value) return "";
+/**
+ * A display name's two skeletons (see `caseSkeletons`) as compared with the
+ * workspace's names: invisible characters (format controls such as a
+ * zero-width space, soft hyphen or word joiner, and variation selectors)
+ * dropped, NFKC-normalized (full-width letters), punctuation and spacing
+ * ignored. Accents and vowel signs stay, as the skeleton keeps them:
+ * "Nguyen" and "Nguyễn" are not drawn alike.
+ */
+function personNameKeys(value: string | null | undefined) {
+  const text = (value ?? "")
+    .replaceAll(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+    .normalize("NFKC");
 
-  return value
-    .normalize("NFKC")
-    .toLocaleLowerCase()
-    .replaceAll(/[^\p{L}\p{N}\s]/gu, " ")
-    .replaceAll(/\s+/gu, " ")
-    .trim();
+  return caseSkeletons(text).map((form) =>
+    form.replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
+  );
 }
 
-/** Internal names worth protecting: at least two words, so "Support" alone never matches. */
+/**
+ * Internal names worth protecting: at least two words, so "Support" alone
+ * never matches. Keyed by both skeletons of the name (`personNameKeys`), so
+ * a copy spelled with look-alikes from any script matches as well.
+ */
 export function protectedNames(names: (string | null | undefined)[]) {
   const result = new Map<string, string>();
 
   for (const name of names) {
-    if (!name) continue;
-    const normalized = normalizedPersonName(name);
+    const [lower, upper] = personNameKeys(name);
 
-    if (normalized.split(" ").length >= 2 && normalized.length >= 5) {
-      result.set(normalized, name.trim().replaceAll(/\s+/gu, " "));
+    if (name && lower.split(" ").length >= 2 && lower.length >= 5) {
+      const shown = name.trim().replaceAll(/\s+/gu, " ");
+
+      result.set(`lower ${lower}`, shown);
+      result.set(`upper ${upper}`, shown);
     }
   }
 
@@ -273,11 +274,11 @@ export function impersonatedName(
   displayName: string | null | undefined,
   names: ReadonlyMap<string, string>
 ) {
-  const normalized = normalizedPersonName(displayName);
+  const [lower, upper] = personNameKeys(displayName);
 
-  if (!normalized) return null;
+  if (!lower) return null;
 
-  return names.get(normalized) ?? null;
+  return names.get(`lower ${lower}`) ?? names.get(`upper ${upper}`) ?? null;
 }
 
 /** `"ceo@ourco.com" <x@elsewhere.example>`: an address in the name that is not the sender. */

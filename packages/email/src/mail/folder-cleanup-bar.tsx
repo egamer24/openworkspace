@@ -10,21 +10,37 @@ import {
   Button,
   responseJson,
 } from "@open-workspace/core/ui";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import type { ConversationPlace } from "../../shared/mail";
 import { mailApi } from "../lib/mail-api";
+import { focusListAfter } from "./mail-focus";
+import {
+  beginOwnChange,
+  expectedPlaces,
+  ownChangeDone,
+  ownChangeFailed,
+  ownChangeKey,
+  ownChangeSettled,
+} from "./mail-query-cache";
+import type { FollowChange } from "./use-conversation-actions";
 
 function plural(count: number) {
   return `${count} ${count === 1 ? "conversation" : "conversations"}`;
 }
 
-/** The server deletes in batches; keeps asking until nothing is left. */
-async function emptyAll(mailboxId: string, folder: "trash" | "spam") {
-  let deleted = 0;
-
+/**
+ * The server deletes in batches; keeps asking until nothing is left.
+ * `progress` holds what went, also when a later batch fails.
+ */
+async function emptyAll(
+  mailboxId: string,
+  folder: "trash" | "spam",
+  progress: { deleted: number; places: ConversationPlace[] }
+) {
   for (;;) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- each batch deletes what the last one left
     const result = await responseJson(
@@ -34,9 +50,10 @@ async function emptyAll(mailboxId: string, folder: "trash" | "spam") {
       })
     );
 
-    deleted += result.deleted;
+    progress.deleted += result.deleted;
+    progress.places.push(...result.places);
 
-    if (!result.remaining || !result.deleted) return deleted;
+    if (!result.remaining || !result.deleted) return;
   }
 }
 
@@ -51,6 +68,7 @@ export function FolderCleanupBar({
   conversationCount,
   retentionDays,
   canEmpty,
+  follow,
 }: {
   mailboxId: string;
   folder: "trash" | "spam";
@@ -58,34 +76,72 @@ export function FolderCleanupBar({
   conversationCount: number;
   retentionDays: number | null;
   canEmpty: boolean;
+  /** Where the deleted conversations go, for the view to follow (`followChange`). */
+  follow: FollowChange;
 }) {
   const client = useQueryClient();
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [emptying, setEmptying] = useState(false);
+  const couldNot = `${folderName} couldn't be emptied`;
+
+  // The folder empties at once (the confirmation came first); it comes back
+  // only if nothing could be deleted.
+  const emptying = useMutation({
+    mutationKey: ownChangeKey(mailboxId),
+    mutationFn: async () => {
+      const places: ConversationPlace[] = [];
+      const progress = { deleted: 0, places };
+
+      try {
+        await emptyAll(mailboxId, folder, progress);
+
+        return { progress, failure: null };
+      } catch (error) {
+        if (!progress.deleted) throw error;
+
+        // Earlier batches went: the list and the open conversation follow.
+        return {
+          progress,
+          failure: error instanceof Error ? error.message : couldNot,
+        };
+      }
+    },
+    onMutate: () =>
+      beginOwnChange(client, mailboxId, { type: "empty", folder }),
+    onError: (_error, _input, change) =>
+      ownChangeFailed(client, mailboxId, change),
+    onSuccess: (_result, _input, change) =>
+      ownChangeDone(client, mailboxId, change),
+    onSettled: () => ownChangeSettled(client, mailboxId),
+  });
 
   if (!retentionDays && !canEmpty) return null;
 
   async function empty() {
+    // The bar goes with the mail, and focus (on its button) with it.
+    focusListAfter([]);
     setConfirmOpen(false);
-    setEmptying(true);
+
+    // A conversation open from this folder goes with it.
+    const followAnswer = follow(
+      expectedPlaces(client, mailboxId, { type: "empty", folder })
+    );
 
     try {
-      toast.success(
-        `${plural(await emptyAll(mailboxId, folder))} deleted permanently`
-      );
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : `${folderName} couldn't be emptied`
-      );
-    }
+      const { progress, failure } = await emptying.mutateAsync();
 
-    setEmptying(false);
-    await Promise.all([
-      client.invalidateQueries({ queryKey: ["conversations", mailboxId] }),
-      client.invalidateQueries({ queryKey: ["folders", mailboxId] }),
-    ]);
+      if (failure) {
+        toast.error(
+          `${plural(progress.deleted)} deleted permanently; the rest couldn't be. ${failure}`
+        );
+      } else {
+        toast.success(`${plural(progress.deleted)} deleted permanently`);
+      }
+
+      followAnswer(progress.places);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : couldNot);
+      followAnswer(null);
+    }
   }
 
   return (
@@ -103,10 +159,10 @@ export function FolderCleanupBar({
             variant="link"
             size="sm"
             className="h-auto p-0 text-xs"
-            disabled={emptying}
+            disabled={emptying.isPending}
             onClick={() => setConfirmOpen(true)}
           >
-            {emptying && <LoaderCircle className="animate-spin" />}
+            {emptying.isPending && <LoaderCircle className="animate-spin" />}
             Empty {folderName}
           </Button>
         )}

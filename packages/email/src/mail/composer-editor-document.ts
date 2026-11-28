@@ -1,13 +1,14 @@
 import type { Editor } from "@tiptap/react";
 
 import type { StoredImageRef } from "../../shared/rich-content";
+import { composerPlainText } from "./composer-link-text";
 import type { ComposerSession } from "./composer-session";
 import { takeStoredImages } from "./rich-content";
 
 export type ComposerContent = {
   bodyHtml: string;
-  /** The editor's own HTML, asset references included, which a draft keeps. */
-  editorHtml: string;
+  /** Null while the body still comes from a mail app rather than the web editor. */
+  editorHtml: string | null;
   bodyText: string;
   inlineAssetIds: string[];
   linkedAssetIds: string[];
@@ -15,14 +16,33 @@ export type ComposerContent = {
   storedImages: StoredImageRef[];
 };
 
+/** A mail app may supply HTML alone. An empty web editor also serializes a paragraph. */
+export function hasMessageBody(content: ComposerContent) {
+  return Boolean(
+    content.bodyText.trim() ||
+    (content.editorHtml === null && content.bodyHtml.trim()) ||
+    content.inlineAssetIds.length > 0 ||
+    content.linkedAssetIds.length > 0 ||
+    content.storedImages.length > 0
+  );
+}
+
+export function sentBody(content: ComposerContent) {
+  return {
+    bodyText: content.bodyText,
+    storedImages: content.storedImages,
+    bodyHtml:
+      hasMessageBody(content) && content.bodyHtml
+        ? content.bodyHtml
+        : undefined,
+  };
+}
+
 /**
  * Serializes the editor from stable asset references. Upload metadata stays in
  * ComposerSession and never has to be copied back into ProseMirror attributes.
  */
-export function composerContent(
-  editor: Editor,
-  session: ComposerSession
-): ComposerContent {
+export function composerContent(editor: Editor, session: ComposerSession) {
   const editorHtml = editor.getHTML();
   // A document without a window: an <img src="cid:…"> here is never fetched,
   // which in the page's own document fails with ERR_UNKNOWN_URL_SCHEME.
@@ -81,7 +101,7 @@ export function composerContent(
   return {
     bodyHtml: wrapper.innerHTML,
     editorHtml,
-    bodyText: editor.getText({ blockSeparator: "\n\n" }),
+    bodyText: composerPlainText(editor),
     inlineAssetIds,
     linkedAssetIds,
     storedImages,

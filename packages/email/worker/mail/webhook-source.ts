@@ -2,15 +2,16 @@ import {
   createDb,
   mailboxAddressSql,
   mailboxKind,
-  mailboxes,
 } from "@open-workspace/core/module";
 import type { WorkspaceModule } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { mailboxStub } from "../mailbox";
 import type { Email } from "../mailbox/schema";
 import { headerAuthentication } from "./header-metadata";
+import { messageText } from "./outbound-content";
 
 function publicEmail(email: Email, bodyHtml: string | null) {
   return {
@@ -24,7 +25,7 @@ function publicEmail(email: Email, bodyHtml: string | null) {
     replyTo: email.replyToJson,
     subject: email.subject,
     body: {
-      text: email.bodyText,
+      text: messageText(email),
       html: bodyHtml,
     },
     attachments: email.attachmentsJson.map((attachment) => ({

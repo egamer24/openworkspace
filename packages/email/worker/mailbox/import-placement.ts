@@ -1,5 +1,6 @@
 import type { ImportPlacement } from "../../shared/mail-import";
 import type { MailboxState } from "./folder-model";
+import { placementRank } from "./placement";
 
 /** A conversation's place: its state, and its custom folder while it is in the Inbox. */
 export type ConversationPlacement = {
@@ -7,59 +8,43 @@ export type ConversationPlacement = {
   folderId: string | null;
 };
 
-/**
- * How strongly a place holds a conversation when imported messages disagree
- * (Gmail labels each message, a conversation here has one place): Trash,
- * then Spam, then a custom folder, then the Inbox, then Archive. A sent
- * message on its own has no say.
- */
+/** A place's strength (`placementRank`); a sent message on its own has no say. */
 function rank(placement: ConversationPlacement | null) {
-  if (!placement) return 0;
-
-  switch (placement.mailboxState) {
-    case "trash": {
-      return 5;
-    }
-
-    case "spam": {
-      return 4;
-    }
-
-    case "active": {
-      return placement.folderId ? 3 : 2;
-    }
-
-    case "archive": {
-      return 1;
-    }
-
-    default: {
-      const unexpected: never = placement.mailboxState;
-      throw new Error(`Unknown mailbox state ${String(unexpected)}`);
-    }
-  }
+  return placement ? placementRank(placement) : 0;
 }
 
 /** The place an imported message asks for, or null for none (`sent`). */
 export function requestedPlacement(
   placement: ImportPlacement,
   folderId: string | null
-): ConversationPlacement | null {
+) {
   switch (placement) {
     case "inbox": {
-      return { mailboxState: "active", folderId };
+      return {
+        mailboxState: "active",
+        folderId,
+      } satisfies ConversationPlacement;
     }
 
     case "archive": {
-      return { mailboxState: "archive", folderId: null };
+      return {
+        mailboxState: "archive",
+        folderId: null,
+      } satisfies ConversationPlacement;
     }
 
     case "spam": {
-      return { mailboxState: "spam", folderId: null };
+      return {
+        mailboxState: "spam",
+        folderId: null,
+      } satisfies ConversationPlacement;
     }
 
     case "trash": {
-      return { mailboxState: "trash", folderId: null };
+      return {
+        mailboxState: "trash",
+        folderId: null,
+      } satisfies ConversationPlacement;
     }
 
     case "sent": {
@@ -81,7 +66,7 @@ export function requestedPlacement(
 export function mergedPlacement(
   before: ConversationPlacement | null,
   requested: ConversationPlacement | null
-): ConversationPlacement | null {
+) {
   if (!before) return requested;
 
   return rank(requested) > rank(before) ? requested : before;

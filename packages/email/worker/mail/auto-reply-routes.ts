@@ -2,11 +2,11 @@ import {
   apiError,
   createDb,
   mailboxAddressSql,
-  mailboxes,
   oauthScope,
   zValidator,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { and, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -15,13 +15,13 @@ import { z } from "zod";
 import { MAIL_ORGANIZE_SCOPE, MAIL_READ_SCOPE } from "../../shared/permissions";
 import { mailboxStub } from "../mailbox";
 import type { AutoReplyMessage, AutoReplySettings } from "../mailbox/schema";
-import { autoReplyImagePrefix, autoReplyStatus } from "./auto-reply";
-import { mayConfigureAddress } from "./capabilities";
 import {
-  deleteRichImages,
-  isEmptyRichContent,
-  storeRichImages,
-} from "./rich-content";
+  autoReplyContentError,
+  autoReplyImagePrefix,
+  autoReplyStatus,
+} from "./auto-reply";
+import { mayConfigureAddress } from "./capabilities";
+import { deleteRichImages, storeRichImages } from "./rich-content";
 import { autoReplySchema } from "./schemas";
 import { UploadValidationError } from "./uploads";
 
@@ -129,32 +129,15 @@ export const autoReplyRoutes = new Hono<AppEnv>()
       if (access !== "allowed") return refusal(c, access);
       const input = c.req.valid("json");
 
-      if (input.enabled && !input.inside.enabled && !input.outside.enabled) {
-        return apiError(
-          c,
-          400,
-          "BAD_REQUEST",
-          "Turn on the message for people inside or outside the workspace"
-        );
-      }
-
-      for (const [message, who] of [
-        [input.inside, "inside"],
-        [input.outside, "outside"],
-      ] as const) {
-        // Switched off, it can be saved half written (just its dates, say).
-        if (input.enabled && message.enabled && isEmptyRichContent(message)) {
-          return apiError(
-            c,
-            400,
-            "BAD_REQUEST",
-            `Write the message for people ${who} the workspace`
-          );
-        }
-      }
-
       const stub = mailboxStub(c.env, mailboxId);
       const previous = await stub.getAutoReply();
+
+      const contentError = autoReplyContentError(
+        input.enabled ?? previous?.enabled ?? false,
+        input
+      );
+
+      if (contentError) return apiError(c, 400, "BAD_REQUEST", contentError);
       const prefix = autoReplyImagePrefix(mailboxId);
 
       // One folder for both messages, so an image can move between them.
@@ -211,6 +194,8 @@ export const autoReplyRoutes = new Hono<AppEnv>()
         },
         c.get("user").id
       );
+
+      if ("error" in saved) return apiError(c, 400, "BAD_REQUEST", saved.error);
 
       await deleteRichImages(
         c.env.MAIL_STORAGE,

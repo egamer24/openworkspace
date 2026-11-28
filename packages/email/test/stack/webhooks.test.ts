@@ -1,15 +1,11 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 
-import {
-  createDb,
-  mailboxAddressSql,
-  mailboxes,
-  webhookDeliveries,
-} from "@open-workspace/core/module";
+import { createDb, mailboxAddressSql } from "@open-workspace/core/module";
 import type {
   WebhookDeliveryJob,
   WebhookDispatchJob,
 } from "@open-workspace/core/module";
+import { mailboxes, webhookDeliveries } from "@open-workspace/core/schema";
 import { coreQueueRoles, required } from "@open-workspace/core/shared";
 import { internet } from "@open-workspace/core/testing";
 import { eq } from "drizzle-orm";
@@ -20,6 +16,7 @@ import {
   EMAIL_RECEIVED_EVENT,
   EMAIL_SENT_EVENT,
   EMAIL_WEBHOOK_SOURCE,
+  emailWebhookEventId,
 } from "../../shared/webhooks.ts";
 import { sessionCookie } from "./cookies.ts";
 import { readJson } from "./json.ts";
@@ -102,15 +99,19 @@ describe("account webhooks", () => {
 
   it("queues email.sent only after submission and isolates queue failures", async () => {
     // deferEmailSentWebhook with a webhooks queue that always fails.
-    const result = await hooks.call<{
-      deferred: number;
-      settled: { ok: boolean; value?: unknown };
-      sends: number;
-    }>("mailFlow.webhooks.emailSentWithFailingQueue");
+    const tries = await hooks.call<string[]>(
+      "mailFlow.webhooks.emailSentWithFailingQueue"
+    );
 
-    expect(result.deferred).toBe(1);
-    expect(result.settled).toEqual({ ok: true, value: undefined });
-    expect(result.sends).toBe(3);
+    // Only the submitted message's event, tried three times; the failures
+    // stay in the background task.
+    const sent = emailWebhookEventId(
+      EMAIL_SENT_EVENT,
+      "mbx_webhook_state",
+      "msg_submitted"
+    );
+
+    expect(tries).toEqual([sent, sent, sent]);
   });
 
   it("requires HTTPS and only reveals the signing secret on creation", async () => {
@@ -695,6 +696,41 @@ describe("mail webhooks and mailbox access", () => {
     expect(stray.status).toBe(400);
     await stray.body?.cancel();
 
+    const alias = await call(adminCookie, "/api/admin/mailboxes", {
+      method: "POST",
+      json: {
+        address: "desk-alias@example.test",
+        displayName: "Desk alias",
+        teamId,
+        ownerUserId: null,
+        delivery: "alias",
+        aliasOf: teamMailboxId,
+      },
+    });
+
+    expect(alias.status).toBe(201);
+
+    const { mailboxId: aliasId } = await readJson(
+      alias,
+      z.object({ mailboxId: z.string() })
+    );
+
+    const aliasSubscription = await call(adminCookie, "/api/admin/webhooks", {
+      method: "POST",
+      json: body([aliasId]),
+    });
+
+    expect(aliasSubscription.status).toBe(403);
+
+    const adminListing = await readJson(
+      await call(adminCookie, "/api/admin/webhooks"),
+      z.object({ mailboxes: idList })
+    );
+
+    expect(adminListing.mailboxes.map((item) => item.id)).not.toContain(
+      aliasId
+    );
+
     const listing = await call(memberCookie, "/api/admin/webhooks");
 
     const { mailboxes: choices } = await readJson(
@@ -756,12 +792,7 @@ describe("mail webhooks and mailbox access", () => {
 
     const left = await call(adminCookie, `/api/admin/teams/${teamId}`, {
       method: "PATCH",
-      json: {
-        name: "Support",
-        slug: "support",
-        description: null,
-        members: [],
-      },
+      json: { members: { removed: [memberId] } },
     });
 
     expect(left.status).toBe(200);
@@ -796,6 +827,18 @@ describe("mail webhooks and mailbox access", () => {
       (await mailDispatch(endpointId, teamMailboxId, "evt_scoped_after"))
         .deliveries
     ).toHaveLength(0);
+
+    const renamed = await call(
+      adminCookie,
+      `/api/admin/webhooks/${endpointId}`,
+      {
+        method: "PATCH",
+        json: { name: "Renamed support desk" },
+      }
+    );
+
+    expect(renamed.status).toBe(200);
+    await renamed.body?.cancel();
 
     // Administration says so.
     const listing = await call(adminCookie, "/api/admin/webhooks");
@@ -836,9 +879,41 @@ describe("mail webhooks and mailbox access", () => {
 
     expect(saved.status).toBe(200);
     await saved.body?.cancel();
+    await mailbox(teamMailboxId).seedMailbox(
+      [],
+      [
+        {
+          id: "msg_scoped",
+          conversationId: "conv_scoped",
+          direction: "incoming",
+          subject: "After access resumed",
+          bodyText: "New message",
+          timelineAt: new Date(),
+          transportState: "received",
+          fromJson: [{ address: "sender@example.test", name: null }],
+          toJson: [{ address: "support@example.test", name: null }],
+        },
+      ]
+    );
+
+    const resumed = await mailDispatch(
+      endpointId,
+      teamMailboxId,
+      "evt_scoped_resaved"
+    );
+
+    expect(resumed.deliveries).toHaveLength(1);
+    await deliver(
+      required(
+        resumed.jobs.find(
+          (job) => job.deliveryId === resumed.deliveries[0]?.id
+        ),
+        "the resumed webhook has a delivery job"
+      )
+    );
+    expect(received).toHaveLength(1);
     expect(
-      (await mailDispatch(endpointId, teamMailboxId, "evt_scoped_resaved"))
-        .deliveries
-    ).toHaveLength(1);
+      JSON.parse(required(received[0], "the endpoint received new mail").body)
+    ).toMatchObject({ data: { email: { subject: "After access resumed" } } });
   });
 });

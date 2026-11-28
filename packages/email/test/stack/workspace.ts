@@ -31,7 +31,7 @@ type Remote<T> = {
 const methodName = z.string();
 
 /** The mailbox Durable Object for a mailbox id, like `mailboxStub(env, id)` inside the Worker. */
-export function mailbox(id: string): Remote<MailboxDO> {
+export function mailbox(id: string) {
   // SAFETY: the target is never read: `get` answers every method name with
   // an RPC call of that name (test/stack/worker.ts relays it to the object),
   // which is what `Remote<MailboxDO>` describes.
@@ -82,7 +82,7 @@ export const hooks = {
     row: S,
     query: string,
     ...params: unknown[]
-  ): Promise<z.output<S>[]> {
+  ) {
     return z
       .array(row)
       .parse(await mailbox(mailboxId).testSql(query, ...params));

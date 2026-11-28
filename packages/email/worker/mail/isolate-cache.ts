@@ -11,7 +11,7 @@ export function isolateCache<T>(
   let entry: { value: Promise<T>; expiresAt: number } | null = null;
 
   return {
-    get(binding: D1Database): Promise<T> {
+    get(binding: D1Database) {
       const now = Date.now();
 
       if (entry && entry.expiresAt > now) return entry.value;

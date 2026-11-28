@@ -65,6 +65,9 @@ async function requestComposerUploadCompletion(
   );
 }
 
+/** An upload that sends nothing for this long has stalled: it fails, and can be retried. */
+const UPLOAD_STALL_MS = 60_000;
+
 export function uploadComposerFile(
   uploadUrl: string,
   headers: Record<string, string>,
@@ -74,6 +77,20 @@ export function uploadComposerFile(
 ) {
   return new Promise<void>((resolve, reject) => {
     const request = new XMLHttpRequest();
+    let stalled = false;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+
+    // A hung connection would otherwise keep Send disabled for good.
+    const watch = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        request.abort();
+      }, UPLOAD_STALL_MS);
+    };
+
+    const settle = () => clearTimeout(stallTimer);
+
     onRequest(request);
     request.open("PUT", uploadUrl);
 
@@ -82,11 +99,15 @@ export function uploadComposerFile(
     }
 
     request.upload.addEventListener("progress", (event) => {
+      watch();
+
       if (event.lengthComputable && event.total > 0) {
         onProgress(Math.min(1, event.loaded / event.total));
       }
     });
     request.addEventListener("load", () => {
+      settle();
+
       if (request.status >= 200 && request.status < 300) {
         onProgress(1);
         resolve();
@@ -95,11 +116,18 @@ export function uploadComposerFile(
       }
     });
     request.addEventListener("error", () => {
+      settle();
       reject(new Error("Attachment upload failed"));
     });
     request.addEventListener("abort", () => {
-      reject(new DOMException("Attachment upload was cancelled", "AbortError"));
+      settle();
+      reject(
+        stalled
+          ? new Error("Attachment upload stalled")
+          : new DOMException("Attachment upload was cancelled", "AbortError")
+      );
     });
+    watch();
     request.send(file);
   });
 }

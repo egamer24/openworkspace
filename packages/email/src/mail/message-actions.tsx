@@ -36,7 +36,7 @@ import { ReplyActionIcon } from "./conversation-reply";
 import { senderName } from "./message-format";
 import { languageName } from "./message-translation";
 import type { MessageTranslationState } from "./message-translation";
-import { printMessage, renderedMessageHtml } from "./print-message";
+import { printMessage } from "./print-message";
 import { ToolbarTooltip } from "./toolbar-tooltip";
 import type { MessageDetail, ReplyAction } from "./types";
 
@@ -49,9 +49,11 @@ const originalShortcutLabel =
 
 export type MessageHandlers = {
   onViewed: () => Promise<void>;
-  onReply: (action: ReplyAction) => void;
-  onForward: () => void;
-  onResend: () => void;
+  send?: {
+    reply: (message: MessageDetail, action: ReplyAction) => void;
+    forward: (message: MessageDetail) => void;
+    resend: (message: MessageDetail) => void;
+  };
   /** Present when the message has a stored original to inspect. */
   onShowOriginal?: () => void;
   /** Download URL of the stored original (.eml). */
@@ -96,28 +98,26 @@ export function actionButtonLabel(action: ReplyAction) {
 /** A message's reply button and its "More actions" menu. */
 export function MessageActions({
   message,
-  canForward,
   translation,
   resendPending,
   handlers,
 }: {
   message: MessageDetail;
-  mailboxId?: string;
-  canForward: boolean;
   translation: MessageTranslationState;
   resendPending: boolean;
   handlers: MessageHandlers;
 }) {
+  const { send } = handlers;
   const [primaryAction, ...otherActions] = message.replyPlan.actions;
   const senderHandlers = handlers.sender;
 
   return (
     <div className="-mr-1.5 flex shrink-0 items-center">
-      {primaryAction && (
+      {send && primaryAction && (
         <IconAction
           label={`${actionButtonLabel(primaryAction)} to this message`}
           tooltip={actionButtonLabel(primaryAction)}
-          onClick={() => handlers.onReply(primaryAction)}
+          onClick={() => send.reply(message, primaryAction)}
         >
           <ReplyActionIcon mode={primaryAction.mode} />
         </IconAction>
@@ -141,21 +141,23 @@ export function MessageActions({
         <DropdownMenuContent align="end" className="w-64">
           {menuGroups([
             [
-              ...otherActions.map((action) => (
-                <DropdownMenuItem
-                  key={action.mode}
-                  aria-label={`${actionButtonLabel(action)} to this message`}
-                  onClick={() => handlers.onReply(action)}
-                >
-                  <ReplyActionIcon mode={action.mode} />{" "}
-                  {actionButtonLabel(action)}
-                </DropdownMenuItem>
-              )),
-              canForward && (
+              ...(send
+                ? otherActions.map((action) => (
+                    <DropdownMenuItem
+                      key={action.mode}
+                      aria-label={`${actionButtonLabel(action)} to this message`}
+                      onClick={() => send.reply(message, action)}
+                    >
+                      <ReplyActionIcon mode={action.mode} />{" "}
+                      {actionButtonLabel(action)}
+                    </DropdownMenuItem>
+                  ))
+                : []),
+              send && (
                 <DropdownMenuItem
                   key="forward"
                   aria-label="Forward this message"
-                  onClick={handlers.onForward}
+                  onClick={() => send.forward(message)}
                 >
                   <Forward /> Forward
                 </DropdownMenuItem>
@@ -167,11 +169,11 @@ export function MessageActions({
                   <Mail /> Mark as unread from here
                 </DropdownMenuItem>
               ),
-              canRetry(message) && (
+              send && canRetry(message) && (
                 <DropdownMenuItem
                   key="resend"
                   disabled={resendPending}
-                  onClick={handlers.onResend}
+                  onClick={() => send.resend(message)}
                 >
                   <RotateCw />{" "}
                   {message.transportState === "failed"
@@ -281,9 +283,8 @@ export function MessageActions({
             [
               <DropdownMenuItem
                 key="print"
-                onClick={() =>
-                  printMessage(message, renderedMessageHtml(message.id))
-                }
+                disabled={!translation.ready}
+                onClick={() => printMessage(message, translation.body)}
               >
                 <Printer /> Print
               </DropdownMenuItem>,

@@ -49,7 +49,8 @@ test("translation preserves email elements and treats model output as text", asy
 
     const original = `<!doctype html><html><head><style>table { width: 100%; }</style></head>
       <body><table><tr><td><p>Hello <strong>friend</strong></p>
-      <a href="https://example.com/order">Open order</a><img src="/logo.png" alt="Logo"></td></tr></table></body></html>`;
+      <a href="https://example.com/order">Open order</a><img src="/logo.png" alt="Logo"></td></tr></table>
+      <div data-mail-quote>${"<p>Earlier reply</p>".repeat(500)}</div></body></html>`;
 
     const segments = emailHtmlTextSegments(original);
 
@@ -70,6 +71,9 @@ test("translation preserves email elements and treats model output as text", asy
       linkText: document.querySelector("a")?.textContent,
       linkHref: document.querySelector("a")?.getAttribute("href"),
       imageSrc: document.querySelector("img")?.getAttribute("src"),
+      quoted:
+        document.querySelector("[data-mail-quote]")?.lastElementChild
+          ?.textContent,
       tableCount: document.querySelectorAll("table").length,
       styles: document.querySelector("style")?.textContent,
       scriptCount: document.querySelectorAll("script").length,
@@ -81,6 +85,7 @@ test("translation preserves email elements and treats model output as text", asy
   expect(result.linkText).toBe("<script>alert(1)</script>");
   expect(result.linkHref).toBe("https://example.com/order");
   expect(result.imageSrc).toBe("/logo.png");
+  expect(result.quoted).toBe("Earlier reply");
   expect(result.tableCount).toBe(1);
   expect(result.styles).toContain("width: 100%");
   expect(result.scriptCount).toBe(0);

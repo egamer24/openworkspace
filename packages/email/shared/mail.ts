@@ -37,6 +37,7 @@ export type ReplyAction = {
   label: string;
   to: string[];
   cc: string[];
+  bcc?: string[];
 };
 
 export type ReplyPlan = {
@@ -101,7 +102,6 @@ export type MailboxRealtimeClientMessage = "visible" | "hidden";
 
 type MailboxPushJobBase = {
   mailboxId: string;
-  conversationId: string;
   messageId: string;
   occurredAt: number;
   sender: string;
@@ -123,8 +123,33 @@ export type MailboxPushJob =
       type: "jmap-state";
       mailboxId: string;
       state: string;
+      /** New mail arrived: JMAP's EmailDelivery moves too. */
+      delivered: boolean;
       occurredAt: number;
     };
+
+// The text, sent HTML and editable HTML are stored together in one draft row.
+export const MAX_COMPOSER_TEXT_LENGTH = 150_000;
+export const MAX_COMPOSER_HTML_LENGTH = 200_000;
+
+export function composerBodyLimitError(body: {
+  bodyText?: string;
+  bodyHtml?: string | null;
+  editorHtml?: string | null;
+}) {
+  if ((body.bodyText?.length ?? 0) > MAX_COMPOSER_TEXT_LENGTH) {
+    return `Shorten the message to ${MAX_COMPOSER_TEXT_LENGTH.toLocaleString("en-US")} characters to save or send it.`;
+  }
+
+  if (
+    Math.max(body.bodyHtml?.length ?? 0, body.editorHtml?.length ?? 0) >
+    MAX_COMPOSER_HTML_LENGTH
+  ) {
+    return "Shorten the message or remove some formatting to save or send it.";
+  }
+
+  return null;
+}
 
 export const MAX_COMPOSER_ATTACHMENT_BYTES = 500_000_000;
 export const MAX_COMPOSER_ATTACHMENT_COUNT = 10;
@@ -172,6 +197,8 @@ export function composerAttachmentLimitError(
   return null;
 }
 
+export class EmailSizeLimitError extends Error {}
+
 type ComposerAttachmentSize = {
   id: string;
   size: number;
@@ -201,9 +228,17 @@ export function attachmentsRequiringDownloadLinks(input: {
     byteLength(input.bodyText) +
     byteLength(input.bodyHtml);
 
+  const estimatedBodySize =
+    MIME_FIXED_OVERHEAD_BYTES + base64EncodedSize(bodyBytes);
+
+  if (estimatedBodySize > EMAIL_SERVICE_MAX_BYTES) {
+    throw new EmailSizeLimitError(
+      `This message is estimated to exceed the ${EMAIL_SERVICE_MAX_BYTES / 1024 / 1024} MiB sending limit. Shorten its text before sending.`
+    );
+  }
+
   let estimatedBytes =
-    MIME_FIXED_OVERHEAD_BYTES +
-    base64EncodedSize(bodyBytes) +
+    estimatedBodySize +
     input.attachments.reduce(
       (total, attachment) => total + base64EncodedSize(attachment.size) + 2048,
       0
@@ -225,8 +260,16 @@ export function attachmentsRequiringDownloadLinks(input: {
   return linked;
 }
 
+/**
+ * The subject without reply and forward prefixes, however many: `Re:`,
+ * `RE :`, `Re[2]:`, `Fwd:`, `Fw:`, and the German and Scandinavian
+ * `AW:`, `WG:`, `SV:`.
+ */
 export function baseSubject(subject: string) {
-  return subject.replaceAll(/^(?:(?:re|fwd):\s*)+/giu, "");
+  return subject.replace(
+    /^\s*(?:(?:re|fwd?|aw|wg|sv)(?:\[\d+\]|\(\d+\))?\s*:\s*)+/iu,
+    ""
+  );
 }
 
 export function replySubject(subject: string) {
@@ -236,3 +279,19 @@ export function replySubject(subject: string) {
 export function forwardSubject(subject: string) {
   return `Fwd: ${baseSubject(subject)}`;
 }
+
+/**
+ * Where a conversation's mail is after an action on it: `from`, the
+ * conversation it was in; `conversationId` and `folder`, where it is now
+ * (a conversation of its own in Spam, or the thread it rejoined; no folder
+ * once deleted); `left`, whether `from` is no longer listed where it was.
+ * Every action on conversations answers with these.
+ */
+export type ConversationPlace = {
+  /** Filing to restore on Undo. Sent-only conversations have no Inbox folder to assign. */
+  previous?: { mailboxState: MailboxState; folderId?: string | null };
+  from: string;
+  conversationId: string;
+  folder: string | null;
+  left: boolean;
+};

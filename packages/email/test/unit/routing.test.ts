@@ -10,7 +10,7 @@ function raw(...headers: string[]) {
   ).buffer;
 }
 
-function row(localPart: string, extra: Partial<AddressRow> = {}): AddressRow {
+function row(localPart: string, extra: Partial<AddressRow> = {}) {
   return {
     id: `mbx_${localPart}`,
     localPart,
@@ -19,7 +19,7 @@ function row(localPart: string, extra: Partial<AddressRow> = {}): AddressRow {
     aliasOf: null,
     forwardTo: null,
     ...extra,
-  };
+  } satisfies AddressRow;
 }
 
 describe("pickAddress", () => {
@@ -62,10 +62,13 @@ describe("replyAlias", () => {
     expect(
       replyAlias(
         {
+          toJson: [],
+          ccJson: [],
           direction: "incoming",
           envelopeTo: "Billing@Example.test",
           fromJson: [{ address: "client@outside.test", name: null }],
         },
+        "sam@example.test",
         aliases
       )
     ).toEqual(aliases[0]);
@@ -75,10 +78,13 @@ describe("replyAlias", () => {
     expect(
       replyAlias(
         {
+          toJson: [],
+          ccJson: [],
           direction: "outgoing",
           envelopeTo: null,
           fromJson: [{ address: "billing@example.test", name: null }],
         },
+        "sam@example.test",
         aliases
       )
     ).toEqual(aliases[0]);
@@ -88,23 +94,65 @@ describe("replyAlias", () => {
     expect(
       replyAlias(
         {
+          toJson: [],
+          ccJson: [],
           direction: "incoming",
           envelopeTo: "billing+promo@example.test",
           fromJson: [{ address: "client@outside.test", name: null }],
         },
+        "sam@example.test",
         aliases
       )
     ).toEqual(aliases[0]);
   });
 
+  it.each([
+    [
+      ["client@outside.test"],
+      ["billing+work@example.test"],
+      "billing@example.test",
+    ],
+    [
+      ["billing@example.test"],
+      ["billing+work@example.test"],
+      "billing@example.test",
+    ],
+    [["billing@example.test"], ["sam@example.test"], null],
+    [["billing@example.test"], ["sales@example.test"], null],
+    [["client@outside.test"], [], null],
+  ] as const)(
+    "chooses an imported reply identity from To %j and Cc %j",
+    (to, cc, expected) => {
+      const recipients = (values: readonly string[]) =>
+        values.map((address) => ({ address, name: null }));
+
+      const chosen = replyAlias(
+        {
+          direction: "incoming",
+          envelopeTo: null,
+          fromJson: [],
+          toJson: recipients(to),
+          ccJson: recipients(cc),
+        },
+        "sam@example.test",
+        [...aliases, { address: "sales@example.test", displayName: "Sales" }]
+      );
+
+      expect(chosen?.address ?? null).toBe(expected);
+    }
+  );
+
   it("uses the mailbox's own address otherwise", () => {
     expect(
       replyAlias(
         {
+          toJson: [],
+          ccJson: [],
           direction: "incoming",
           envelopeTo: "sam+shop@example.test",
           fromJson: [],
         },
+        "sam@example.test",
         aliases
       )
     ).toBeNull();

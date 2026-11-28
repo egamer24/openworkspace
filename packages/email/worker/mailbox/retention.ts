@@ -13,7 +13,7 @@ export function isRetentionFolder(
 /** Days from `Email({ retention })` (alchemy/index.ts); null keeps mail until emptied. */
 export function retentionDays(
   env: Pick<Env, "TRASH_RETENTION_DAYS" | "SPAM_RETENTION_DAYS">
-): Record<RetentionFolder, number | null> {
+) {
   return {
     trash: Number(env.TRASH_RETENTION_DAYS) || null,
     spam: Number(env.SPAM_RETENTION_DAYS) || null,

@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import type { Ref, RefObject } from "react";
 
-import type { ComposerAsset } from "./composer-session";
 import { formatBytes } from "./format-bytes";
 import type { MessageDetail } from "./types";
 
@@ -124,7 +123,7 @@ export function ForwardedMessageNotice({
 export function ComposeWindowFooter({
   fileInput,
   inlineFileInput,
-  uploads,
+  files,
   error,
   sending,
   sendDisabled,
@@ -133,7 +132,7 @@ export function ComposeWindowFooter({
 }: {
   fileInput: RefObject<HTMLInputElement | null>;
   inlineFileInput: RefObject<HTMLInputElement | null>;
-  uploads: readonly ComposerAsset[];
+  files: readonly { size: number }[];
   error: string | null;
   sending: boolean;
   sendDisabled: boolean;
@@ -191,14 +190,14 @@ export function ComposeWindowFooter({
       </Button>
       <span
         className={cn(
-          "text-muted-foreground min-w-0 flex-1 truncate text-[11px]",
-          error && "text-destructive"
+          "text-muted-foreground min-w-0 flex-1 text-[11px]",
+          error ? "text-destructive" : "truncate"
         )}
       >
         {error ||
-          (uploads.length
-            ? `${uploads.length} files · ${formatBytes(
-                uploads.reduce((total, upload) => total + upload.size, 0)
+          (files.length
+            ? `${files.length} file${files.length === 1 ? "" : "s"} · ${formatBytes(
+                files.reduce((total, upload) => total + upload.size, 0)
               )}`
             : "Drop files into message · up to 500 MB")}
       </span>

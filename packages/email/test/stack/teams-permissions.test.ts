@@ -5,7 +5,12 @@ import { z } from "zod";
 
 import { sessionCookie } from "./cookies.ts";
 import { readJson } from "./json.ts";
-import { env, useFreshWorkspace, worker } from "./workspace.ts";
+import {
+  env,
+  mailbox as mailboxRpc,
+  useFreshWorkspace,
+  worker,
+} from "./workspace.ts";
 
 useFreshWorkspace();
 
@@ -165,12 +170,24 @@ describe("team mailboxes", () => {
     expect(refused.status).toBe(403);
     await refused.body?.cancel();
 
-    // Its folders and AI sorting too.
+    // Its folders, AI sorting and blocked or trusted senders too: a block
+    // with moveExisting moves the whole team's mail to Spam.
     await Promise.all(
       (
         [
           ["folders", "POST", { name: "Partners" }],
           ["ai", "PUT", { confidenceThreshold: 80, instructions: "" }],
+          [
+            "blocked-senders",
+            "POST",
+            { pattern: "pest@pests.example", moveExisting: true },
+          ],
+          ["blocked-senders?pattern=pest%40pests.example", "DELETE", undefined],
+          [
+            "trusted-senders",
+            "PUT",
+            { address: "pest@pests.example", trusted: true },
+          ],
         ] as const
       ).map(async ([path, method, json]) => {
         const response = await call(
@@ -232,7 +249,7 @@ describe("team mailboxes", () => {
 
     const left = await call(adminCookie, `/api/admin/teams/${teamId}`, {
       method: "PATCH",
-      json: { name: "Sales", slug: "sales", description: null, members: [] },
+      json: { members: { removed: [memberId] } },
     });
 
     expect(left.status).toBe(200);
@@ -253,6 +270,151 @@ describe("team mailboxes", () => {
 
     expect(response.status).toBe(400);
     await response.json();
+  });
+
+  it("lets every member take mail out of Spam, but only those who manage teams trust its sender", async () => {
+    const team = await call(adminCookie, "/api/admin/teams", {
+      method: "POST",
+      json: {
+        name: "Purchasing",
+        slug: "purchasing",
+        description: null,
+        members: [{ userId: memberId, canSend: false }],
+      },
+    });
+
+    const { teamId } = await readJson(
+      team,
+      z.looseObject({ teamId: z.string() })
+    );
+
+    const created = await call(adminCookie, "/api/admin/mailboxes", {
+      method: "POST",
+      json: {
+        address: "purchasing@example.test",
+        displayName: "Purchasing",
+        ownerUserId: null,
+        teamId,
+      },
+    });
+
+    const { mailboxId } = await readJson(
+      created,
+      z.looseObject({ mailboxId: z.string() })
+    );
+
+    const box = mailboxRpc(mailboxId);
+
+    // Received from `sender`, then reported: in Spam.
+    const spam = async (id: string, sender: string) => {
+      await box.insertEmail({
+        id,
+        conversationId: `conv_${id}`,
+        direction: "incoming",
+        fromJson: [{ address: sender, name: null }],
+        toJson: [{ address: "purchasing@example.test", name: null }],
+        subject: id,
+        timelineAt: new Date(),
+        transportState: "received",
+      });
+
+      const reported = await call(
+        memberCookie,
+        `/api/mail/messages/${id}/report?mailboxId=${mailboxId}`,
+        { method: "POST" }
+      );
+
+      expect(reported.status).toBe(200);
+      await reported.body?.cancel();
+    };
+
+    const trustedAt = async (address: string) =>
+      (await box.getMessageSafetyContext([address], [])).senders[address]
+        ?.trustedAt ?? null;
+
+    const state = async (conversationId: string) =>
+      (
+        await readJson(
+          await call(
+            memberCookie,
+            `/api/mail/conversations/${conversationId}?mailboxId=${mailboxId}`
+          ),
+          z.looseObject({ mailboxState: z.string() })
+        )
+      ).mailboxState;
+
+    const answered = async (response: Response) => {
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+    };
+
+    const notSpam = async (emailId: string) =>
+      answered(
+        await call(
+          memberCookie,
+          `/api/mail/messages/${emailId}/not-spam?mailboxId=${mailboxId}`,
+          { method: "POST" }
+        )
+      );
+
+    const moveToInbox = async (conversationId: string) =>
+      answered(
+        await call(
+          memberCookie,
+          `/api/mail/conversations/bulk?mailboxId=${mailboxId}`,
+          {
+            method: "PATCH",
+            json: {
+              type: "update",
+              conversationIds: [conversationId],
+              sourceFolderId: "spam",
+              update: { mailboxState: "active" },
+            },
+          }
+        )
+      );
+
+    // A member who only reads it: the mail moves, its sender isn't trusted,
+    // by Not spam on a message, on conversations, or a move to the Inbox.
+    await spam("msg_member_not_spam", "one@vendor.example");
+    await notSpam("msg_member_not_spam");
+    expect(await state("conv_msg_member_not_spam")).toBe("active");
+    expect(await trustedAt("one@vendor.example")).toBeNull();
+
+    await spam("msg_member_bulk", "two@vendor.example");
+    await answered(
+      await call(
+        memberCookie,
+        `/api/mail/conversations/not-spam?mailboxId=${mailboxId}`,
+        {
+          method: "POST",
+          json: { conversationIds: ["conv_msg_member_bulk"] },
+        }
+      )
+    );
+    expect(await state("conv_msg_member_bulk")).toBe("active");
+    expect(await trustedAt("two@vendor.example")).toBeNull();
+
+    await spam("msg_member_move", "three@vendor.example");
+    await moveToInbox("conv_msg_member_move");
+    expect(await state("conv_msg_member_move")).toBe("active");
+    expect(await trustedAt("three@vendor.example")).toBeNull();
+
+    // Someone who manages teams trusts it.
+    await env.DB.prepare("UPDATE users SET permissions = ? WHERE id = ?")
+      .bind(JSON.stringify(["manage_teams"]), memberId)
+      .run();
+    await spam("msg_manager_not_spam", "four@vendor.example");
+    await notSpam("msg_manager_not_spam");
+    expect(await trustedAt("four@vendor.example")).toEqual(expect.any(Number));
+
+    await spam("msg_manager_move", "five@vendor.example");
+    await moveToInbox("conv_msg_manager_move");
+    expect(await trustedAt("five@vendor.example")).toEqual(expect.any(Number));
+
+    await env.DB.prepare("UPDATE users SET permissions = '[]' WHERE id = ?")
+      .bind(memberId)
+      .run();
   });
 });
 

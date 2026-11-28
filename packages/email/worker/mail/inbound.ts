@@ -1,12 +1,13 @@
 import { createId, normalizeMailboxAddress } from "@open-workspace/core/module";
-import type { Address, Email as ParsedEmail } from "postal-mime";
+import type { Address } from "postal-mime";
 
 import { headerValues } from "../../shared/mail-headers";
-import type { MailAddress, StoredAttachment } from "../mailbox/model";
+import type { StoredAttachment } from "../mailbox/model";
 import type { Email, NewEmail, PendingInbound } from "../mailbox/schema";
 import { inboundHeaderMetadata } from "./auth-headers";
 import { shouldDetachInboundReply } from "./inbound-threading";
 import { linkDomains, MAX_LINK_DOMAINS } from "./link-domains";
+import { plainBody } from "./plain-body";
 import { parseReplyText } from "./quote-parser";
 import {
   address,
@@ -15,8 +16,9 @@ import {
   listPostAddress,
   messageIds,
 } from "./rfc";
+import { messagePrefix } from "./storage-keys";
 
-function flattenAddresses(values: Address[] | undefined): MailAddress[] {
+function flattenAddresses(values: Address[] | undefined) {
   return (values ?? []).flatMap((value) =>
     value.group
       ? value.group.map((mailbox) => address(mailbox.address, mailbox.name))
@@ -80,7 +82,23 @@ export function inboundMessageId(deliveryId: string) {
  */
 const postalMime = () => import("postal-mime").then((module) => module.default);
 
-async function parseMime(bytes: ArrayBuffer): Promise<ParsedEmail> {
+/**
+ * The From address of a raw message, parsed from its headers alone (as
+ * delivery parses it); null without one or when the headers don't parse.
+ */
+export async function rawFromAddress(rawMime: ArrayBuffer) {
+  const PostalMime = await postalMime();
+
+  try {
+    return (
+      (await PostalMime.parse(rawHeaderText(rawMime))).from?.address || null
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function parseMime(bytes: ArrayBuffer) {
   const PostalMime = await postalMime();
 
   try {
@@ -109,7 +127,7 @@ export function prepareUnprocessableInboundEmail(input: {
   job: PendingInbound;
   reason: string;
   rawMimeR2Key: string | null;
-}): NewEmail {
+}) {
   const messageId = inboundMessageId(input.job.id);
   const fromAddress = input.job.envelopeFrom || "unknown@invalid";
 
@@ -145,7 +163,7 @@ export function prepareUnprocessableInboundEmail(input: {
     timelineAt: input.job.receivedAt,
     transportState: "received",
     deliveryStatusJson: [],
-  };
+  } satisfies NewEmail;
 }
 
 /** What parsing a delivery reads of it: a queued delivery, or an imported message. */
@@ -177,10 +195,13 @@ export async function prepareInboundEmail(input: {
   mailboxId: string;
   job: InboundMessageSource;
   rawMime: ArrayBuffer;
+  /** The source thread groups imported messages even when their parent arrives later. */
+  fallbackConversationId?: string | null;
   resolveParent: (inReplyTo: string[], references: string[]) => Email | null;
-}): Promise<{ email: NewEmail; linkDomains: string[] }> {
+}) {
   const { job } = input;
   const parsed = await parseMime(input.rawMime);
+  const sentAt = Date.parse(parsed.date ?? "");
   const inReplyTo = messageIds(parsed.inReplyTo);
   const references = messageIds(parsed.references);
   const parent = input.resolveParent(inReplyTo, references);
@@ -215,22 +236,10 @@ export async function prepareInboundEmail(input: {
 
   const messageId = inboundMessageId(job.id);
 
-  const plainBody = parsed.text?.trim()
-    ? parsed.text
-    : parsed.html
-      ? (await import("html-to-text")).convert(parsed.html, {
-          wordwrap: false,
-          selectors: [
-            { selector: "img", format: "skip" },
-            { selector: "style", format: "skip" },
-          ],
-        })
-      : "";
-
-  const replyText = parseReplyText(plainBody);
+  const replyText = parseReplyText(plainBody(parsed.text, parsed.html));
 
   const bodyHtmlR2Key = parsed.html
-    ? `mailboxes/${input.mailboxId}/messages/${messageId}/body.html`
+    ? `${messagePrefix(input.mailboxId, messageId)}body.html`
     : null;
 
   if (bodyHtmlR2Key && parsed.html) {
@@ -241,9 +250,9 @@ export async function prepareInboundEmail(input: {
 
   // Each attachment is its own R2 object, so they are stored concurrently.
   const attachments = await Promise.all(
-    parsed.attachments.map(async (file, index): Promise<StoredAttachment> => {
+    parsed.attachments.map(async (file, index) => {
       const id = `att_${messageId}_${index}`;
-      const r2Key = `mailboxes/${input.mailboxId}/messages/${messageId}/attachments/${id}`;
+      const r2Key = `${messagePrefix(input.mailboxId, messageId)}attachments/${id}`;
       const bytes = attachmentBytes(file.content);
       await input.env.MAIL_STORAGE.put(r2Key, bytes, {
         httpMetadata: { contentType: file.mimeType },
@@ -260,14 +269,16 @@ export async function prepareInboundEmail(input: {
         delivery: "attached",
         downloadTokenHash: null,
         downloadExpiresAt: null,
-      };
+      } satisfies StoredAttachment;
     })
   );
 
   const email: NewEmail = {
     id: messageId,
     conversationId:
-      parent && !detached ? parent.conversationId : createId("conv"),
+      parent && !detached
+        ? parent.conversationId
+        : (input.fallbackConversationId ?? createId("conv")),
     direction: "incoming",
     messageIdHeader: messageIds(parsed.messageId)[0] ?? null,
     inReplyToJson: inReplyTo,
@@ -278,11 +289,17 @@ export async function prepareInboundEmail(input: {
     ccJson: cc,
     bccJson: bcc,
     subject: parsed.subject?.trim() || "(no subject)",
-    preview: replyText.bodyText.replaceAll(/\s+/gu, " ").trim().slice(0, 220),
+    // A message that is all quote (a bare forward) previews the quote.
+    preview: (replyText.bodyText || replyText.quotedText || "")
+      .replaceAll(/\s+/gu, " ")
+      .trim()
+      .slice(0, 220),
     bodyText: clampText(replyText.bodyText),
     quotedText: clampText(replyText.quotedText),
     bodyHtmlR2Key,
     rawMimeR2Key: job.rawObjectKey,
+    rawSize: input.rawMime.byteLength,
+    sentAt: Number.isFinite(sentAt) ? new Date(sentAt) : null,
     attachmentsJson: attachments,
     listId: parsedListId,
     listPostAddress: parsedListPost,

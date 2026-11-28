@@ -15,8 +15,10 @@ import {
 import { ExternalLink, LoaderCircle, MailMinus, ShieldBan } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
+import { Controller, useForm } from "react-hook-form";
 import { toast } from "sonner";
 
+import type { ConversationPlace } from "../../shared/mail";
 import type { Mailbox, MessageDetail } from "./types";
 import { useBlockSender, useUnsubscribe } from "./use-mail-safety";
 
@@ -250,9 +252,12 @@ export function UnsubscribeDialog({
                   to {mailbox.address}.
                 </p>
                 {methods?.oneClick && canMail && (
-                  <p title={mailto ?? undefined}>
-                    If their server doesn't answer, we'll send an unsubscribe
-                    email from {mailbox.address} instead.
+                  <p>
+                    If their server doesn't answer, we'll email{" "}
+                    <span className="text-foreground font-medium">
+                      {mailto}
+                    </span>{" "}
+                    from {mailbox.address} instead.
                   </p>
                 )}
                 <p>No links in the message are opened.</p>
@@ -293,34 +298,39 @@ export function BlockSenderDialog({
   mailbox: Mailbox;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onMoved?: () => void;
+  /** Where the sender's mail went, for the view to follow. */
+  onMoved?: (places: ConversationPlace[]) => void;
 }) {
   const block = useBlockSender();
-  const [scope, setScope] = useState<"address" | "domain">("address");
-  const [moveExisting, setMoveExisting] = useState(true);
+
+  const { control, handleSubmit } = useForm<{
+    scope: "address" | "domain";
+    moveExisting: boolean;
+  }>({ defaultValues: { scope: "address", moveExisting: true } });
+
   const name = senderLabel(message);
   const domain = addressDomain(message.fromAddress);
   const ownDomain = domain === addressDomain(mailbox.address);
 
-  function confirm() {
+  const confirm = handleSubmit(({ scope, moveExisting }) => {
     const pattern = scope === "domain" ? `@${domain}` : message.fromAddress;
     block.mutate(
       { mailboxId: mailbox.id, pattern, moveExisting },
       {
         onSuccess: (result) => {
+          const moved = result.places.length;
           toast.success(
-            result.moved
-              ? `Blocked ${result.block.pattern}; moved ${result.moved} conversation${result.moved === 1 ? "" : "s"} to Spam`
+            moved
+              ? `Blocked ${result.block.pattern}; moved mail from ${moved} conversation${moved === 1 ? "" : "s"} to Spam`
               : `Blocked ${result.block.pattern}`
           );
           onOpenChange(false);
-
-          if (result.moved) onMoved?.();
+          onMoved?.(result.places);
         },
         onError: (error) => toast.error(error.message),
       }
     );
-  }
+  });
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -335,44 +345,58 @@ export function BlockSenderDialog({
             mailbox. The sender isn't told, and you can unblock at any time.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <RadioGroup
-          aria-label="What to block"
-          value={scope}
-          onValueChange={(value: "address" | "domain") => setScope(value)}
-        >
-          {(
-            [
-              ["address", message.fromAddress, "Only this address"],
-              ["domain", `@${domain}`, "Everyone at this domain"],
-            ] as const
-          ).map(([value, label, hint]) => (
-            <RadioCard
-              key={value}
-              value={value}
-              disabled={value === "domain" && ownDomain}
-              className="items-center rounded-md px-3 py-2 data-disabled:opacity-50 *:data-[slot=radio-card-indicator]:mt-0"
+        <Controller
+          control={control}
+          name="scope"
+          render={({ field }) => (
+            <RadioGroup
+              aria-label="What to block"
+              value={field.value}
+              onValueChange={(value: "address" | "domain") =>
+                field.onChange(value)
+              }
             >
-              <span className="min-w-0">
-                <span className="block truncate text-[13px] font-medium">
-                  {label}
-                </span>
-                <span className="text-muted-foreground block text-xs">
-                  {hint}
-                </span>
-              </span>
-            </RadioCard>
-          ))}
-        </RadioGroup>
-        <CheckRow checked={moveExisting} onChange={setMoveExisting}>
-          Also move existing conversations to Spam
-        </CheckRow>
+              {(
+                [
+                  ["address", message.fromAddress, "Only this address"],
+                  ["domain", `@${domain}`, "Everyone at this domain"],
+                ] as const
+              ).map(([value, label, hint]) => (
+                <RadioCard
+                  key={value}
+                  value={value}
+                  disabled={value === "domain" && ownDomain}
+                  className="items-center rounded-md px-3 py-2 data-disabled:opacity-50 *:data-[slot=radio-card-indicator]:mt-0"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13px] font-medium">
+                      {label}
+                    </span>
+                    <span className="text-muted-foreground block text-xs">
+                      {hint}
+                    </span>
+                  </span>
+                </RadioCard>
+              ))}
+            </RadioGroup>
+          )}
+        />
+        <Controller
+          control={control}
+          name="moveExisting"
+          render={({ field }) => (
+            <CheckRow checked={field.value} onChange={field.onChange}>
+              Also move existing conversations to Spam
+            </CheckRow>
+          )}
+        />
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
             type="button"
             variant="destructive"
             disabled={block.isPending}
-            onClick={confirm}
+            onClick={(event) => void confirm(event)}
           >
             {block.isPending && <LoaderCircle className="animate-spin" />}
             Block

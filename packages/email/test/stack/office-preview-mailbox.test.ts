@@ -12,7 +12,7 @@ import {
 
 useFreshWorkspace();
 
-function emailFixture(): NewEmail {
+function emailFixture() {
   return {
     id: "msg_atomic_preview",
     conversationId: "conv_atomic_preview",
@@ -35,7 +35,7 @@ function emailFixture(): NewEmail {
         downloadExpiresAt: null,
       },
     ],
-  };
+  } satisfies NewEmail;
 }
 
 it("rolls back email and conversation inserts if their preview task cannot be stored", async () => {

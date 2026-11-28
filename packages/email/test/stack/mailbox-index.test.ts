@@ -6,7 +6,7 @@ import type { MailboxState } from "@open-workspace/email/worker/mailbox/folder-m
 import type { NewEmail } from "@open-workspace/email/worker/mailbox/schema.ts";
 import { z } from "zod";
 
-import { runAlarmUntil } from "./mailbox-helpers.ts";
+import { runAlarmUntil, movedCount } from "./mailbox-helpers.ts";
 import { pollUntil } from "./poll.ts";
 import {
   env,
@@ -25,7 +25,7 @@ function incoming(input: {
   conversationId: string;
   timelineAt: Date;
   bodyText: string;
-}): NewEmail {
+}) {
   return {
     id: input.id,
     conversationId: input.conversationId,
@@ -37,7 +37,7 @@ function incoming(input: {
     bodyText: input.bodyText,
     timelineAt: input.timelineAt,
     transportState: "received",
-  };
+  } satisfies NewEmail;
 }
 
 /** A classifier that puts mail mentioning "Spam offer" in Spam. */
@@ -204,6 +204,22 @@ describe("mailbox conversation index", () => {
       messages.slice(20).map((message) => message.id)
     );
     expect(first?.next).toBeTruthy();
+
+    const match = await mailbox.getConversationView(
+      conversationId,
+      "usr_message_pages",
+      10,
+      null,
+      false,
+      "msg_page_00"
+    );
+
+    expect(match?.pinnedMessageId).toBe("msg_page_00");
+    expect(match?.messages.map((message) => message.id)).toEqual([
+      "msg_page_00",
+      ...messages.slice(20).map((message) => message.id),
+    ]);
+    expect(match?.next).toEqual(first?.next);
 
     const second = await mailbox.getConversationPageSnapshot(
       conversationId,
@@ -533,8 +549,14 @@ describe("mailbox conversation index", () => {
     });
 
     expect(
-      await mailbox.markNotSpam({ emailId: reply.id, userId })
-    ).toMatchObject({ restored: true, rejoined: true, conversationId });
+      (
+        await mailbox.markNotSpam({
+          emailIds: [reply.id],
+          userId,
+          trustSenders: true,
+        })
+      )?.places[0]
+    ).toMatchObject({ left: true, conversationId });
 
     expect((await mailbox.getEmail(reply.id))?.conversationId).toBe(
       conversationId
@@ -616,10 +638,15 @@ describe("mailbox conversation index", () => {
 
     expect(reply.conversationId).not.toBe(conversationId);
     expect(
-      await mailbox.markNotSpam({ emailId: reply.id, userId })
+      (
+        await mailbox.markNotSpam({
+          emailIds: [reply.id],
+          userId,
+          trustSenders: true,
+        })
+      )?.places[0]
     ).toMatchObject({
-      restored: true,
-      rejoined: false,
+      left: true,
       conversationId: reply.conversationId,
     });
     expect(
@@ -642,8 +669,14 @@ describe("mailbox conversation index", () => {
     );
 
     expect(
-      await mailbox.markNotSpam({ emailId: reply.id, userId })
-    ).toMatchObject({ restored: true, rejoined: true, conversationId });
+      (
+        await mailbox.markNotSpam({
+          emailIds: [reply.id],
+          userId,
+          trustSenders: true,
+        })
+      )?.places[0]
+    ).toMatchObject({ left: true, conversationId });
     expect(await mailbox.getConversationSnapshot(conversationId)).toMatchObject(
       { mailboxState: "active", messages: [{}, { id: reply.id }] }
     );
@@ -654,10 +687,13 @@ describe("mailbox conversation index", () => {
     const web = await splitSpamReply("move_to_inbox", "active");
 
     expect(
-      await web.mailbox.bulkUpdateConversations(
-        [web.reply.conversationId],
-        "spam",
-        { mailboxState: "active" }
+      movedCount(
+        await web.mailbox.bulkUpdateConversations(
+          [web.reply.conversationId],
+          "spam",
+          { mailboxState: "active" },
+          { userId: "usr_mover", trustSenders: true }
+        )
       )
     ).toBe(1);
     expect((await web.mailbox.getEmail(web.reply.id))?.conversationId).toBe(
@@ -670,9 +706,17 @@ describe("mailbox conversation index", () => {
 
     const jmap = await splitSpamReply("jmap_out_of_junk", "archive");
 
-    expect(await jmap.mailbox.jmapMoveEmails([jmap.reply.id], "inbox")).toBe(
-      true
-    );
+    expect(
+      await jmap.mailbox.jmapChangeMailboxes(
+        [
+          {
+            emailId: jmap.reply.id,
+            change: { replace: null, add: ["inbox"], remove: ["spam"] },
+          },
+        ],
+        { userId: "usr_mover", trustSenders: true }
+      )
+    ).toMatchObject({ refused: [] });
     expect(
       await jmap.mailbox.getConversationSnapshot(jmap.conversationId)
     ).toMatchObject({
@@ -701,8 +745,14 @@ describe("mailbox conversation index", () => {
     expect(await splitMarker(mailboxId, followUp.id)).toBeNull();
 
     expect(
-      await mailbox.markNotSpam({ emailId: reply.id, userId })
-    ).toMatchObject({ rejoined: true, conversationId });
+      (
+        await mailbox.markNotSpam({
+          emailIds: [reply.id],
+          userId,
+          trustSenders: true,
+        })
+      )?.places[0]
+    ).toMatchObject({ left: true, conversationId });
     expect(
       (await mailbox.getConversation(conversationId)).map((email) => email.id)
     ).toEqual([`msg_split_thread_original`, reply.id, followUp.id]);
@@ -742,13 +792,15 @@ describe("mailbox conversation index", () => {
     );
 
     expect(
-      await mailbox.markNotSpam({
-        emailId: "msg_import_not_spam_reply",
-        userId,
-      })
+      (
+        await mailbox.markNotSpam({
+          emailIds: ["msg_import_not_spam_reply"],
+          userId,
+          trustSenders: true,
+        })
+      )?.places[0]
     ).toMatchObject({
-      restored: true,
-      rejoined: false,
+      left: true,
       conversationId: "conv_imp_not_spam",
     });
     expect(
@@ -882,6 +934,10 @@ describe("mailbox conversation index", () => {
     expect(
       await mailbox.getConversationSnapshot(fresh.conversationId)
     ).toMatchObject({ mailboxState: "active", folderId: folder.folder.id });
+    expect(await mailbox.pushDestination(fresh.id, "usr_reader")).toEqual({
+      folder: folder.folder.id,
+      conversationId: fresh.conversationId,
+    });
 
     // The first mail received in a thread this mailbox started is filed too.
     await mailbox.seedMailbox(
@@ -1095,6 +1151,10 @@ describe("mailbox conversation index", () => {
     );
     expect(await mailbox.getEmail(inboundMessageId(deliveryId))).toBeNull();
 
+    // What a killed reading had stored: its HTML body.
+    const parsedBody = `mailboxes/${mailboxId}/messages/${inboundMessageId(deliveryId)}/body.html`;
+    await env.MAIL_STORAGE.put(parsedBody, "<p>Parsed</p>");
+
     // A day later the message is stored as unreadable without another parse.
     await hooks.mailboxSql(
       mailboxId,
@@ -1115,6 +1175,10 @@ describe("mailbox conversation index", () => {
       bodyText: expect.stringContaining("did not finish within 24 hours"),
       rawMimeR2Key: rawObjectKey,
     });
+    // The stand-in keeps no body: the stored one goes.
+    await runAlarmUntil(mailboxId, async () =>
+      (await env.MAIL_STORAGE.head(parsedBody)) === null ? true : null
+    );
     expect(
       await hooks.mailboxSql(
         mailboxId,
@@ -1409,9 +1473,16 @@ describe("mailbox conversation index", () => {
     ).toHaveLength(1);
 
     expect(
-      await mailbox.bulkUpdateConversations([targetConversationId], "project", {
-        mailboxState: "archive",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [targetConversationId],
+          "project",
+          {
+            mailboxState: "archive",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(1);
     expect(
       (
@@ -1490,7 +1561,7 @@ describe("mailbox conversation index", () => {
       id: string,
       timelineAt: number,
       direction: "incoming" | "outgoing" = "incoming"
-    ): NewEmail => {
+    ) => {
       const email: NewEmail = {
         ...incoming({
           id,
@@ -1527,7 +1598,8 @@ describe("mailbox conversation index", () => {
       { latest_email_id: "msg_c", timeline_at: at + 10 },
     ]);
 
-    // Spam stays spam for incoming mail and comes back for a reply sent from here.
+    // Spam stays spam for whatever is stored: a reply sent from here takes
+    // it out (submitOutgoing, through leaveSpam), not storing it.
     await mailbox.testSql(
       "update conversations set mailbox_state = 'spam' where id = 'conv_projection'"
     );
@@ -1540,11 +1612,14 @@ describe("mailbox conversation index", () => {
       {
         latest_email_id: "msg_e",
         timeline_at: at + 30,
-        mailbox_state: "active",
+        mailbox_state: "spam",
         has_incoming: 1,
         has_outgoing: 1,
       },
     ]);
+    await mailbox.testSql(
+      "update conversations set mailbox_state = 'active' where id = 'conv_projection'"
+    );
 
     // Archive and Trash come back for any new message.
     const expectNewMessageReactivates = async (
@@ -1561,9 +1636,10 @@ describe("mailbox conversation index", () => {
     await expectNewMessageReactivates("archive", "msg_f");
     await expectNewMessageReactivates("trash", "msg_g");
 
-    // One search row per message: subject, every address list as stored, body and preview.
+    // One search row per message: subject, searchable header values,
+    // body, the text after its first quote (none here) and preview.
     const rows = await mailbox.testSql(
-      "select email_id, conversation_id, subject, addresses, body from email_search where email_id = 'msg_b'"
+      "select email_id, conversation_id, subject, sender, recipients, other_addresses, body, quoted from email_search where email_id = 'msg_b'"
     );
 
     expect(rows).toEqual([
@@ -1571,9 +1647,11 @@ describe("mailbox conversation index", () => {
         email_id: "msg_b",
         conversation_id: "conv_projection",
         subject: "Subject msg_b",
-        addresses:
-          '[{"address":"msg_b@example.net","name":null}] [] [{"address":"me@example.test","name":null}] [] []',
+        sender: "msg_b@example.net",
+        recipients: "me@example.test",
+        other_addresses: null,
         body: "Body of msg_b Body of msg_b",
+        quoted: "",
       },
     ]);
     expect(
@@ -1638,7 +1716,10 @@ describe("mailbox conversation index", () => {
 
     expect(
       await mailbox.setMessageRead("usr_reader_one", "msg_shared_first", true)
-    ).toEqual({ version: expect.any(Number) });
+    ).toEqual({
+      previousVersion: expect.any(Number),
+      version: expect.any(Number),
+    });
     expect(
       (
         await mailbox.listConversations(
@@ -1814,9 +1895,16 @@ describe("mailbox conversation index", () => {
     });
 
     expect(
-      await mailbox.bulkUpdateConversations([conversationId], "product", {
-        mailboxState: "archive",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [conversationId],
+          "product",
+          {
+            mailboxState: "archive",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(1);
     expect(
       (await mailbox.getFolderCounts("usr_product", "inbox"))?.unreadCount
@@ -1842,9 +1930,16 @@ describe("mailbox conversation index", () => {
     });
 
     expect(
-      await mailbox.bulkUpdateConversations([conversationId], "archive", {
-        folderId: "product",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [conversationId],
+          "archive",
+          {
+            folderId: "product",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(1);
     expect(
       (await mailbox.getFolderCounts("usr_product", "inbox"))?.unreadCount
@@ -1883,30 +1978,65 @@ describe("mailbox conversation index", () => {
     );
 
     expect(
-      await mailbox.bulkUpdateConversations([conversationId], "sent", {
-        mailboxState: "archive",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [conversationId],
+          "sent",
+          {
+            mailboxState: "archive",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(1);
     expect(
-      await mailbox.bulkUpdateConversations([conversationId], "archive", {
-        mailboxState: "active",
-        folderId: null,
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [conversationId],
+          "archive",
+          {
+            mailboxState: "active",
+            folderId: null,
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(0);
     expect(
-      await mailbox.bulkUpdateConversations([conversationId], "archive", {
-        mailboxState: "active",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [conversationId],
+          "archive",
+          {
+            mailboxState: "active",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(1);
     expect(
-      await mailbox.bulkUpdateConversations([conversationId], "sent", {
-        folderId: "product",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [conversationId],
+          "sent",
+          {
+            folderId: "product",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(0);
     expect(
-      await mailbox.bulkUpdateConversations([conversationId], "sent", {
-        folderId: "missing",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          [conversationId],
+          "sent",
+          {
+            folderId: "missing",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBeNull();
     expect(
       await mailbox.bulkSetConversationRead(
@@ -2007,33 +2137,63 @@ describe("mailbox conversation index", () => {
     ).toBe(2);
 
     expect(
-      await mailbox.bulkUpdateConversations(conversationIds, "inbox", {
-        mailboxState: "archive",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          conversationIds,
+          "inbox",
+          {
+            mailboxState: "archive",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(2);
     await expect(
       mailbox.permanentlyDeleteConversations(conversationIds)
-    ).resolves.toMatchObject({ outcome: "not_in_trash" });
+    ).resolves.toEqual({ deletedIds: [] });
     expect(
-      await mailbox.bulkUpdateConversations(conversationIds, "inbox", {
-        mailboxState: "trash",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          conversationIds,
+          "inbox",
+          {
+            mailboxState: "trash",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(0);
     expect(
-      await mailbox.bulkUpdateConversations(conversationIds, "archive", {
-        mailboxState: "trash",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          conversationIds,
+          "archive",
+          {
+            mailboxState: "trash",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(2);
+    // Even a teammate who hasn't read the mail gets no push once it's in Trash.
+    expect(
+      await mailbox.pushDestination("msg_bulk_first", "usr_bulk_two")
+    ).toBeNull();
+    // One deleted meanwhile (by a teammate, or retention) doesn't keep the
+    // rest in Trash.
     await expect(
-      mailbox.permanentlyDeleteConversations(conversationIds)
-    ).resolves.toEqual({ outcome: "deleted", deletedCount: 2 });
+      mailbox.permanentlyDeleteConversations([
+        ...conversationIds,
+        "conv_deleted_meanwhile",
+      ])
+    ).resolves.toMatchObject({ deletedIds: { length: 2 } });
     expect(await mailbox.getConversationSnapshot("conv_bulk_first")).toBeNull();
     expect(
       await mailbox.getConversationSnapshot("conv_bulk_second")
     ).toBeNull();
     expect(
-      await mailbox.shouldSuppressPush("msg_bulk_first", "usr_bulk_one")
-    ).toBe(true);
+      await mailbox.pushDestination("msg_bulk_first", "usr_bulk_one")
+    ).toBeNull();
 
     await runAlarmUntil(mailboxId, async () =>
       (
@@ -2091,7 +2251,7 @@ describe("mailbox conversation index", () => {
 
     await expect(
       mailbox.permanentlyDeleteConversations([conversationId])
-    ).resolves.toEqual({ outcome: "deleted", deletedCount: 1 });
+    ).resolves.toMatchObject({ deletedIds: { length: 1 } });
     expect(await mailbox.getEmail(messageId)).toBeNull();
 
     await runAlarmUntil(
@@ -2134,20 +2294,33 @@ describe("mailbox conversation index", () => {
       )
     ).toBe(conversationIds.length);
     expect(
-      await mailbox.bulkUpdateConversations(conversationIds, "inbox", {
-        mailboxState: "archive",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          conversationIds,
+          "inbox",
+          {
+            mailboxState: "archive",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(conversationIds.length);
     expect(
-      await mailbox.bulkUpdateConversations(conversationIds, "archive", {
-        mailboxState: "trash",
-      })
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          conversationIds,
+          "archive",
+          {
+            mailboxState: "trash",
+          },
+          { userId: "usr_mover", trustSenders: true }
+        )
+      )
     ).toBe(conversationIds.length);
     await expect(
       mailbox.permanentlyDeleteConversations(conversationIds)
-    ).resolves.toEqual({
-      outcome: "deleted",
-      deletedCount: conversationIds.length,
+    ).resolves.toMatchObject({
+      deletedIds: { length: conversationIds.length },
     });
   });
 
@@ -2195,27 +2368,33 @@ describe("mailbox conversation index", () => {
     );
 
     expect(
-      await mailbox.bulkUpdateConversations(
-        ["conv_shared_object_source"],
-        "inbox",
-        { mailboxState: "trash" }
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          ["conv_shared_object_source"],
+          "inbox",
+          { mailboxState: "trash" },
+          { userId: "usr_mover", trustSenders: true }
+        )
       )
     ).toBe(1);
     await expect(
       mailbox.permanentlyDeleteConversations(["conv_shared_object_source"])
-    ).resolves.toMatchObject({ outcome: "deleted" });
+    ).resolves.toMatchObject({ deletedIds: { length: 1 } });
     expect(await env.MAIL_STORAGE.get(objectKey)).not.toBeNull();
 
     expect(
-      await mailbox.bulkUpdateConversations(
-        ["conv_shared_object_survivor"],
-        "inbox",
-        { mailboxState: "trash" }
+      movedCount(
+        await mailbox.bulkUpdateConversations(
+          ["conv_shared_object_survivor"],
+          "inbox",
+          { mailboxState: "trash" },
+          { userId: "usr_mover", trustSenders: true }
+        )
       )
     ).toBe(1);
     await expect(
       mailbox.permanentlyDeleteConversations(["conv_shared_object_survivor"])
-    ).resolves.toMatchObject({ outcome: "deleted" });
+    ).resolves.toMatchObject({ deletedIds: { length: 1 } });
     // The last delete schedules the object's cleanup.
     expect(await mailbox.testAlarm()).not.toBeNull();
     await runAlarmUntil(

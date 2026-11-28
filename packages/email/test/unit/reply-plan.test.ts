@@ -1,154 +1,243 @@
 import { describe, expect, it } from "bun:test";
 
 import { buildReplyPlan } from "@open-workspace/email/worker/mail/reply-plan.ts";
-import type { MailAddress } from "@open-workspace/email/worker/mailbox/model.ts";
 
-const address = (value: string): MailAddress => ({
-  address: value,
-  name: null,
-});
+const OWN = ["sam@example.test", "Billing@Example.test"];
 
-function incoming(
-  overrides: Partial<Parameters<typeof buildReplyPlan>[1]> = {}
-) {
-  return {
-    direction: "incoming" as const,
-    messageIdHeader: "<incoming@example.net>",
-    transportState: "received" as const,
-    fromJson: [address("sender@example.net")],
-    replyToJson: [],
-    toJson: [address("me@example.test")],
-    ccJson: [],
-    listId: null,
-    listPostAddress: null,
-    ...overrides,
-  };
+const people = (...addresses: string[]) =>
+  addresses.map((address) => ({ address, name: null }));
+
+function plan(input: {
+  direction?: "incoming" | "outgoing";
+  from: string[];
+  replyTo?: string[];
+  to?: string[];
+  envelopeTo?: string;
+  cc?: string[];
+  bcc?: string[];
+  listId?: string;
+  listPost?: string;
+  submitted?: boolean;
+}) {
+  return buildReplyPlan(OWN, {
+    direction: input.direction ?? "incoming",
+    envelopeTo: input.envelopeTo ?? null,
+    messageIdHeader: "<m@example.net>",
+    transportState: input.submitted === false ? "unconfirmed" : "submitted",
+    fromJson: people(...input.from),
+    replyToJson: people(...(input.replyTo ?? [])),
+    toJson: people(...(input.to ?? [])),
+    ccJson: people(...(input.cc ?? [])),
+    bccJson: people(...(input.bcc ?? [])),
+    listId: input.listId ?? null,
+    listPostAddress: input.listPost ?? null,
+  });
 }
 
-describe("reply plans", () => {
-  it("defaults a group message to Reply all and keeps a direct reply private", () => {
-    const plan = buildReplyPlan(
-      ["me@example.test"],
-      incoming({
-        replyToJson: [
-          address("replies@example.net"),
-          address("assistant@example.net"),
-        ],
-        ccJson: [address("colleague@example.net")],
-      })
-    );
+describe("buildReplyPlan", () => {
+  it("answers one person only", () => {
+    expect(
+      plan({ from: ["anna@example.net"], to: ["sam@example.test"] })
+    ).toEqual({
+      defaultMode: "reply",
+      isGroup: false,
+      participants: ["anna@example.net"],
+      actions: [
+        { mode: "reply", label: "Reply", to: ["anna@example.net"], cc: [] },
+      ],
+    });
+  });
 
-    expect(plan.defaultMode).toBe("reply_all");
-    expect(plan.actions).toEqual([
-      {
-        mode: "reply",
-        label: "Reply",
-        to: ["replies@example.net", "assistant@example.net"],
-        cc: [],
-      },
-      {
-        mode: "reply_all",
-        label: "Reply all",
-        to: ["replies@example.net", "assistant@example.net"],
-        cc: ["colleague@example.net"],
-      },
+  it("answers everyone visible but the mailbox, its aliases and plus addresses", () => {
+    expect(
+      plan({
+        from: ["anna@example.net"],
+        to: ["sam@example.test", "boris@example.net", "SAM@EXAMPLE.TEST"],
+        cc: [
+          "carol@Example.NET",
+          "billing@example.test",
+          "sam+shop@example.test",
+          "boris@EXAMPLE.net",
+          "anna@example.net",
+        ],
+      })
+    ).toEqual({
+      defaultMode: "reply_all",
+      isGroup: true,
+      participants: [
+        "anna@example.net",
+        "boris@example.net",
+        "carol@example.net",
+      ],
+      actions: [
+        { mode: "reply", label: "Reply", to: ["anna@example.net"], cc: [] },
+        {
+          mode: "reply_all",
+          label: "Reply all",
+          to: ["anna@example.net"],
+          cc: ["boris@example.net", "carol@example.net"],
+        },
+      ],
+    });
+  });
+
+  it("answers Reply-To instead of From", () => {
+    expect(
+      plan({
+        from: ["anna@example.net"],
+        replyTo: ["help@example.net"],
+        to: ["sam@example.test"],
+        cc: ["boris@example.net"],
+      })
+    ).toEqual({
+      defaultMode: "reply_all",
+      isGroup: true,
+      participants: ["anna@example.net", "boris@example.net"],
+      actions: [
+        { mode: "reply", label: "Reply", to: ["help@example.net"], cc: [] },
+        {
+          mode: "reply_all",
+          label: "Reply all",
+          to: ["help@example.net"],
+          cc: ["boris@example.net"],
+        },
+      ],
+    });
+  });
+
+  it("is no group when the only other address is the sender twice", () => {
+    expect(
+      plan({
+        from: ["anna@example.net"],
+        to: ["sam@example.test"],
+        cc: ["anna@EXAMPLE.net"],
+      })
+    ).toEqual({
+      defaultMode: "reply",
+      isGroup: false,
+      participants: ["anna@example.net"],
+      actions: [
+        { mode: "reply", label: "Reply", to: ["anna@example.net"], cc: [] },
+      ],
+    });
+  });
+
+  it("answers mail the mailbox got as a Bcc privately by default", () => {
+    expect(
+      plan({
+        from: ["anna@example.net"],
+        to: ["team@elsewhere.example"],
+        envelopeTo: "catch-all@example.test",
+        cc: ["boris@example.net"],
+      })
+    ).toEqual({
+      defaultMode: "reply",
+      isGroup: false,
+      participants: ["anna@example.net"],
+      actions: [
+        { mode: "reply", label: "Reply", to: ["anna@example.net"], cc: [] },
+        {
+          mode: "reply_all",
+          label: "Reply all",
+          to: ["anna@example.net"],
+          cc: ["team@elsewhere.example", "boris@example.net"],
+        },
+      ],
+    });
+  });
+
+  it("answers a mailing list post to the list, and privately to its author, never to Reply-To", () => {
+    expect(
+      plan({
+        from: ["anna@example.net"],
+        replyTo: ["team@lists.example.net"],
+        to: ["team@lists.example.net"],
+        listId: "team.lists.example.net",
+        listPost: "team@lists.example.net",
+        envelopeTo: "team@lists.example.net",
+      })
+    ).toEqual({
+      defaultMode: "reply_list",
+      isGroup: true,
+      participants: ["anna@example.net", "team@lists.example.net"],
+      actions: [
+        { mode: "reply", label: "Reply", to: ["anna@example.net"], cc: [] },
+        {
+          mode: "reply_list",
+          label: "Reply to list",
+          to: ["team@lists.example.net"],
+          cc: [],
+        },
+      ],
+    });
+  });
+
+  it("answers a list without List-Post privately", () => {
+    expect(
+      plan({
+        from: ["anna@example.net"],
+        to: ["sam@example.test"],
+        listId: "news.example.net",
+      })
+    ).toEqual({
+      defaultMode: "reply",
+      isGroup: true,
+      participants: ["anna@example.net"],
+      actions: [
+        { mode: "reply", label: "Reply", to: ["anna@example.net"], cc: [] },
+      ],
+    });
+  });
+
+  it("continues sent mail to its recipients, each once", () => {
+    expect(
+      plan({
+        direction: "outgoing",
+        bcc: ["hidden@example.net"],
+        from: ["sam@example.test"],
+        to: ["anna@example.net", "sam@example.test"],
+        cc: ["anna@EXAMPLE.NET", "boris@example.net", "billing@example.test"],
+      })
+    ).toEqual({
+      defaultMode: "continue",
+      isGroup: true,
+      participants: ["anna@example.net", "boris@example.net"],
+      actions: [
+        {
+          mode: "continue",
+          label: "Continue",
+          to: ["anna@example.net"],
+          cc: ["boris@example.net"],
+        },
+      ],
+    });
+  });
+
+  it("continues a note to the mailbox at the address originally used", () => {
+    expect(
+      plan({
+        direction: "outgoing",
+        from: ["sam@example.test"],
+        to: ["billing+notes@example.test"],
+      }).actions
+    ).toMatchObject([
+      { mode: "continue", to: ["billing+notes@example.test"], cc: [] },
     ]);
   });
 
-  it("continues an outgoing message with visible recipients only", () => {
-    const plan = buildReplyPlan(["me@example.test"], {
-      ...incoming(),
-      direction: "outgoing",
-      messageIdHeader: "<outgoing@example.test>",
-      transportState: "submitted",
-      fromJson: [address("me@example.test")],
-      toJson: [address("friend@example.net")],
-      ccJson: [address("team@example.net"), address("me@example.test")],
-    });
-
-    expect(plan.actions[0]).toMatchObject({
-      mode: "continue",
-      to: ["friend@example.net"],
-      cc: ["team@example.net"],
-    });
-  });
-
-  it("does not continue an outgoing message until the provider assigns Message-ID", () => {
-    const plan = buildReplyPlan(["me@example.test"], {
-      ...incoming(),
-      direction: "outgoing",
-      messageIdHeader: null,
-      transportState: "unconfirmed",
-      fromJson: [address("me@example.test")],
-      toJson: [address("friend@example.net")],
-    });
-
-    expect(plan.actions).toEqual([]);
-  });
-
-  it("offers List-Post as an explicit mailing-list action", () => {
-    const plan = buildReplyPlan(
-      ["me@example.test"],
-      incoming({
-        listId: "workers-list.example.net",
-        replyToJson: [address("workers-list@example.net")],
-        listPostAddress: "workers-list@example.net",
+  it("offers nothing for sent mail that never went out", () => {
+    expect(
+      plan({
+        direction: "outgoing",
+        from: ["sam@example.test"],
+        to: ["anna@example.net"],
+        submitted: false,
       })
-    );
-
-    expect(plan.defaultMode).toBe("reply_list");
-    expect(plan.actions[0]).toMatchObject({
-      mode: "reply",
-      to: ["sender@example.net"],
-    });
-    expect(plan.actions).toContainEqual({
-      mode: "reply_list",
-      label: "Reply to list",
-      to: ["workers-list@example.net"],
-      cc: [],
-    });
-  });
-
-  it("defaults an undisclosed recipient to a private reply", () => {
-    const plan = buildReplyPlan(
-      ["hidden@example.test"],
-      incoming({
-        toJson: [address("alice@example.net")],
-        ccJson: [address("bob@example.net")],
-      })
-    );
-
-    expect(plan).toMatchObject({
-      defaultMode: "reply",
+    ).toEqual({
+      defaultMode: "continue",
       isGroup: false,
-      participants: ["sender@example.net"],
-    });
-    expect(plan.actions).toContainEqual({
-      mode: "reply_all",
-      label: "Reply all",
-      to: ["sender@example.net"],
-      cc: ["alice@example.net", "bob@example.net"],
-    });
-  });
-
-  it("keeps every address of the mailbox, and plus addresses, out of Reply all", () => {
-    const plan = buildReplyPlan(
-      ["help@example.test", "support@example.test"],
-      incoming({
-        toJson: [
-          address("support@example.test"),
-          address("help@example.test"),
-          address("help+vip@example.test"),
-        ],
-        ccJson: [address("colleague@example.net")],
-      })
-    );
-
-    expect(plan.actions).toContainEqual({
-      mode: "reply_all",
-      label: "Reply all",
-      to: ["sender@example.net"],
-      cc: ["colleague@example.net"],
+      participants: ["anna@example.net"],
+      actions: [],
     });
   });
 });

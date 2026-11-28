@@ -1,23 +1,26 @@
 import {
   Button,
   Checkbox,
+  DelayedFallback,
   Input,
   Skeleton,
+  queryErrorBlocksContent,
   responseJson,
   adminPanelClass,
   AdminPanelBody,
   AdminPanelHeader,
+  AdminQueryError,
 } from "@open-workspace/core/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, LoaderCircle, ShieldBan } from "lucide-react";
-import { useState } from "react";
-import type { FormEvent } from "react";
+import { useController, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 
 import { normalizeBlockPattern } from "../../shared/mail-feedback";
 import { mailApi } from "../lib/mail-api";
+import { adminBlockedSendersQuery } from "../settings/settings-queries";
 
-const BLOCKED_SENDERS_KEY = ["admin-blocked-senders"] as const;
+const BLOCKED_SENDERS_KEY = adminBlockedSendersQuery.queryKey;
 
 function formatDate(value: string | Date) {
   return new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(
@@ -35,11 +38,7 @@ function useWorkspaceBlocks() {
   const invalidate = () =>
     client.invalidateQueries({ queryKey: BLOCKED_SENDERS_KEY });
 
-  const list = useQuery({
-    queryKey: BLOCKED_SENDERS_KEY,
-    queryFn: async () =>
-      responseJson(await mailApi.api.admin["blocked-senders"].$get()),
-  });
+  const list = useQuery(adminBlockedSendersQuery);
 
   const block = useMutation({
     mutationFn: async (input: { pattern: string; moveExisting: boolean }) =>
@@ -85,17 +84,27 @@ function useWorkspaceBlocks() {
 /** Administration → Blocked senders: addresses and domains blocked for every mailbox. */
 export function BlockedSenders() {
   const { list, block, unblock } = useWorkspaceBlocks();
-  const [value, setValue] = useState("");
-  const [moveExisting, setMoveExisting] = useState(true);
-  const pattern = normalizeBlockPattern(value);
+
+  const { control, handleSubmit, register, resetField } = useForm({
+    defaultValues: { value: "", moveExisting: true },
+  });
+
+  const pattern = normalizeBlockPattern(useWatch({ control, name: "value" }));
+
+  const moveExistingField = useController({
+    control,
+    name: "moveExisting",
+  }).field;
+
   const items = list.data?.blockedSenders ?? [];
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-
+  const submit = handleSubmit(({ moveExisting }) => {
     if (!pattern) return;
-    block.mutate({ pattern, moveExisting }, { onSuccess: () => setValue("") });
-  }
+    block.mutate(
+      { pattern, moveExisting },
+      { onSuccess: () => resetField("value") }
+    );
+  });
 
   return (
     <div className="max-w-4xl">
@@ -111,8 +120,7 @@ export function BlockedSenders() {
               <Input
                 aria-label="Address or domain to block for everyone"
                 placeholder="name@example.com or example.com"
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
+                {...register("value")}
               />
               <Button
                 type="submit"
@@ -129,59 +137,71 @@ export function BlockedSenders() {
             </div>
             <label className="text-muted-foreground flex items-center gap-2 text-xs">
               <Checkbox
-                checked={moveExisting}
-                onCheckedChange={(checked) => setMoveExisting(checked === true)}
+                checked={moveExistingField.value}
+                onCheckedChange={(checked) =>
+                  moveExistingField.onChange(checked === true)
+                }
               />
               Also move mail already delivered from it to Spam
             </label>
           </form>
-          {list.isLoading ? (
-            <div className="space-y-2">
-              <Skeleton className="h-12" />
-              <Skeleton className="h-12" />
-            </div>
-          ) : items.length ? (
-            <ul
-              aria-label="Senders blocked for everyone"
-              className="divide-border/70 border-border divide-y rounded-lg border"
-            >
-              {items.map((item) => (
-                <li
-                  key={item.pattern}
-                  className="flex items-center gap-3 px-3.5 py-2.5"
-                >
-                  {item.scope === "domain" ? (
-                    <Building2 className="text-muted-foreground size-4 shrink-0" />
-                  ) : (
-                    <ShieldBan className="text-muted-foreground size-4 shrink-0" />
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">
-                      {item.pattern}
-                    </span>
-                    <span className="text-muted-foreground block truncate text-xs">
-                      {item.scope === "domain" ? "Whole domain" : "Address"}
-                      {" · "}blocked {formatDate(item.createdAt)}
-                      {item.createdByName ? ` by ${item.createdByName}` : ""}
-                    </span>
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Unblock ${item.pattern}`}
-                    disabled={unblock.isPending}
-                    onClick={() => unblock.mutate(item.pattern)}
+          <DelayedFallback
+            pending={list.isPending}
+            fallback={
+              <div className="space-y-2">
+                <Skeleton className="h-12" />
+                <Skeleton className="h-12" />
+              </div>
+            }
+          >
+            {queryErrorBlocksContent(list) ? (
+              <AdminQueryError
+                query={list}
+                message="The blocked senders couldn't be loaded."
+              />
+            ) : items.length ? (
+              <ul
+                aria-label="Senders blocked for everyone"
+                className="divide-border/70 border-border divide-y rounded-lg border"
+              >
+                {items.map((item) => (
+                  <li
+                    key={item.pattern}
+                    className="flex items-center gap-3 px-3.5 py-2.5"
                   >
-                    Unblock
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-muted-foreground py-6 text-center text-sm">
-              No senders are blocked for everyone.
-            </p>
-          )}
+                    {item.scope === "domain" ? (
+                      <Building2 className="text-muted-foreground size-4 shrink-0" />
+                    ) : (
+                      <ShieldBan className="text-muted-foreground size-4 shrink-0" />
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">
+                        {item.pattern}
+                      </span>
+                      <span className="text-muted-foreground block truncate text-xs">
+                        {item.scope === "domain" ? "Whole domain" : "Address"}
+                        {" · "}blocked {formatDate(item.createdAt)}
+                        {item.createdByName ? ` by ${item.createdByName}` : ""}
+                      </span>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Unblock ${item.pattern}`}
+                      disabled={unblock.isPending}
+                      onClick={() => unblock.mutate(item.pattern)}
+                    >
+                      Unblock
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted-foreground py-6 text-center text-sm">
+                No senders are blocked for everyone.
+              </p>
+            )}
+          </DelayedFallback>
         </AdminPanelBody>
       </div>
     </div>

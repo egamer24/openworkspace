@@ -1,11 +1,15 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 
-import { required } from "@open-workspace/core/shared";
+import {
+  MCP_TEST_ORIGIN as origin,
+  mcpAccessToken,
+} from "@open-workspace/core/testing";
 import { z } from "zod";
 
+import { args, jmap } from "./jmap-helpers.ts";
 import { readJson } from "./json.ts";
 import { bootstrapAdmin, firstMailboxId } from "./mail-flow-helpers.ts";
-import { env, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
+import { useFreshWorkspace, worker } from "./workspace.ts";
 
 useFreshWorkspace();
 
@@ -15,7 +19,6 @@ useFreshWorkspace();
  */
 
 let cookie: string;
-let userId: string;
 let mailboxId: string;
 
 function call(path: string, init: RequestInit = {}) {
@@ -76,31 +79,23 @@ const names = (folders: { name: string }[]) =>
 beforeAll(async () => {
   cookie = await bootstrapAdmin();
   mailboxId = await firstMailboxId(cookie);
-  userId = required(
-    await env.DB.prepare(
-      "SELECT user_id FROM mailbox_access WHERE mailbox_id = ?"
-    )
-      .bind(mailboxId)
-      .first<{ user_id: string }>(),
-    "the admin has access to their mailbox"
-  ).user_id;
 });
 
 describe("folder order", () => {
   it("places custom folders among system folders, Inbox first", async () => {
-    // Until someone moves them, system folders come first and new folders go last.
+    // New folders go after Inbox and the folders already there, before Sent.
     const product = await createFolder("Product");
     const decks = await createFolder("Pitch Decks");
     // Drafts follows Sent wherever Sent goes, outside the order.
     expect(names(await listed())).toEqual([
       "Inbox",
+      "Product",
+      "Pitch Decks",
       "Sent",
       "Drafts",
       "Archive",
       "Spam",
       "Trash",
-      "Product",
-      "Pitch Decks",
     ]);
 
     // Product before Trash; Pitch Decks first after Inbox.
@@ -130,27 +125,69 @@ describe("folder order", () => {
       0, 10, 20, 21, 30, 40, 50, 60,
     ]);
 
-    // A folder created afterwards goes to the end, after Trash.
-    await createFolder("Receipts");
-    expect(names(await listed()).slice(-2)).toEqual(["Trash", "Receipts"]);
-
-    // JMAP clients get the same order.
-    const jmap = await mailbox(mailboxId).jmapMailboxes(userId);
-
-    const jmapOrder = [...jmap.mailboxes]
-      .sort((left, right) => left.sortOrder - right.sortOrder)
-      .map((row) => row.name);
-
-    expect(jmapOrder).toEqual([
+    // A folder created afterwards goes after Pitch Decks, before Sent.
+    const receipts = await createFolder("Receipts");
+    expect(names(await listed()).slice(0, 4)).toEqual([
       "Inbox",
       "Pitch Decks",
-      "Sent",
-      "Drafts",
-      "Archive",
-      "Spam",
-      "Product",
-      "Trash",
       "Receipts",
+      "Sent",
+    ]);
+
+    const { accessToken } = await mcpAccessToken(cookie, {
+      resource: `${origin}/jmap`,
+      scope: "mail.read",
+    });
+
+    const accountId = mailboxId;
+
+    const [ordered, customPage, subscribed] = await jmap(accessToken, [
+      [
+        "Mailbox/query",
+        { accountId, sort: [{ property: "sortOrder" }] },
+        "order",
+      ],
+      [
+        "Mailbox/query",
+        {
+          accountId,
+          filter: { hasAnyRole: false },
+          sort: [{ property: "name", isAscending: false }],
+          position: 0,
+          limit: 2,
+        },
+        "custom",
+      ],
+      [
+        "Mailbox/query",
+        { accountId, filter: { hasAnyRole: true, isSubscribed: true } },
+        "system",
+      ],
+    ]);
+
+    expect(args(ordered).ids).toEqual([
+      "inbox",
+      decks,
+      receipts,
+      "sent",
+      "drafts",
+      "archive",
+      "spam",
+      product,
+      "trash",
+    ]);
+    expect(args(customPage)).toMatchObject({
+      ids: [receipts, product],
+      total: 3,
+      position: 0,
+    });
+    expect(args(subscribed).ids).toEqual([
+      "inbox",
+      "sent",
+      "drafts",
+      "archive",
+      "spam",
+      "trash",
     ]);
   });
 

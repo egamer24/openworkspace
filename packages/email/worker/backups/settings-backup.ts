@@ -1,10 +1,9 @@
 import {
+  resolveBackedUpPeople,
   createDb,
   mailboxAddressPredicate,
   mailboxAddressSql,
-  mailboxes,
   normalizeMailboxAddress,
-  users,
 } from "@open-workspace/core/module";
 import type {
   AppEnv,
@@ -13,6 +12,7 @@ import type {
   BackupSnapshot,
   Database,
 } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -20,20 +20,35 @@ import { z } from "zod";
 import { autoReplyAudiences, replyActionModes } from "../../shared/mail";
 import { normalizeBlockPattern } from "../../shared/mail-feedback";
 import {
+  BLOCK_SENDERS_SCOPE,
+  IMPORT_MAIL_SCOPE,
+  MAIL_ORGANIZE_SCOPE,
+  MAIL_SEND_SCOPE,
+} from "../../shared/permissions";
+import {
   blockedSenders,
   mailboxNotificationPreferences,
   signatures,
 } from "../db/schema";
 import { autoReplyImagePrefix } from "../mail/auto-reply";
-import { importedEmailId } from "../mail/import-routes";
+import { importedEmailId } from "../mail/import";
 import { ruleActionSchema, ruleConditionSchema } from "../mail/rules";
+import { storedImageRefSchema } from "../mail/schemas";
 import { signatureImagePrefix } from "../mail/signatures";
 import { draftFileKey } from "../mail/uploads";
 import {
   blocksOwnMailDomain,
   forgetWorkspaceBlockPatterns,
+  mailboxBlockRefused,
 } from "../mail/workspace-safety";
 import { mailboxStub } from "../mailbox";
+import type { BackupDraftKey } from "../mailbox/mailbox-backup";
+import {
+  PART_BYTES,
+  backupFile,
+  backupFileParts,
+  restoreFileParts,
+} from "./file-parts";
 
 /**
  * What a snapshot keeps beside the mail (mail-backup.ts). In each address's
@@ -64,26 +79,28 @@ type Piece = {
   line: PieceLine;
   type: { extension: string; contentType: string };
   bytes: () => Promise<Uint8Array<ArrayBuffer> | null>;
+  largeFile?: { env: Env; key: string; size: number };
 };
 
-function jsonPiece(line: PieceLine, json: string): Piece {
+function jsonPiece(line: PieceLine, json: string) {
   return {
     line,
     type: JSON_OBJECT,
     bytes: () => Promise.resolve(new TextEncoder().encode(json)),
-  };
+  } satisfies Piece;
 }
 
-function filePiece(env: Env, line: PieceLine, key: string): Piece {
+function filePiece(env: Env, line: PieceLine, key: string, size = 0) {
   return {
     line,
     type: FILE_OBJECT,
+    largeFile: size > PART_BYTES ? { env, key, size } : undefined,
     async bytes() {
       const object = await env.MAIL_STORAGE.get(key);
 
       return object ? new Uint8Array(await object.arrayBuffer()) : null;
     },
-  };
+  } satisfies Piece;
 }
 
 /** Each person's id with their primary address, which finds them again after a restore. */
@@ -95,7 +112,8 @@ export async function userRefs(db: Database) {
 
   const addresses = new Map(rows.map((row) => [row.id, row.address]));
 
-  return (id: string): UserRef => ({ id, address: addresses.get(id) ?? null });
+  return (id: string) =>
+    ({ id, address: addresses.get(id) ?? null }) satisfies UserRef;
 }
 
 /** What a mailbox keeps beside its mail, as pieces of the snapshot. */
@@ -107,29 +125,28 @@ export async function mailboxPieces(
 ) {
   const db = createDb(env.DB);
 
-  const [{ drafts, ...settings }, [signature], notifications, ref] =
-    await Promise.all([
-      mailboxStub(env, mailboxId).backupSettings(),
-      db
-        .select({
-          html: signatures.html,
-          text: signatures.text,
-          images: signatures.images,
-          useOnNew: signatures.useOnNew,
-          useOnReply: signatures.useOnReply,
-        })
-        .from(signatures)
-        .where(eq(signatures.mailboxId, mailboxId))
-        .limit(1),
-      db
-        .select({
-          userId: mailboxNotificationPreferences.userId,
-          enabled: mailboxNotificationPreferences.enabled,
-        })
-        .from(mailboxNotificationPreferences)
-        .where(eq(mailboxNotificationPreferences.mailboxId, mailboxId)),
-      refs,
-    ]);
+  const [settings, [signature], notifications, ref] = await Promise.all([
+    mailboxStub(env, mailboxId).backupSettings(),
+    db
+      .select({
+        html: signatures.html,
+        text: signatures.text,
+        images: signatures.images,
+        useOnNew: signatures.useOnNew,
+        useOnReply: signatures.useOnReply,
+      })
+      .from(signatures)
+      .where(eq(signatures.mailboxId, mailboxId))
+      .limit(1),
+    db
+      .select({
+        userId: mailboxNotificationPreferences.userId,
+        enabled: mailboxNotificationPreferences.enabled,
+      })
+      .from(mailboxNotificationPreferences)
+      .where(eq(mailboxNotificationPreferences.mailboxId, mailboxId)),
+    refs,
+  ]);
 
   const kept = {
     ...settings,
@@ -149,28 +166,6 @@ export async function mailboxPieces(
     )
   ) {
     pieces.push(jsonPiece({ kind: "settings" }, JSON.stringify(kept)));
-  }
-
-  for (const draft of drafts) {
-    const user = ref(draft.userId);
-    pieces.push(jsonPiece({ kind: "draft", user }, JSON.stringify(draft)));
-
-    for (const file of draft.attachments) {
-      pieces.push(
-        filePiece(
-          env,
-          {
-            kind: "file",
-            target: "draft",
-            user,
-            name: file.uploadId,
-            filename: file.filename,
-            contentType: file.contentType,
-          },
-          file.r2Key
-        )
-      );
-    }
   }
 
   const autoReplyImages = new Map(
@@ -211,6 +206,68 @@ export async function mailboxPieces(
   }
 
   return pieces;
+}
+
+/** Each draft and its files go in the same batch, in restore order. */
+export async function writeMailboxDrafts(
+  env: Env,
+  snapshot: BackupSnapshot,
+  mailbox: { id: string; address: string },
+  refs: ReturnType<typeof userRefs>,
+  after: BackupDraftKey | null,
+  budget: number,
+  fullBudget: number
+) {
+  const stub = mailboxStub(env, mailbox.id);
+  const ref = await refs;
+  let stored = 0;
+  let last = after;
+
+  while (stored < budget) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each page starts after the last written draft
+    const page = await stub.listBackupDrafts(last);
+
+    if (!page.length) return { stored, more: false, last };
+
+    for (const draft of page) {
+      const user = ref(draft.userId);
+
+      const pieces: Piece[] = [
+        jsonPiece({ kind: "draft", user }, JSON.stringify(draft)),
+      ];
+
+      for (const file of draft.attachments) {
+        pieces.push(
+          filePiece(
+            env,
+            {
+              kind: "file",
+              target: "draft",
+              user,
+              name: file.uploadId,
+              filename: file.filename,
+              contentType: file.contentType,
+            },
+            file.r2Key,
+            file.size
+          )
+        );
+      }
+
+      const cost = pieces.reduce((sum, piece) => sum + pieceCost(piece), 0);
+
+      if (cost > budget - stored && budget - stored < fullBudget) {
+        return { stored, more: true, last };
+      }
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- write this draft and its files before advancing the cursor
+      await writePieces(snapshot, mailbox.address, pieces, 0, cost);
+      stored += cost;
+      last = { userId: draft.userId, id: draft.id };
+    }
+  }
+
+  return { stored, more: true, last };
 }
 
 /** The workspace's blocked senders and people's signatures, as pieces. */
@@ -267,13 +324,14 @@ export async function workspacePieces(env: Env) {
   ];
 }
 
+function pieceCost(piece: Piece) {
+  return piece.largeFile ? Math.ceil(piece.largeFile.size / PART_BYTES) : 1;
+}
+
 /**
  * Stores and writes up to `limit` pieces from `skip` on (each about 3
  * subrequests, as a new message), and resolves to how many it took and
  * where the next batch starts, or null after the last.
- * ponytail: pieces are counted by position, so a draft saved or deleted
- * between two batches of one mailbox can shift one piece into the next
- * snapshot; drafts change rarely enough mid-run.
  */
 export async function writePieces(
   snapshot: BackupSnapshot,
@@ -284,10 +342,30 @@ export async function writePieces(
 ) {
   const lines: PieceLine[] = [];
 
-  for (const piece of pieces.slice(skip, skip + limit)) {
+  let stored = 0;
+  let next = skip;
+
+  for (const piece of pieces.slice(skip)) {
+    const cost = pieceCost(piece);
+
+    if (limit <= 0 || (stored > 0 && stored + cost > limit)) break;
+    next++;
+    stored += cost;
     const label = `${folder} ${piece.line.kind} ${"name" in piece.line ? piece.line.name : ""}`;
 
     try {
+      if (piece.largeFile && piece.line.kind === "file") {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- bound concurrent reads for this batch
+        const file = await backupFileParts(
+          piece.largeFile.env.MAIL_STORAGE,
+          piece.largeFile.key,
+          snapshot
+        );
+
+        lines.push({ ...piece.line, file });
+        continue;
+      }
+
       // oxlint-disable-next-line eslint/no-await-in-loop -- one file in memory at a time
       const bytes = await piece.bytes();
 
@@ -310,10 +388,9 @@ export async function writePieces(
   }
 
   if (lines.length) snapshot.writeLines(folder, lines);
-  const next = skip + limit;
 
   return {
-    stored: Math.min(limit, Math.max(0, pieces.length - skip)),
+    stored,
     next: next < pieces.length ? next : null,
   };
 }
@@ -333,38 +410,16 @@ export async function mailboxAt(env: Env, folder: string) {
   return mailbox ?? null;
 }
 
-/** The person here: the owner of their primary address, else by id. */
-async function personHere(db: Database, ref: UserRef) {
-  if (ref.address) {
-    const [owner] = await db
-      .select({ id: mailboxes.ownerUserId })
-      .from(mailboxes)
-      .where(
-        and(
-          mailboxAddressPredicate(normalizeMailboxAddress(ref.address)),
-          eq(mailboxes.isPrimary, true)
-        )
-      )
-      .limit(1);
-
-    if (owner?.id) return owner.id;
-  }
-
-  const [user] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.id, ref.id))
-    .limit(1);
-
-  return user?.id ?? null;
-}
-
 const id = z.string().min(1).max(200);
 
 /** A content or upload id, the last part of an R2 key. */
 const keyName = id.regex(/^[^/\\]+$/u).refine((name) => !/^\.\.?$/u.test(name));
 
-const userRef = z.object({ id, address: z.string().max(320).nullable() });
+export const userRef = z.object({
+  id,
+  address: z.string().max(320).nullable(),
+});
+
 const date = z.coerce.date();
 
 const richImage = z.object({
@@ -455,6 +510,9 @@ const draftObject = z.object({
   id,
   kind: z.enum(["compose", "reply", "forward"]),
   sourceEmailId: id.nullable(),
+  forwardedFiles: z.array(z.string()).nullable().default(null),
+  /** The Message-ID of the message replied to or forwarded (snapshots from 0.4.0 lack it). */
+  sourceMessageId: z.string().max(998).nullable().default(null),
   conversationId: id.nullable(),
   replyMode: z.enum(replyActionModes).nullable(),
   to: z.array(z.string().max(998)),
@@ -465,10 +523,11 @@ const draftObject = z.object({
   bodyText: z.string(),
   bodyHtml: z.string().nullable(),
   editorHtml: z.string().nullable(),
-  // A signature image's draft copy comes back as an ordinary inline image.
+  // The editor HTML refers to the copied signature image by its original owner and CID.
   attachments: z.array(
     z.object({
       assetId: id,
+      storedImage: storedImageRefSchema.optional(),
       uploadId: keyName,
       disposition: z.enum(["attachment", "inline"]),
       contentId: z.string().max(998).nullable(),
@@ -493,6 +552,7 @@ const pieceLine = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("file"),
     target: z.enum(["draft", "auto-reply", "signature"]),
+    file: backupFile.optional(),
     user: userRef.optional(),
     name: keyName,
     filename: z.string().max(255).optional(),
@@ -508,14 +568,74 @@ function parseObject<T>(schema: z.ZodType<T>, object: Uint8Array) {
   }
 }
 
-const restored = (changed: boolean): BackupRestoreResult => ({
-  status: changed ? "restored" : "exists",
-});
+/** Writing into any mailbox, as importing does, with what its own route asks. */
+const anyMailbox = (scope: string) => [IMPORT_MAIL_SCOPE, scope];
 
-const skipped = (reason: string): BackupRestoreResult => ({
-  status: "skipped",
-  reason,
-});
+/** A team address's signature: Administration → Teams. */
+const TEAMS_SCOPE = "admin.teams";
+
+/**
+ * The scopes restoring a piece needs: those of the routes that write what
+ * it holds, and `admin.import_mail` for anyone's mailbox, as only importing
+ * may write there. Folders, rules, the auto-reply, AI instructions, sender
+ * choices, people's signatures and notification choices: `mail.organize`;
+ * drafts and their files: `mail.send`; a team address's signature:
+ * `admin.teams`; the workspace's blocked senders: `admin.blocked_senders`.
+ * Null for a line that is no piece (a message).
+ */
+export function pieceScopes({ line, object }: BackupRestoreItem) {
+  const piece = pieceLine.safeParse(line).data;
+
+  if (!piece) return null;
+
+  switch (piece.kind) {
+    case "draft": {
+      return anyMailbox(MAIL_SEND_SCOPE);
+    }
+
+    case "file": {
+      if (piece.target === "draft") return anyMailbox(MAIL_SEND_SCOPE);
+
+      return piece.target === "signature" && !piece.user
+        ? [TEAMS_SCOPE]
+        : anyMailbox(MAIL_ORGANIZE_SCOPE);
+    }
+
+    case "settings": {
+      const data = object && parseObject(settingsObject, object);
+
+      return [
+        ...anyMailbox(MAIL_ORGANIZE_SCOPE),
+        ...(data?.signature ? [TEAMS_SCOPE] : []),
+      ];
+    }
+
+    case "workspace": {
+      const data = object && parseObject(workspaceObject, object);
+
+      return [
+        ...(data?.blockedSenders.length ? [BLOCK_SENDERS_SCOPE] : []),
+        ...(data?.signatures.length ? anyMailbox(MAIL_ORGANIZE_SCOPE) : []),
+      ];
+    }
+
+    default: {
+      const unexpected: never = piece;
+      throw new Error(`Unknown backup piece ${JSON.stringify(unexpected)}`);
+    }
+  }
+}
+
+const restored = (changed: boolean) =>
+  ({
+    status: changed ? "restored" : "exists",
+  }) satisfies BackupRestoreResult;
+
+const skipped = (reason: string) =>
+  ({
+    status: "skipped",
+    reason,
+  }) satisfies BackupRestoreResult;
 
 /**
  * Puts a piece back; what exists is left as it is. Null for a line that
@@ -524,12 +644,15 @@ const skipped = (reason: string): BackupRestoreResult => ({
 export async function restorePiece(
   c: Context<AppEnv>,
   { folder, line, object }: BackupRestoreItem
-): Promise<BackupRestoreResult | null> {
+) {
   const piece = pieceLine.safeParse(line).data;
 
   if (!piece) return null;
 
-  if (!object) return skipped("missing");
+  if (!object && !(piece.kind === "file" && piece.file)) {
+    return skipped("missing");
+  }
+
   const { env } = c;
   const db = createDb(env.DB);
 
@@ -540,15 +663,18 @@ export async function restorePiece(
     return skipped(`no mailbox ${folder}`);
   }
 
-  const owner =
-    "user" in piece && piece.user ? await personHere(db, piece.user) : null;
+  const person = "user" in piece ? piece.user : undefined;
 
-  if ("user" in piece && piece.user && !owner) {
+  const owner = person
+    ? (await resolveBackedUpPeople(db, [person])).get(person)
+    : null;
+
+  if (person && !owner) {
     return skipped("no such person");
   }
 
   if (piece.kind === "workspace") {
-    const data = parseObject(workspaceObject, object);
+    const data = object && parseObject(workspaceObject, object);
 
     if (!data) return skipped("damaged");
     const actor = c.get("user").id;
@@ -574,9 +700,14 @@ export async function restorePiece(
 
     if (blocks.flat().length) forgetWorkspaceBlockPatterns();
 
+    const people = await resolveBackedUpPeople(
+      db,
+      data.signatures.map(({ user }) => user)
+    );
+
     const added = await Promise.all(
-      data.signatures.map(async ({ user, ...row }) => {
-        const userId = await personHere(db, user);
+      data.signatures.map(({ user, ...row }) => {
+        const userId = people.get(user);
 
         return userId
           ? db
@@ -607,14 +738,34 @@ export async function restorePiece(
     if (!prefix) return skipped("no owner");
     const target = `${prefix}${piece.name}`;
 
+    // Keep a dependent file retryable if its draft was skipped or failed.
+    if (
+      piece.target === "draft" &&
+      mailbox &&
+      owner &&
+      !(await mailboxStub(env, mailbox.id).holdsDraftFile(owner, target))
+    ) {
+      return skipped("no draft holds this file");
+    }
+
     if (await env.MAIL_STORAGE.head(target)) return restored(false);
 
-    await env.MAIL_STORAGE.put(target, object, {
+    const options = {
       httpMetadata: { contentType: piece.contentType },
       customMetadata: piece.filename
         ? { filename: piece.filename, contentType: piece.contentType }
         : undefined,
-    });
+    };
+
+    if (piece.file) {
+      await restoreFileParts(
+        env.MAIL_STORAGE,
+        c.get("user").id,
+        target,
+        piece.file,
+        options
+      );
+    } else if (object) await env.MAIL_STORAGE.put(target, object, options);
 
     // A draft's file goes again unless a draft holds it: its draft line
     // comes first, so a draft that was skipped (the drafts limit, one already
@@ -630,36 +781,59 @@ export async function restorePiece(
   const stub = mailboxStub(env, mailbox.id);
 
   if (piece.kind === "draft") {
-    const draft = parseObject(draftObject, object);
+    const draft = object && parseObject(draftObject, object);
 
     if (!draft || !owner) return skipped("damaged");
+    const { sourceMessageId, forwardedFiles, ...input } = draft;
 
     const status = await stub.restoreDraft(
       owner,
       {
-        ...draft,
-        attachments: draft.attachments.map((file) => ({
+        ...input,
+        forwardedAttachmentIds: null,
+        attachments: input.attachments.map((file) => ({
           ...file,
           r2Key: draftFileKey(mailbox.id, owner, file.uploadId),
         })),
       },
-      draft.sourceEmailId
-        ? await importedEmailId(`backup:${draft.sourceEmailId}`)
-        : null
+      {
+        id: input.sourceEmailId
+          ? await importedEmailId(`backup:${input.sourceEmailId}`)
+          : null,
+        messageId: sourceMessageId,
+        forwardedFiles,
+      }
     );
+
+    if (status === "replyExists") {
+      return skipped("conversation already has a reply draft");
+    }
 
     return status === "limit"
       ? skipped("drafts limit")
       : restored(status === "saved");
   }
 
-  const data = parseObject(settingsObject, object);
+  const data = object && parseObject(settingsObject, object);
 
   if (!data) return skipped("damaged");
   const { signature: own, notifications, ...settings } = data;
 
-  const [changed, kept, choices] = await Promise.all([
-    stub.restoreSettings(settings),
+  const people = await resolveBackedUpPeople(
+    db,
+    notifications.map(({ user }) => user)
+  );
+
+  const [mailboxSettings, kept, choices] = await Promise.all([
+    stub.restoreSettings({
+      ...settings,
+      // As the mailbox's screen: never a block it may not hold.
+      senders: settings.senders.filter(
+        (sender) =>
+          !sender.blockedAt ||
+          !mailboxBlockRefused(mailbox.address, sender.address)
+      ),
+    }),
     own
       ? db
           .insert(signatures)
@@ -668,8 +842,8 @@ export async function restorePiece(
           .returning({ mailboxId: signatures.mailboxId })
       : [],
     Promise.all(
-      notifications.map(async ({ user, enabled }) => {
-        const userId = await personHere(db, user);
+      notifications.map(({ user, enabled }) => {
+        const userId = people.get(user);
 
         return userId
           ? db
@@ -682,5 +856,11 @@ export async function restorePiece(
     ),
   ]);
 
-  return restored(changed || kept.length > 0 || choices.flat().length > 0);
+  if (mailboxSettings.skipped.length) {
+    return skipped(mailboxSettings.skipped.join(", "));
+  }
+
+  return restored(
+    mailboxSettings.changed || kept.length > 0 || choices.flat().length > 0
+  );
 }

@@ -1,13 +1,15 @@
 import type { AppEnv, WorkspaceModule } from "@open-workspace/core/module";
-import { can, timed } from "@open-workspace/core/module";
+import { timed } from "@open-workspace/core/module";
 import type { Context } from "hono";
 import { z } from "zod";
 
+import { DRAFTS_FOLDER_ID } from "../../shared/folder-order";
 import { CONVERSATION_PAGE_SIZE } from "../../shared/mail";
 import { parseMailPath } from "../../shared/mail-path";
 import { mailboxStub } from "../mailbox";
 import { mailboxListRowSchema, sessionMailboxListQuery } from "./access";
 import type { MailboxListRow } from "./access";
+import { mailboxDraftSenders } from "./draft-sender";
 import {
   conversationPageView,
   folderListView,
@@ -47,20 +49,24 @@ async function loadMailBootstrap(
   const { mailboxId, folder } = startupLocation(input.pathname, rows);
   const access = rows.find((row) => row.id === mailboxId);
 
-  const manageTeams = can(c, "manage_teams");
+  if (!access) return { ...mailboxListView(c, rows), mailbox: null };
 
-  if (!access) return { ...mailboxListView(rows, manageTeams), mailbox: null };
+  const senders =
+    folder === DRAFTS_FOLDER_ID
+      ? await mailboxDraftSenders(c.env.DB, access)
+      : undefined;
 
   const view = await timed(c, "do", "startup", () =>
     mailboxStub(c.env, access.id).startupView(
       c.get("user").id,
       folder,
-      CONVERSATION_PAGE_SIZE
+      CONVERSATION_PAGE_SIZE,
+      senders
     )
   );
 
   return {
-    ...mailboxListView(rows, manageTeams),
+    ...mailboxListView(c, rows),
     mailbox: {
       id: access.id,
       folder,

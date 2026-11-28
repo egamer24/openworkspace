@@ -1,6 +1,6 @@
-const SKIP_TEXT_IN = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+const SKIP_TEXT_IN = "script, style, noscript, template, [data-mail-quote]";
 
-function textNodes(root: Node): Text[] {
+function textNodes(root: Node) {
   const nodes: Text[] = [];
 
   function visit(node: Node) {
@@ -10,7 +10,7 @@ function textNodes(root: Node): Text[] {
       return;
     }
 
-    if (node instanceof Element && SKIP_TEXT_IN.has(node.tagName)) return;
+    if (node instanceof Element && node.matches(SKIP_TEXT_IN)) return;
 
     for (const child of Array.from(node.childNodes)) visit(child);
   }

@@ -27,7 +27,7 @@ import { deleteMailboxStorage } from "./mail/mailbox-deletion";
 import { consumeOfficePreviews } from "./mail/office-preview-queue";
 import {
   consumePushNotifications,
-  deleteSessionPushSubscriptions,
+  deleteEndedSessionPushSubscriptions,
   deleteUserPushSubscriptions,
   pushNotificationRoutes,
 } from "./mail/push-notifications";
@@ -66,7 +66,7 @@ export type MailAppType = typeof mailBrowserApi;
  * and push. `Email()` in alchemy.run.ts puts it in the generated Worker
  * entry, which also exports `MailboxDO` and `OfficePreviewContainer`.
  */
-export function email(): WorkspaceModule {
+export function email() {
   return {
     name: EMAIL_MODULE,
     accountApi: mailAccountApi,
@@ -99,9 +99,9 @@ export function email(): WorkspaceModule {
         ]);
       },
       mailboxDeleted: deleteMailboxStorage,
-      sessionRevoked: deleteSessionPushSubscriptions,
+      sessionsEnded: deleteEndedSessionPushSubscriptions,
       sessionsRevoked: deleteUserPushSubscriptions,
       seedDemo: (env) => seedEmailDemo(env),
     },
-  };
+  } satisfies WorkspaceModule;
 }

@@ -1,17 +1,13 @@
-import {
-  createDb,
-  mailboxes,
-  users,
-  normalizeMailboxAddress,
-} from "@open-workspace/core/module";
+import { createDb, normalizeMailboxAddress } from "@open-workspace/core/module";
+import { mailboxes, users } from "@open-workspace/core/schema";
+import { isAliasTarget } from "@open-workspace/core/shared";
 import type { MailboxDelivery } from "@open-workspace/core/shared";
 import { and, eq, inArray, or } from "drizzle-orm";
 
 import { headerValues } from "../../shared/mail-headers";
-import { workspaceBlockFor } from "../mailbox/senders";
 import { parseInboundAuthentication } from "./auth-headers";
-import { rawHeaderText } from "./inbound";
-import { workspaceBlockPatterns } from "./workspace-safety";
+import { rawFromAddress, rawHeaderText } from "./inbound";
+import { screenSender } from "./workspace-safety";
 
 // Same header and limit as mailbox rules, so either kind of forward counts
 // the other's hops.
@@ -71,6 +67,7 @@ export function pickAddress<Row extends AddressRow>(
 const routeColumns = {
   id: mailboxes.id,
   localPart: mailboxes.localPart,
+  domain: mailboxes.domain,
   catchAll: mailboxes.catchAll,
   teamId: mailboxes.teamId,
   delivery: mailboxes.delivery,
@@ -81,6 +78,7 @@ const routeColumns = {
 };
 
 type RouteRow = AddressRow & {
+  domain: string;
   teamId: string | null;
   listPosting: (typeof mailboxes.$inferSelect)["listPosting"];
 };
@@ -94,10 +92,7 @@ export type InboundRoute =
  * base, or its domain's catch-all; an alias delivers into its mailbox. Null
  * rejects it. One query, plus one for an alias's mailbox.
  */
-export async function resolveInboundRoute(
-  db: D1Database,
-  address: string
-): Promise<InboundRoute | null> {
+export async function resolveInboundRoute(db: D1Database, address: string) {
   const recipient = normalizeMailboxAddress(address);
   const at = recipient.lastIndexOf("@");
   const localPart = recipient.slice(0, at);
@@ -137,10 +132,12 @@ export async function resolveInboundRoute(
       kind: "forward",
       id: row.id,
       forwardTo: owner?.status === "disabled" ? [] : (row.forwardTo ?? []),
-    };
+    } satisfies InboundRoute;
   }
 
-  if (row.delivery !== "alias") return { kind: "mailbox", mailbox: row };
+  if (row.delivery !== "alias") {
+    return { kind: "mailbox", mailbox: row } satisfies InboundRoute;
+  }
 
   if (!row.aliasOf) return null;
 
@@ -150,8 +147,8 @@ export async function resolveInboundRoute(
     .where(eq(mailboxes.id, row.aliasOf))
     .limit(1);
 
-  return target && (target.delivery === "inbox" || target.delivery === "list")
-    ? { kind: "mailbox", mailbox: target }
+  return target && isAliasTarget(target.delivery)
+    ? ({ kind: "mailbox", mailbox: target } satisfies InboundRoute)
     : null;
 }
 
@@ -169,27 +166,15 @@ async function forwardRefusal(
   db: D1Database,
   message: { from: string },
   raw: ArrayBuffer
-): Promise<{ reason: string; bounce: boolean } | null> {
+) {
   if (forwardHops(raw) >= MAX_FORWARD_HOPS) {
     return { reason: "forwarded too many times", bounce: false };
   }
 
   const headers = rawHeaderText(raw);
+  const from = await rawFromAddress(raw);
 
-  // ponytail: the last address in the From header, enough for a block
-  // lookup; delivery parses it fully with postal-mime later.
-  const from =
-    /([^\s<>",;:]+@[^\s<>",;:]+)>?\s*$/u.exec(
-      headerValues(headers, "from")[0] ?? ""
-    )?.[1] ?? null;
-
-  const blocks = await workspaceBlockPatterns(db);
-
-  if (
-    [message.from, from].some(
-      (address) => address && workspaceBlockFor(address, blocks)
-    )
-  ) {
+  if (await screenSender(db, { from, envelopeFrom: message.from })) {
     return { reason: "blocked sender", bounce: false };
   }
 

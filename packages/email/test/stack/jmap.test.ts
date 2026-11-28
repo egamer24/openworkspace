@@ -6,8 +6,23 @@ import {
   MCP_TEST_ORIGIN,
   mcpAccessToken,
 } from "@open-workspace/core/testing";
+import { MAX_COMPOSER_ATTACHMENT_BYTES } from "@open-workspace/email/shared/mail.ts";
+import {
+  composerUploadFinalKey,
+  composerUploadMetaKey,
+} from "@open-workspace/email/worker/mail/uploads.ts";
+import PostalMime from "postal-mime";
 import { z } from "zod";
 
+import {
+  args,
+  downloadPart,
+  firstPart,
+  getResult,
+  jmap,
+  result,
+} from "./jmap-helpers.ts";
+import type { MethodCall } from "./jmap-helpers.ts";
 import { jsonValue, readJson } from "./json.ts";
 import type { JsonValue } from "./json.ts";
 import { pollUntil } from "./poll.ts";
@@ -16,18 +31,6 @@ import { env, hooks, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
 useFreshWorkspace();
 
 const origin = MCP_TEST_ORIGIN;
-
-/** A JMAP method call or response: name, arguments, call id. */
-type MethodCall = [name: string, args: Record<string, JsonValue>, id: string];
-
-const invocation = z.tuple([z.string(), z.looseObject({}), z.string()]);
-
-type Invocation = z.output<typeof invocation>;
-
-const jmapResponse = z.object({ methodResponses: z.array(invocation) });
-
-/** A /get answer: the objects found. */
-const getResult = z.looseObject({ list: z.array(z.looseObject({})) });
 
 /** An object that could not be created, updated or destroyed, and why. */
 const setError = z.looseObject({ type: z.string() });
@@ -51,19 +54,6 @@ const submissionSetResult = z.looseObject({
 /** What the push service is sent: a verification (with its code) or a state change. */
 const pushBody = z.looseObject({ verificationCode: z.string().optional() });
 
-/** The arguments of a method response, which the test expects to be there, parsed with `schema`. */
-function result<S extends z.ZodType>(
-  response: Invocation | undefined,
-  schema: S
-): z.output<S> {
-  return schema.parse(required(response, "a method response")[1]);
-}
-
-/** The arguments of a method response the test expects to be there. */
-function args(response: Invocation | undefined) {
-  return required(response, "a method response")[1];
-}
-
 /** The `name=value` pair of the session cookie a mock sign-in sets. */
 function sessionCookie(response: Response) {
   const [cookie] = required(
@@ -72,32 +62,6 @@ function sessionCookie(response: Response) {
   ).split(";", 1);
 
   return required(cookie, "Set-Cookie starts with name=value");
-}
-
-async function jmap(token: string, methodCalls: MethodCall[]) {
-  const response = await worker.fetch(
-    new Request(`${origin}/jmap/api`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        using: [
-          "urn:ietf:params:jmap:core",
-          "urn:ietf:params:jmap:mail",
-          "urn:ietf:params:jmap:submission",
-        ],
-        methodCalls,
-      }),
-    })
-  );
-
-  const body = jsonValue.parse(await response.json());
-
-  expect(response.status, JSON.stringify(body)).toBe(200);
-
-  return jmapResponse.parse(body).methodResponses;
 }
 
 describe("JMAP", () => {
@@ -176,7 +140,29 @@ describe("JMAP", () => {
     });
     expect(session.apiUrl).toBe(`${origin}/jmap/api`);
 
+    const [page, last, children, emptyPage] = await jmap(accessToken, [
+      [
+        "Mailbox/query",
+        { accountId, filter: { parentId: null }, position: 1, limit: 1 },
+        "page",
+      ],
+      ["Mailbox/query", { accountId, position: -1 }, "last"],
+      [
+        "Mailbox/query",
+        { accountId, filter: { parentId: "inbox" } },
+        "children",
+      ],
+      ["Mailbox/query", { accountId, limit: 0 }, "empty"],
+    ]);
+
+    expect(args(page)).toMatchObject({ ids: ["sent"], position: 1, total: 6 });
+    expect(args(last)).toMatchObject({ ids: ["trash"], position: 5 });
+    expect(args(children)).toMatchObject({ ids: [], total: 0 });
+    expect(args(emptyPage)).toMatchObject({ ids: [], total: 6 });
+
     const rawKey = `mailboxes/${accountId}/raw/jmap.eml`;
+    const htmlKey = `mailboxes/${accountId}/messages/msg_jmap_1/body.html`;
+    await env.MAIL_STORAGE.put(htmlKey, "<p>План</p>");
     await env.MAIL_STORAGE.put(
       rawKey,
       "Subject: Quarterly plan\r\n\r\nThe plan is attached."
@@ -193,17 +179,22 @@ describe("JMAP", () => {
           subject: "Quarterly plan",
           preview: "The plan is attached.",
           bodyText: "The plan is attached.",
+          // What follows the first quote, which the parser keeps apart.
+          quotedText:
+            "On Mon, Bob wrote:\n> Can you send the quarterly figures?",
           timelineAt: new Date("2026-10-30T10:00:00Z"),
           transportState: "received",
           rawMimeR2Key: rawKey,
+          bodyHtmlR2Key: htmlKey,
         },
         {
           id: "msg_jmap_2",
           conversationId: "conv_other",
           direction: "incoming",
-          fromJson: [{ address: "bob@example.net", name: null }],
-          toJson: [{ address: "jay@example.test", name: null }],
-          subject: "Lunch",
+          fromJson: [{ address: "bob@example.net", name: "Иван" }],
+          toJson: [{ address: "jay@example.test", name: "Ольга" }],
+          ccJson: [{ address: "copy@example.net", name: null }],
+          subject: "Годовой Отчёт",
           bodyText: "Tomorrow?",
           timelineAt: new Date("2026-10-31T10:00:00Z"),
           transportState: "received",
@@ -211,13 +202,31 @@ describe("JMAP", () => {
       ]
     );
 
-    const [mailboxes, query, emails] = await jmap(accessToken, [
+    const headerQuery = (filter: Record<string, string>, callId: string) =>
+      ["Email/query", { accountId, filter }, callId] satisfies MethodCall;
+
+    const [match, copy, jsonKey, infix] = await jmap(accessToken, [
+      headerQuery({ subject: "отч", from: "иван", to: "ольга" }, "headers"),
+      headerQuery({ subject: "отч", to: "copy@example.net" }, "cc"),
+      headerQuery({ subject: "отч", from: "address" }, "json"),
+      headerQuery({ subject: "чёт" }, "infix"),
+    ]);
+
+    expect(args(match).ids).toEqual(["msg_jmap_2"]);
+
+    for (const response of [copy, jsonKey, infix]) {
+      expect(args(response).ids).toEqual([]);
+    }
+
+    const [mailboxes, query, emails, names, unread] = await jmap(accessToken, [
       ["Mailbox/get", { accountId, ids: null }, "m"],
       [
         "Email/query",
         {
           accountId,
-          filter: { inMailbox: "inbox", text: "plan" },
+          calculateTotal: true,
+          // Found below the quote, by the start of a word, as in the app.
+          filter: { inMailbox: "inbox", text: "figur" },
           sort: [{ property: "receivedAt" }],
         },
         "q",
@@ -235,10 +244,21 @@ describe("JMAP", () => {
             "threadId",
             "bodyValues",
             "textBody",
+            "htmlBody",
           ],
           fetchTextBodyValues: true,
         },
         "g",
+      ],
+      [
+        "Mailbox/get",
+        { accountId, ids: ["spam"], properties: ["name", "role"] },
+        "names",
+      ],
+      [
+        "Mailbox/get",
+        { accountId, ids: ["inbox"], properties: ["unreadEmails"] },
+        "unread",
       ],
     ]);
 
@@ -251,6 +271,12 @@ describe("JMAP", () => {
       totalEmails: 2,
       unreadEmails: 2,
     });
+    expect(result(names, getResult).list).toEqual([
+      { id: "spam", name: "Spam", role: "junk" },
+    ]);
+    expect(result(unread, getResult).list).toEqual([
+      { id: "inbox", unreadEmails: 2 },
+    ]);
     expect(args(query)).toMatchObject({ ids: ["msg_jmap_1"], total: 1 });
     expect(result(emails, getResult).list[0]).toMatchObject({
       id: "msg_jmap_1",
@@ -259,7 +285,70 @@ describe("JMAP", () => {
       mailboxIds: { inbox: true },
       keywords: {},
       threadId: "conv_jmap",
-      bodyValues: { text: { value: "The plan is attached." } },
+      bodyValues: {
+        text: {
+          value:
+            "The plan is attached.\n\nOn Mon, Bob wrote:\n> Can you send the quarterly figures?",
+        },
+      },
+    });
+
+    const message = required(
+      result(emails, getResult).list[0],
+      "message with body parts"
+    );
+
+    expect(
+      await downloadPart(
+        accessToken,
+        accountId,
+        firstPart.parse(message.textBody)
+      )
+    ).toBe(
+      "The plan is attached.\n\nOn Mon, Bob wrote:\n> Can you send the quarterly figures?"
+    );
+    expect(
+      await downloadPart(
+        accessToken,
+        accountId,
+        firstPart.parse(message.htmlBody)
+      )
+    ).toBe("<p>План</p>");
+
+    const [limited, whole] = await jmap(accessToken, [
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: ["msg_jmap_1"],
+          properties: ["bodyStructure", "bodyValues"],
+          fetchHTMLBodyValues: true,
+          maxBodyValueBytes: 6,
+        },
+        "limited",
+      ],
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: ["msg_jmap_1"],
+          properties: ["bodyValues"],
+          fetchAllBodyValues: true,
+          maxBodyValueBytes: 512,
+        },
+        "whole",
+      ],
+    ]);
+
+    expect(result(limited, getResult).list[0]).toMatchObject({
+      bodyStructure: {
+        type: "multipart/alternative",
+        subParts: [{ partId: "text" }, { partId: "html", size: 15 }],
+      },
+      bodyValues: { html: { value: "<p>П", isTruncated: true } },
+    });
+    expect(result(whole, getResult).list[0]).toMatchObject({
+      bodyValues: { html: { value: "<p>План</p>", isTruncated: false } },
     });
 
     const [set, after, thread] = await jmap(accessToken, [
@@ -268,7 +357,11 @@ describe("JMAP", () => {
         {
           accountId,
           update: {
-            msg_jmap_1: { "keywords/$seen": true, "mailboxIds/archive": true },
+            msg_jmap_1: {
+              "keywords/$seen": true,
+              "mailboxIds/inbox": null,
+              "mailboxIds/archive": true,
+            },
           },
         },
         "s",
@@ -319,34 +412,87 @@ describe("JMAP", () => {
 
     expect(await download.text()).toContain("Quarterly plan");
 
-    const [identities, created, submitted, implicit] = await jmap(accessToken, [
-      ["Identity/get", { accountId }, "i"],
+    const body = {
+      to: [{ email: "ada@example.net" }],
+      bodyValues: { a: { value: "first" }, b: { value: "second" } },
+      textBody: [{ partId: "a" }],
+    };
+
+    const [invalid] = await jmap(accessToken, [
       [
         "Email/set",
         {
           accountId,
           create: {
-            draft: {
-              mailboxIds: { drafts: true },
-              to: [{ email: "ada@example.net" }],
-              subject: "Re: Quarterly plan",
-              bodyValues: { body: { value: "Looks good." } },
-              textBody: [{ partId: "body", type: "text/plain" }],
-            },
+            archive: { ...body, mailboxIds: { archive: true } },
+            mixed: { ...body, mailboxIds: { drafts: true, archive: true } },
+            parts: { ...body, textBody: [{ partId: "a" }, { partId: "b" }] },
+            missing: { ...body, htmlBody: [{ partId: "missing" }] },
           },
         },
-        "c",
-      ],
-      [
-        "EmailSubmission/set",
-        {
-          accountId,
-          create: { send: { identityId: accountId, emailId: "#draft" } },
-          onSuccessDestroyEmail: ["#send"],
-        },
-        "x",
+        "invalid",
       ],
     ]);
+
+    expect(result(invalid, setResult).notCreated).toMatchObject({
+      archive: { type: "invalidProperties", properties: ["mailboxIds"] },
+      mixed: { type: "invalidProperties", properties: ["mailboxIds"] },
+      parts: { type: "invalidProperties", properties: ["textBody"] },
+      missing: { type: "invalidProperties", properties: ["htmlBody"] },
+    });
+
+    const [identities, created, foundDraft, draftPreview, submitted, implicit] =
+      await jmap(accessToken, [
+        ["Identity/get", { accountId }, "i"],
+        [
+          "Email/set",
+          {
+            accountId,
+            create: {
+              draft: {
+                mailboxIds: { drafts: true },
+                to: [{ email: "ada@example.net" }],
+                subject: "Re: Quarterly plan",
+                bodyValues: {
+                  body: {
+                    value:
+                      "<p>Please confirm the <b>cobaltlantern</b> order.</p>",
+                  },
+                },
+                htmlBody: [{ partId: "body", type: "text/html" }],
+              },
+            },
+          },
+          "c",
+        ],
+        [
+          "Email/query",
+          { accountId, filter: { inMailbox: "drafts", text: "cobaltlantern" } },
+          "findDraft",
+        ],
+        [
+          "Email/get",
+          {
+            accountId,
+            "#ids": {
+              resultOf: "findDraft",
+              name: "Email/query",
+              path: "/ids",
+            },
+            properties: ["id", "preview"],
+          },
+          "getDraft",
+        ],
+        [
+          "EmailSubmission/set",
+          {
+            accountId,
+            create: { send: { identityId: accountId, emailId: "#draft" } },
+            onSuccessDestroyEmail: ["#send"],
+          },
+          "x",
+        ],
+      ]);
 
     expect(result(identities, getResult).list).toEqual([
       expect.objectContaining({ email: "jay@example.test" }),
@@ -359,6 +505,12 @@ describe("JMAP", () => {
 
     // A draft created in the drafts mailbox is kept until it is sent.
     expect(draftId).toMatch(/^drf_/u);
+    expect(args(foundDraft)).toMatchObject({ ids: [draftId] });
+    expect(args(draftPreview)).toMatchObject({
+      list: [
+        { id: draftId, preview: "Please confirm the cobaltlantern order." },
+      ],
+    });
     expect(required(submitted, "a submission response")[0]).toBe(
       "EmailSubmission/set"
     );
@@ -374,24 +526,32 @@ describe("JMAP", () => {
       "x",
     ]);
 
-    const [sent, gone] = await jmap(accessToken, [
+    const [sent, gone, found] = await jmap(accessToken, [
       [
         "Email/get",
         {
           accountId,
           ids: [sentId],
-          properties: ["subject", "mailboxIds", "keywords", "to"],
+          properties: ["subject", "mailboxIds", "keywords", "to", "preview"],
         },
         "y",
       ],
       ["Email/get", { accountId, ids: [draftId] }, "g"],
+      [
+        "Email/query",
+        { accountId, filter: { inMailbox: "sent", text: "cobaltlantern" } },
+        "q",
+      ],
     ]);
+
+    expect(args(found)).toMatchObject({ ids: [sentId] });
 
     // Sending it deleted the draft.
     expect(args(gone)).toMatchObject({ list: [], notFound: [draftId] });
 
     // Sent mail is read.
     expect(result(sent, getResult).list[0]).toMatchObject({
+      preview: "Please confirm the cobaltlantern order.",
       subject: "Re: Quarterly plan",
       mailboxIds: { sent: true },
       keywords: { $seen: true },
@@ -411,7 +571,10 @@ describe("JMAP", () => {
   });
 
   /** Signs in as the workspace's first person (bootstrapped by the first test). */
-  async function signIn(scope = "mail.read mail.send mail.organize") {
+  async function signIn(
+    scope = "mail.read mail.send mail.organize",
+    existingClientId?: string
+  ) {
     const admin = z
       .object({ id: z.string() })
       .parse(
@@ -430,7 +593,8 @@ describe("JMAP", () => {
 
     const cookie = sessionCookie(login);
 
-    const { accessToken } = await mcpAccessToken(cookie, {
+    const { accessToken, clientId } = await mcpAccessToken(cookie, {
+      clientId: existingClientId,
       scope,
       resource: `${origin}/jmap`,
     });
@@ -444,17 +608,132 @@ describe("JMAP", () => {
       z.object({
         primaryAccounts: z.record(z.string(), z.string()),
         capabilities: z.record(z.string(), jsonValue),
+        accounts: z.record(
+          z.string(),
+          z.object({
+            isReadOnly: z.boolean(),
+            accountCapabilities: z.record(z.string(), jsonValue),
+          })
+        ),
+        state: z.string(),
       })
     );
 
     return {
       accessToken,
+      clientId,
       accountId: required(
         session.primaryAccounts["urn:ietf:params:jmap:mail"],
         "the session has a primary mail account"
       ),
       session,
     };
+  }
+
+  it("reads and downloads the full HTML of a sent reply, including across the quote boundary", async () => {
+    const { accessToken, accountId } = await signIn();
+    const id = "msg_jmap_html_reply";
+    const key = `mailboxes/${accountId}/messages/${id}/body.html`;
+    const authored = "<p>Ответ</p>";
+    const prefix = `${authored}<blockquote><pre style="white-space:pre-wrap">`;
+    const expected = `${prefix}€ &amp; &lt;5</pre></blockquote>`;
+
+    await env.MAIL_STORAGE.put(key, authored);
+    await mailbox(accountId).seedMailbox(
+      [],
+      [
+        {
+          id,
+          conversationId: "conv_jmap_html_reply",
+          direction: "outgoing",
+          fromJson: [{ address: "admin@example.test", name: null }],
+          requestFingerprint: "local-reply",
+          subject: "Budget",
+          bodyHtmlR2Key: key,
+          quotedText: "€ & <5",
+          timelineAt: new Date(),
+          transportState: "submitted",
+        },
+      ]
+    );
+
+    const get = {
+      accountId,
+      ids: [id],
+      properties: ["htmlBody", "bodyValues"],
+      fetchHTMLBodyValues: true,
+    };
+
+    const [full, limited] = await jmap(accessToken, [
+      ["Email/get", get, "full"],
+      [
+        "Email/get",
+        {
+          ...get,
+          maxBodyValueBytes: new TextEncoder().encode(prefix).byteLength + 1,
+        },
+        "limited",
+      ],
+    ]);
+
+    const message = required(
+      result(full, getResult).list[0],
+      "the stored reply"
+    );
+
+    expect(message.bodyValues).toMatchObject({
+      html: { value: expected, isTruncated: false },
+    });
+    expect(
+      await downloadPart(
+        accessToken,
+        accountId,
+        firstPart.parse(message.htmlBody)
+      )
+    ).toBe(expected);
+    expect(result(limited, getResult).list[0]).toMatchObject({
+      bodyValues: { html: { value: prefix, isTruncated: true } },
+    });
+  });
+
+  async function checkAccountRights(
+    { accessToken, accountId, session }: Awaited<ReturnType<typeof signIn>>,
+    { organize, submit }: { organize: boolean; submit: boolean }
+  ) {
+    const account = required(
+      session.accounts[accountId],
+      "the primary account"
+    );
+
+    const submission = "urn:ietf:params:jmap:submission";
+
+    expect(account.isReadOnly).toBe(!organize && !submit);
+    expect(Object.hasOwn(account.accountCapabilities, submission)).toBe(submit);
+
+    if (submit) expect(session.primaryAccounts[submission]).toBe(accountId);
+    else expect(session.primaryAccounts[submission]).toBeUndefined();
+
+    const [response] = await jmap(accessToken, [
+      [
+        "Mailbox/get",
+        { accountId, ids: ["inbox", "drafts"], properties: ["myRights"] },
+        "rights",
+      ],
+    ]);
+
+    const [inbox, drafts] = result(response, getResult).list;
+    expect(inbox).toMatchObject({
+      myRights: {
+        mayReadItems: true,
+        maySubmit: submit,
+        mayRemoveItems: organize,
+        mayAddItems: organize,
+        maySetSeen: organize,
+      },
+    });
+    expect(drafts).toMatchObject({
+      myRights: { mayAddItems: submit, maySetSeen: false },
+    });
   }
 
   it("sends uploaded blobs as attachments", async () => {
@@ -551,6 +830,70 @@ describe("JMAP", () => {
       ],
     });
 
+    const inlineId = "msg_jmap_inline_signature";
+    await mailbox(accountId).insertEmail({
+      id: inlineId,
+      conversationId: "conv_jmap_inline_signature",
+      direction: "incoming",
+      fromJson: [{ address: "grace@example.net", name: null }],
+      toJson: [{ address: "jay@example.test", name: null }],
+      subject: "Agenda with signature",
+      bodyText: "Here it is.",
+      // Stored as mail from before raw_size and sent_at were kept, and later
+      // than the sent message, which has both.
+      timelineAt: new Date(Date.now() + 3_600_000),
+      transportState: "received",
+      attachmentsJson: [
+        {
+          id: "logo",
+          filename: "logo.png",
+          contentType: "image/png",
+          size: 12,
+          contentId: "signature",
+          disposition: "inline",
+          delivery: "attached",
+          r2Key: "test/signature-logo",
+          downloadTokenHash: null,
+          downloadExpiresAt: null,
+        },
+      ],
+    });
+
+    const [withFiles, withoutFiles, inline] = await jmap(accessToken, [
+      [
+        "Email/query",
+        { accountId, filter: { subject: "Agenda", hasAttachment: true } },
+        "yes",
+      ],
+      [
+        "Email/query",
+        { accountId, filter: { subject: "Agenda", hasAttachment: false } },
+        "no",
+      ],
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: [inlineId],
+          properties: ["hasAttachment", "size", "sentAt", "receivedAt"],
+        },
+        "inline",
+      ],
+    ]);
+
+    expect(args(withFiles).ids).toContain(sentId);
+    expect(args(withFiles).ids).not.toContain(inlineId);
+    expect(args(withoutFiles).ids).toContain(inlineId);
+    const legacy = result(inline, getResult).list[0];
+
+    // Without a stored size, its text and files stand in, without fetching
+    // its source; without a Date, it was sent when it arrived.
+    expect(legacy).toMatchObject({
+      hasAttachment: false,
+      size: "Here it is.".length + 12,
+      sentAt: legacy?.receivedAt,
+    });
+
     // Its blob is the message as sent, once Email Sending took it.
     const source = await pollUntil(
       async () => {
@@ -571,6 +914,34 @@ describe("JMAP", () => {
 
     expect(source).toContain("Subject: Agenda");
     expect(source).toContain("agenda.txt");
+
+    const [metadata] = await jmap(accessToken, [
+      [
+        "Email/get",
+        { accountId, ids: [sentId], properties: ["size", "sentAt"] },
+        "meta",
+      ],
+    ]);
+
+    expect(result(metadata, getResult).list[0]).toMatchObject({
+      size: Buffer.byteLength(source),
+      sentAt: (await PostalMime.parse(source)).date,
+    });
+
+    const [bySentAt] = await jmap(accessToken, [
+      [
+        "Email/query",
+        {
+          accountId,
+          filter: { subject: "Agenda" },
+          sort: [{ property: "sentAt", isAscending: true }],
+        },
+        "sorted",
+      ],
+    ]);
+
+    const sorted = z.array(z.string()).parse(args(bySentAt).ids);
+    expect(sorted.indexOf(sentId)).toBeLessThan(sorted.indexOf(inlineId));
 
     const [rejected] = await jmap(accessToken, [
       [
@@ -619,8 +990,356 @@ describe("JMAP", () => {
     return (await readJson(uploaded, z.object({ blobId: z.string() }))).blobId;
   }
 
+  it("refuses an upload of no stated length as soon as it passes the limit", async () => {
+    const { accessToken, accountId } = await signIn();
+    const sent = MAX_COMPOSER_ATTACHMENT_BYTES + 64 * 1024 * 1024;
+
+    const upload = await hooks.call<{
+      status: number;
+      read: number;
+      body: string;
+    }>("worker.streamedJmapUpload", {
+      origin,
+      token: accessToken,
+      accountId,
+      size: sent,
+    });
+
+    expect(upload.status, upload.body).toBe(413);
+    expect(upload.read).toBeGreaterThan(MAX_COMPOSER_ATTACHMENT_BYTES);
+    expect(upload.read).toBeLessThan(sent);
+  });
+
+  it("re-saves and sends a draft whose uploads expired, from the draft's copy", async () => {
+    const { accessToken, accountId } = await signIn();
+
+    // Cross both the encoder's flush boundary and R2 stream chunk boundaries.
+    const contents = "Minutes of the meeting.".repeat(9001);
+
+    const uploaded = await worker.fetch(
+      new Request(`${origin}/jmap/upload/${accountId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "text/plain",
+        },
+        body: contents,
+      })
+    );
+
+    expect(uploaded.status).toBe(201);
+
+    const { blobId } = await readJson(
+      uploaded,
+      z.object({ blobId: z.string() })
+    );
+
+    const attachment = { blobId, type: "text/plain", name: "minutes.txt" };
+
+    const [saved] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          create: {
+            kept: {
+              mailboxIds: { drafts: true },
+              keywords: { $draft: true },
+              to: [{ email: "ada@example.net" }],
+              replyTo: [{ email: "support@example.net" }],
+              subject: "Minutes",
+              bodyValues: { body: { value: "Attached." } },
+              textBody: [{ partId: "body", type: "text/plain" }],
+              attachments: [attachment],
+            },
+          },
+        },
+        "s",
+      ],
+    ]);
+
+    const keptId = required(
+      result(saved, setResult).created?.kept,
+      "the draft was saved"
+    ).id;
+
+    // Seven days on, composer-uploads/ expired: only the draft's copy is left.
+    const user = z
+      .object({ id: z.string() })
+      .parse(
+        await env.DB.prepare(
+          "SELECT id FROM users WHERE role = 'admin'"
+        ).first()
+      );
+
+    const uploadId = blobId.replace(/^upl~/u, "");
+
+    // The file goes first (its metadata is rewritten as the client names
+    // it, so it outlives the file): the blob is the draft's copy.
+    await env.MAIL_STORAGE.delete(
+      composerUploadFinalKey(accountId, user.id, uploadId)
+    );
+
+    const download = await worker.fetch(
+      new Request(
+        `${origin}/jmap/download/${accountId}/${blobId}/minutes.txt`,
+        {
+          headers: { authorization: `Bearer ${accessToken}` },
+        }
+      )
+    );
+
+    expect(await download.text()).toBe(contents);
+    await env.MAIL_STORAGE.delete(
+      composerUploadMetaKey(accountId, user.id, uploadId)
+    );
+
+    const mime = await worker.fetch(
+      new Request(
+        `${origin}/jmap/download/${accountId}/draft~${keptId}/minutes.eml`,
+        {
+          headers: { authorization: `Bearer ${accessToken}` },
+        }
+      )
+    );
+
+    expect(mime.status).toBe(200);
+
+    const parsed = await PostalMime.parse(await mime.arrayBuffer(), {
+      attachmentEncoding: "base64",
+    });
+
+    expect(parsed.replyTo?.map((address) => address.address)).toEqual([
+      "support@example.net",
+    ]);
+    expect(parsed.attachments.map((file) => file.content)).toEqual([
+      Buffer.from(contents).toString("base64"),
+    ]);
+
+    // The client saves it again (a new draft) and sends that.
+    const [again, submitted] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          create: {
+            again: {
+              to: [{ email: "ada@example.net" }],
+              replyTo: [{ email: "support@example.net" }],
+              subject: "Minutes",
+              bodyValues: { body: { value: "Attached." } },
+              textBody: [{ partId: "body", type: "text/plain" }],
+              attachments: [attachment],
+            },
+          },
+        },
+        "c",
+      ],
+      [
+        "EmailSubmission/set",
+        { accountId, create: { send: { emailId: "#again" } } },
+        "x",
+      ],
+    ]);
+
+    expect(result(again, setResult).notCreated).toBeFalsy();
+
+    const sentId = required(
+      result(submitted, submissionSetResult).created.send,
+      "the submission was created"
+    ).emailId;
+
+    const sentMail = await mailbox(accountId).getEmail(sentId);
+    expect(sentMail?.replyToJson.map(({ address }) => address)).toEqual([
+      "support@example.net",
+    ]);
+    expect(sentMail?.attachmentsJson).toEqual([
+      expect.objectContaining({
+        filename: "minutes.txt",
+        size: contents.length,
+      }),
+    ]);
+    await jmap(accessToken, [
+      ["Email/set", { accountId, destroy: [keptId] }, "d"],
+    ]);
+  });
+
+  const fileInSent = {
+    "mailboxIds/drafts": null,
+    "mailboxIds/sent": true,
+    "keywords/$draft": null,
+  };
+
+  async function checkUnsuccessfulSubmission(
+    accessToken: string,
+    accountId: string
+  ) {
+    // Lose an attachment between queuing the email and preparing it for delivery.
+    await hooks.mailboxSql(
+      accountId,
+      `CREATE TRIGGER missing_submission_file AFTER INSERT ON emails
+      WHEN NEW.subject = 'Delivery status'
+      BEGIN UPDATE emails SET attachments_json = '[{"id":"report","filename":"report.txt","r2Key":"missing/report","delivery":"attached","disposition":"attachment","contentType":"text/plain","size":1}]' WHERE id = NEW.id; END`
+    );
+
+    const submit = (emailId: string) =>
+      [
+        "EmailSubmission/set",
+        {
+          accountId,
+          create: { send: { emailId } },
+          onSuccessDestroyEmail: ["#send"],
+        },
+        "send",
+      ] satisfies MethodCall;
+
+    const [saved, failed, followup] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          create: {
+            draft: {
+              mailboxIds: { drafts: true },
+              to: [{ email: "ada@example.net" }],
+              subject: "Delivery status",
+              textBody: [{ partId: "body" }],
+              bodyValues: { body: { value: "Report attached" } },
+            },
+          },
+        },
+        "save",
+      ],
+      submit("#draft"),
+    ]);
+
+    await hooks.mailboxSql(accountId, "DROP TRIGGER missing_submission_file");
+
+    const { id } = required(
+      result(saved, setResult).created?.draft,
+      "saved draft"
+    );
+
+    expect(args(failed)).toMatchObject({
+      created: null,
+      notCreated: {
+        send: {
+          type: "serverFail",
+          description: "Attachment report.txt is missing",
+        },
+      },
+    });
+    expect(followup).toBeUndefined();
+
+    // A client reconnecting while the existing attempt has no confirmation.
+    await hooks.mailboxSql(
+      accountId,
+      "UPDATE emails SET transport_state = 'unconfirmed' WHERE subject = 'Delivery status'"
+    );
+
+    const [retry, retained, extra] = await jmap(accessToken, [
+      submit(id),
+      [
+        "Email/get",
+        { accountId, ids: [id], properties: ["mailboxIds"] },
+        "check",
+      ],
+    ]);
+
+    expect(args(retry)).toMatchObject({
+      created: null,
+      notCreated: {
+        send: {
+          type: "serverFail",
+          description: expect.stringContaining("not confirmed"),
+        },
+      },
+    });
+    expect(result(retained, getResult).list).toEqual([
+      { id, mailboxIds: { drafts: true } },
+    ]);
+    expect(extra).toBeUndefined();
+    await jmap(accessToken, [
+      ["Email/set", { accountId, destroy: [id] }, "discard"],
+    ]);
+  }
+
+  async function checkConcurrentSave(accessToken: string, accountId: string) {
+    // Order the concurrent save deterministically between queuing the send and the follow-up.
+    await hooks.mailboxSql(
+      accountId,
+      `CREATE TRIGGER edit_after_submission AFTER INSERT ON emails
+      WHEN NEW.subject = 'Race follow-up'
+      BEGIN UPDATE drafts SET version = version + 1, body_text = 'Newer edit' WHERE subject = NEW.subject; END`
+    );
+
+    const [saved, sent, implicit] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          create: {
+            draft: {
+              mailboxIds: { drafts: true },
+              to: [{ email: "ada@example.net" }],
+              subject: "Race follow-up",
+              textBody: [{ partId: "body", type: "text/plain" }],
+              bodyValues: { body: { value: "Version sent" } },
+            },
+          },
+        },
+        "save",
+      ],
+      [
+        "EmailSubmission/set",
+        {
+          accountId,
+          create: { send: { emailId: "#draft" } },
+          onSuccessUpdateEmail: { "#send": fileInSent },
+          onSuccessDestroyEmail: ["#send"],
+        },
+        "send",
+      ],
+    ]);
+
+    const draftId = required(
+      result(saved, setResult).created?.draft,
+      "saved draft"
+    ).id;
+
+    expect(result(sent, submissionSetResult).created.send).toBeDefined();
+    expect(args(implicit)).toMatchObject({
+      destroyed: null,
+      notDestroyed: { [draftId]: { type: "notFound" } },
+      notUpdated: { [draftId]: { type: "notFound" } },
+    });
+    expect(
+      await hooks.mailboxSql(
+        accountId,
+        "SELECT body_text FROM drafts WHERE id = ?",
+        draftId
+      )
+    ).toEqual([{ body_text: "Newer edit" }]);
+    await hooks.mailboxSql(accountId, "DROP TRIGGER edit_after_submission");
+    await jmap(accessToken, [
+      ["Email/set", { accountId, destroy: [draftId] }, "clean"],
+    ]);
+  }
+
   it("shares one set of drafts with the web app", async () => {
     const { accessToken, accountId } = await signIn();
+
+    const filter = {
+      text: "THINK RESU ПИС",
+      to: "grace@example.net",
+      hasKeyword: "$seen",
+    };
+
+    const [before] = await jmap(accessToken, [
+      ["Email/query", { accountId, filter }, "q"],
+    ]);
+
+    const sinceQueryState = z.string().parse(args(before).queryState);
 
     const [created] = await jmap(accessToken, [
       [
@@ -633,7 +1352,9 @@ describe("JMAP", () => {
               keywords: { $draft: true, $seen: true },
               to: [{ email: "grace@example.net" }],
               subject: "Plans",
-              bodyValues: { body: { value: "Thinking about it" } },
+              bodyValues: {
+                body: { value: "Thinking about it — résumé письма" },
+              },
               textBody: [{ partId: "body", type: "text/plain" }],
             },
           },
@@ -646,6 +1367,60 @@ describe("JMAP", () => {
       result(created, setResult).created?.note,
       "the draft was created"
     ).id;
+
+    const [found, excluded, missed, changes, unchanged, draftsOnly] =
+      await jmap(accessToken, [
+        ["Email/query", { accountId, filter, calculateTotal: true }, "q"],
+        [
+          "Email/query",
+          {
+            accountId,
+            calculateTotal: true,
+            filter: { ...filter, inMailboxOtherThan: ["drafts"] },
+          },
+          "x",
+        ],
+        [
+          "Email/query",
+          {
+            accountId,
+            filter: { inMailbox: "drafts", subject: "Absent subject" },
+            calculateTotal: true,
+          },
+          "m",
+        ],
+        [
+          "Email/queryChanges",
+          { accountId, sinceQueryState, filter, calculateTotal: true },
+          "c",
+        ],
+        [
+          "Email/queryChanges",
+          {
+            accountId,
+            sinceQueryState,
+            filter: { inMailbox: "drafts", subject: "Absent subject" },
+            calculateTotal: true,
+          },
+          "n",
+        ],
+        [
+          "Email/query",
+          { accountId, filter: { ...filter, hasKeyword: "$draft" } },
+          "d",
+        ],
+      ]);
+
+    expect(args(draftsOnly)).toMatchObject({ ids: [draftId] });
+    expect(args(draftsOnly)).not.toHaveProperty("total");
+    expect(args(found)).toMatchObject({ ids: [draftId], total: 1 });
+    expect(args(excluded)).toMatchObject({ ids: [], total: 0 });
+    expect(args(missed)).toMatchObject({ ids: [], total: 0 });
+    expect(args(changes)).toMatchObject({
+      added: [{ id: draftId, index: 0 }],
+      total: 1,
+    });
+    expect(args(unchanged)).toMatchObject({ added: [], total: 0 });
 
     // The web app lists it among the person's drafts.
     const user = z
@@ -660,11 +1435,15 @@ describe("JMAP", () => {
       expect.objectContaining({ id: draftId, subject: "Plans" }),
     ]);
 
-    const [mailboxes, query, got, thread, moved, kept] = await jmap(
+    const [mailboxes, query, got, thread, moved, kept, limited] = await jmap(
       accessToken,
       [
         ["Mailbox/query", { accountId, filter: { role: "drafts" } }, "m"],
-        ["Email/query", { accountId, filter: { inMailbox: "drafts" } }, "q"],
+        [
+          "Email/query",
+          { accountId, calculateTotal: true, filter: { inMailbox: "drafts" } },
+          "q",
+        ],
         [
           "Email/get",
           {
@@ -676,6 +1455,7 @@ describe("JMAP", () => {
               "keywords",
               "to",
               "subject",
+              "textBody",
               "bodyValues",
             ],
             fetchTextBodyValues: true,
@@ -693,9 +1473,24 @@ describe("JMAP", () => {
           { accountId, update: { [draftId]: { "keywords/$seen": true } } },
           "k",
         ],
+        [
+          "Email/get",
+          {
+            accountId,
+            ids: [draftId],
+            properties: ["bodyValues", "bodyStructure"],
+            fetchHTMLBodyValues: true,
+            maxBodyValueBytes: 19,
+          },
+          "limited",
+        ],
       ]
     );
 
+    expect(result(limited, getResult).list[0]).toMatchObject({
+      bodyStructure: { partId: "text", type: "text/plain" },
+      bodyValues: { text: { value: "Thinking about it ", isTruncated: true } },
+    });
     expect(args(mailboxes)).toMatchObject({ ids: ["drafts"] });
     expect(args(query)).toMatchObject({ ids: [draftId], total: 1 });
     expect(result(got, getResult).list).toEqual([
@@ -706,7 +1501,9 @@ describe("JMAP", () => {
         to: [{ name: null, email: "grace@example.net" }],
         subject: "Plans",
         bodyValues: {
-          text: expect.objectContaining({ value: "Thinking about it" }),
+          text: expect.objectContaining({
+            value: "Thinking about it — résumé письма",
+          }),
         },
       }),
     ]);
@@ -722,6 +1519,14 @@ describe("JMAP", () => {
     });
     expect(result(kept, setResult).updated).toEqual({ [draftId]: null });
 
+    expect(
+      await downloadPart(
+        accessToken,
+        accountId,
+        firstPart.parse(result(got, getResult).list[0]?.textBody)
+      )
+    ).toBe("Thinking about it — résumé письма");
+
     // Its blob is the draft as a message, as it would be sent now.
     const draftSource = await worker.fetch(
       new Request(
@@ -735,13 +1540,535 @@ describe("JMAP", () => {
 
     const [destroyed, after, threads] = await jmap(accessToken, [
       ["Email/set", { accountId, destroy: [draftId] }, "d"],
-      ["Email/query", { accountId, filter: { inMailbox: "drafts" } }, "q"],
+      [
+        "Email/query",
+        { accountId, calculateTotal: true, filter: { inMailbox: "drafts" } },
+        "q",
+      ],
       ["Thread/changes", { accountId, sinceState: threadState }, "c"],
     ]);
 
     expect(result(destroyed, setResult).destroyed).toEqual([draftId]);
     expect(args(after)).toMatchObject({ ids: [], total: 0 });
     expect(args(threads)).toMatchObject({ destroyed: [draftId] });
+    await checkConcurrentSave(accessToken, accountId);
+    await checkUnsuccessfulSubmission(accessToken, accountId);
+  });
+
+  it("shows a folder as a label inside the Inbox, as the app does", async () => {
+    const { accessToken, accountId } = await signIn();
+
+    await mailbox(accountId).seedMailbox(
+      [
+        { id: "fld_clients", name: "Clients", sortOrder: 100 },
+        { id: "fld_vendors", name: "Vendors", sortOrder: 101 },
+      ],
+      [
+        {
+          id: "msg_label_in",
+          conversationId: "conv_label",
+          direction: "incoming",
+          fromJson: [{ address: "ada@example.net", name: null }],
+          toJson: [{ address: "jay@example.test", name: null }],
+          subject: "Labelled",
+          timelineAt: new Date(),
+          transportState: "received",
+        },
+        {
+          id: "msg_label_sent",
+          conversationId: "conv_label_sent",
+          direction: "outgoing",
+          fromJson: [{ address: "jay@example.test", name: null }],
+          toJson: [{ address: "ada@example.net", name: null }],
+          subject: "Sent and archived",
+          timelineAt: new Date(),
+          transportState: "submitted",
+        },
+      ],
+      [{ id: "conv_label_sent", mailboxState: "archive" }]
+    );
+
+    const [, got, inInbox, inFolder, boxes] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          update: { msg_label_in: { "mailboxIds/fld_clients": true } },
+        },
+        "s",
+      ],
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: ["msg_label_in", "msg_label_sent"],
+          properties: ["mailboxIds"],
+        },
+        "g",
+      ],
+      ["Email/query", { accountId, filter: { inMailbox: "inbox" } }, "i"],
+      ["Email/query", { accountId, filter: { inMailbox: "fld_clients" } }, "f"],
+      ["Mailbox/get", { accountId, ids: ["inbox", "fld_clients"] }, "m"],
+    ]);
+
+    expect(result(got, getResult).list).toEqual([
+      {
+        id: "msg_label_in",
+        mailboxIds: { inbox: true, fld_clients: true },
+      },
+      { id: "msg_label_sent", mailboxIds: { sent: true, archive: true } },
+    ]);
+    expect(args(inInbox).ids).toContain("msg_label_in");
+    expect(args(inFolder)).toMatchObject({ ids: ["msg_label_in"] });
+    expect(result(boxes, getResult).list).toEqual([
+      expect.objectContaining({
+        id: "inbox",
+        unreadEmails: expect.any(Number),
+      }),
+      expect.objectContaining({ id: "fld_clients", unreadEmails: 1 }),
+    ]);
+
+    // Taking the label off leaves it in the Inbox.
+    const [, after] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          update: { msg_label_in: { "mailboxIds/fld_clients": null } },
+        },
+        "s",
+      ],
+      [
+        "Email/get",
+        { accountId, ids: ["msg_label_in"], properties: ["mailboxIds"] },
+        "g",
+      ],
+    ]);
+
+    expect(result(after, getResult).list).toEqual([
+      { id: "msg_label_in", mailboxIds: { inbox: true } },
+    ]);
+
+    // Moves as mail apps make them: one Mailbox off, another on.
+    const move = async (patch: Record<string, true | null>) => {
+      const [set, moved] = await jmap(accessToken, [
+        ["Email/set", { accountId, update: { msg_label_in: patch } }, "s"],
+        [
+          "Email/get",
+          { accountId, ids: ["msg_label_in"], properties: ["mailboxIds"] },
+          "g",
+        ],
+      ]);
+
+      expect(result(set, setResult).updated).toEqual({ msg_label_in: null });
+
+      return required(result(moved, getResult).list[0], "the email").mailboxIds;
+    };
+
+    await move({ "mailboxIds/fld_clients": true });
+    // From the Inbox to another folder.
+    expect(
+      await move({ "mailboxIds/inbox": null, "mailboxIds/fld_vendors": true })
+    ).toEqual({ inbox: true, fld_vendors: true });
+    // Archived from the folder's view, and from the Inbox's.
+    expect(
+      await move({ "mailboxIds/fld_vendors": null, "mailboxIds/archive": true })
+    ).toEqual({ archive: true });
+    await move({ "mailboxIds/archive": null, "mailboxIds/fld_vendors": true });
+    expect(
+      await move({ "mailboxIds/inbox": null, "mailboxIds/archive": true })
+    ).toEqual({ archive: true });
+
+    // Sent mail deleted, then the delete undone (as mail apps do it).
+    const sentTo = async (mailboxIds: Record<string, true>) => {
+      const [set, filed] = await jmap(accessToken, [
+        [
+          "Email/set",
+          { accountId, update: { msg_label_sent: { mailboxIds } } },
+          "s",
+        ],
+        [
+          "Email/get",
+          { accountId, ids: ["msg_label_sent"], properties: ["mailboxIds"] },
+          "g",
+        ],
+      ]);
+
+      expect(result(set, setResult).updated).toEqual({ msg_label_sent: null });
+
+      return required(result(filed, getResult).list[0], "the email").mailboxIds;
+    };
+
+    expect(await sentTo({ trash: true })).toEqual({ trash: true });
+    expect(await sentTo({ sent: true })).toEqual({ sent: true });
+  });
+
+  it("moves only the email named to Junk, with its sender's, and blames that sender", async () => {
+    const { accessToken, accountId } = await signIn();
+    const at = Date.now();
+
+    const message = (id: string, from: string, offset: number) => ({
+      id,
+      conversationId: "conv_junk_one",
+      direction: "incoming" as const,
+      fromJson: [{ address: from, name: null }],
+      toJson: [{ address: "jay@example.test", name: null }],
+      subject: "Thread",
+      timelineAt: new Date(at + offset),
+      transportState: "received" as const,
+    });
+
+    await mailbox(accountId).seedMailbox(
+      [],
+      [
+        message("msg_junk_a1", "a@spam.example", 0),
+        message("msg_junk_b", "b@friend.example", 1000),
+        message("msg_junk_a2", "a@spam.example", 2000),
+      ],
+      []
+    );
+
+    const [set, got] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          update: {
+            msg_junk_a2: { "mailboxIds/inbox": null, "mailboxIds/spam": true },
+          },
+        },
+        "s",
+      ],
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: ["msg_junk_a1", "msg_junk_b", "msg_junk_a2"],
+          properties: ["mailboxIds"],
+        },
+        "g",
+      ],
+    ]);
+
+    expect(result(set, setResult).updated).toEqual({ msg_junk_a2: null });
+    expect(result(got, getResult).list).toEqual([
+      { id: "msg_junk_a1", mailboxIds: { spam: true } },
+      { id: "msg_junk_b", mailboxIds: { inbox: true } },
+      { id: "msg_junk_a2", mailboxIds: { spam: true } },
+    ]);
+
+    const senders = await mailbox(accountId).getMessageSafetyContext(
+      ["a@spam.example", "b@friend.example"],
+      []
+    );
+
+    expect(senders.senders["b@friend.example"]?.reportedAt ?? null).toBeNull();
+    expect(senders.senders["a@spam.example"]?.reportedAt).toEqual(
+      expect.any(Number)
+    );
+  });
+
+  it("moves one email from Trash to Junk without the rest of the thread", async () => {
+    const { accessToken, accountId } = await signIn();
+    const at = Date.now();
+    const sharedKey = `mailboxes/${accountId}/raw/shared-review.eml`;
+    await env.MAIL_STORAGE.put(sharedKey, "Shared source");
+
+    await mailbox(accountId).seedMailbox(
+      [],
+      [
+        {
+          id: "msg_trash_junk_mine",
+          conversationId: "conv_trash_junk",
+          direction: "outgoing",
+          fromJson: [{ address: "jay@example.test", name: null }],
+          toJson: [{ address: "a@spam.example", name: null }],
+          rawMimeR2Key: sharedKey,
+          subject: "Thread",
+          timelineAt: new Date(at),
+          transportState: "submitted",
+        },
+        {
+          id: "msg_trash_junk_a",
+          conversationId: "conv_trash_junk",
+          direction: "incoming",
+          fromJson: [{ address: "a@spam.example", name: null }],
+          toJson: [{ address: "jay@example.test", name: null }],
+          rawMimeR2Key: sharedKey,
+          subject: "Thread",
+          timelineAt: new Date(at + 1000),
+          transportState: "received",
+        },
+        {
+          id: "msg_trash_junk_b",
+          conversationId: "conv_trash_junk",
+          direction: "incoming",
+          fromJson: [{ address: "b@friend.example", name: null }],
+          toJson: [{ address: "jay@example.test", name: null }],
+          rawMimeR2Key: sharedKey,
+          subject: "Thread",
+          timelineAt: new Date(at + 2000),
+          transportState: "received",
+        },
+      ],
+      [{ id: "conv_trash_junk", mailboxState: "trash" }]
+    );
+
+    const [set, got] = await jmap(accessToken, [
+      [
+        "Email/set",
+        {
+          accountId,
+          update: {
+            msg_trash_junk_a: {
+              "mailboxIds/trash": null,
+              "mailboxIds/spam": true,
+            },
+          },
+        },
+        "s",
+      ],
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: ["msg_trash_junk_mine", "msg_trash_junk_a", "msg_trash_junk_b"],
+          properties: ["mailboxIds"],
+        },
+        "g",
+      ],
+    ]);
+
+    expect(result(set, setResult).updated).toEqual({ msg_trash_junk_a: null });
+    expect(result(got, getResult).list).toEqual([
+      { id: "msg_trash_junk_mine", mailboxIds: { trash: true } },
+      { id: "msg_trash_junk_a", mailboxIds: { spam: true } },
+      { id: "msg_trash_junk_b", mailboxIds: { trash: true } },
+    ]);
+
+    const senders = await mailbox(accountId).getMessageSafetyContext(
+      ["a@spam.example", "b@friend.example"],
+      []
+    );
+
+    expect(senders.senders["b@friend.example"]?.reportedAt ?? null).toBeNull();
+
+    // Delete the newest of the two messages remaining in Trash.
+    const [deleted, survivors] = await jmap(accessToken, [
+      ["Email/set", { accountId, destroy: ["msg_trash_junk_b"] }, "d"],
+      ["Thread/get", { accountId, ids: ["conv_trash_junk"] }, "t"],
+    ]);
+
+    expect(args(deleted).destroyed).toEqual(["msg_trash_junk_b"]);
+    expect(result(survivors, getResult).list).toEqual([
+      { id: "conv_trash_junk", emailIds: ["msg_trash_junk_mine"] },
+    ]);
+    expect(await mailbox(accountId).getEmail("msg_trash_junk_b")).toBeNull();
+    await hooks.runAlarm(accountId);
+    expect(await (await env.MAIL_STORAGE.get(sharedKey))?.text()).toBe(
+      "Shared source"
+    );
+  });
+
+  it("threads a reply by its inReplyTo", async () => {
+    const { accessToken, accountId } = await signIn();
+
+    await mailbox(accountId).seedMailbox(
+      [],
+      [
+        {
+          id: "msg_jmap_question",
+          conversationId: "conv_jmap_question",
+          direction: "incoming",
+          messageIdHeader: "<question@example.net>",
+          referencesJson: ["<ancestor@example.net>"],
+          fromJson: [{ address: "ada@example.net", name: "Ada" }],
+          toJson: [{ address: "jay@example.test", name: null }],
+          subject: "A question",
+          timelineAt: new Date(),
+          transportState: "received",
+        },
+      ]
+    );
+
+    const sentQuery: MethodCall = [
+      "Email/query",
+      { accountId, filter: { inMailbox: "sent" } },
+      "q",
+    ];
+
+    const [before, created, refusal, after, submitted, patched] = await jmap(
+      accessToken,
+      [
+        sentQuery,
+        [
+          "Email/set",
+          {
+            accountId,
+            create: {
+              reply: {
+                mailboxIds: { drafts: true },
+                keywords: { $draft: true, $seen: true },
+                to: [{ email: "ada@example.net" }],
+                subject: "Re: A question",
+                inReplyTo: ["question@example.net"],
+                bodyValues: { body: { value: "An answer." } },
+                textBody: [{ partId: "body", type: "text/plain" }],
+              },
+            },
+          },
+          "c",
+        ],
+        [
+          "EmailSubmission/set",
+          {
+            accountId,
+            create: {
+              s: {
+                emailId: "#reply",
+                identityId: accountId,
+                envelope: {
+                  mailFrom: { email: "jay@example.test" },
+                  rcptTo: [{ email: "delivery@example.test" }],
+                },
+              },
+            },
+            onSuccessDestroyEmail: ["#s"],
+          },
+          "s",
+        ],
+        sentQuery,
+        [
+          "EmailSubmission/set",
+          {
+            accountId,
+            create: {
+              send: {
+                identityId: accountId,
+                emailId: "#reply",
+                envelope: null,
+              },
+            },
+            onSuccessUpdateEmail: { "#send": { "keywords/$seen": true } },
+          },
+          "x",
+        ],
+      ]
+    );
+
+    expect(args(refusal)).toMatchObject({
+      created: null,
+      notCreated: {
+        s: { type: "invalidProperties", properties: ["envelope"] },
+      },
+    });
+    expect(args(after).ids).toEqual(args(before).ids);
+
+    const sentId = required(
+      result(submitted, submissionSetResult).created.send,
+      "the reply was sent"
+    ).emailId;
+
+    expect(await mailbox(accountId).getEmail(sentId)).toMatchObject({
+      conversationId: "conv_jmap_question",
+      inReplyToJson: ["<question@example.net>"],
+    });
+
+    // Both the kept draft and the sent reply name it, as JMAP writes ids.
+    const draftId = required(
+      result(created, setResult).created?.reply,
+      "the draft was kept"
+    ).id;
+
+    expect(args(patched)).toMatchObject({
+      updated: { [draftId]: null },
+      destroyed: null,
+    });
+
+    const download = await worker.fetch(
+      new Request(
+        `${origin}/jmap/download/${accountId}/draft~${draftId}/reply.eml`,
+        { headers: { authorization: `Bearer ${accessToken}` } }
+      )
+    );
+
+    expect(download.status).toBe(200);
+    const eml = await download.text();
+    expect(eml).toContain("In-Reply-To: <question@example.net>\r\n");
+    expect(eml).toContain(
+      "References: <ancestor@example.net> <question@example.net>\r\n"
+    );
+
+    const [replies] = await jmap(accessToken, [
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: [draftId, sentId],
+          properties: ["inReplyTo", "references"],
+        },
+        "g",
+      ],
+    ]);
+
+    expect(
+      result(replies, getResult).list.toSorted((a, b) =>
+        String(a.id).localeCompare(String(b.id))
+      )
+    ).toEqual(
+      [
+        {
+          id: draftId,
+          inReplyTo: ["question@example.net"],
+          references: ["ancestor@example.net", "question@example.net"],
+        },
+        {
+          id: sentId,
+          inReplyTo: ["question@example.net"],
+          references: ["ancestor@example.net", "question@example.net"],
+        },
+      ].toSorted((a, b) => a.id.localeCompare(b.id))
+    );
+
+    // Filing the same submitted version in Sent consumes the kept draft.
+    const [filed, followup, remaining] = await jmap(accessToken, [
+      [
+        "EmailSubmission/set",
+        {
+          accountId,
+          create: { send: { emailId: draftId } },
+          onSuccessUpdateEmail: { "#send": fileInSent },
+        },
+        "file",
+      ],
+      [
+        "Email/get",
+        {
+          accountId,
+          ids: [draftId, sentId],
+          properties: ["mailboxIds", "keywords"],
+        },
+        "check",
+      ],
+    ]);
+
+    expect(result(filed, submissionSetResult).created.send?.emailId).toBe(
+      sentId
+    );
+    expect(args(followup)).toMatchObject({
+      updated: { [draftId]: null },
+      notUpdated: null,
+    });
+    expect(args(remaining)).toMatchObject({
+      notFound: [draftId],
+      list: [
+        {
+          id: sentId,
+          mailboxIds: expect.objectContaining({ sent: true }),
+          keywords: { $seen: true },
+        },
+      ],
+    });
   });
 
   it("lets only members who can send delete shared mail for good", async () => {
@@ -862,13 +2189,20 @@ describe("JMAP", () => {
         {
           accountId,
           emails: {
+            sentWithFolder: {
+              blobId: receipt,
+              mailboxIds: { sent: true, fld_receipts: true },
+            },
             receipt: {
               blobId: receipt,
               mailboxIds: { fld_receipts: true },
               keywords: { $seen: true },
-              receivedAt: "2026-03-02T10:30:00Z",
+              receivedAt: "2026-03-04T10:30:00Z",
             },
-            shipped: { blobId: shipped, mailboxIds: { fld_receipts: true } },
+            shipped: {
+              blobId: shipped,
+              mailboxIds: { inbox: true, fld_receipts: true },
+            },
             flagged: {
               blobId: shipped,
               mailboxIds: { inbox: true },
@@ -887,6 +2221,10 @@ describe("JMAP", () => {
     const importResult = result(imported, setResult);
     expect(importResult.newState).not.toBe(importResult.oldState);
     expect(importResult.notCreated).toEqual({
+      sentWithFolder: expect.objectContaining({
+        type: "invalidProperties",
+        properties: ["mailboxIds"],
+      }),
       flagged: expect.objectContaining({
         type: "invalidProperties",
         properties: ["keywords"],
@@ -904,7 +2242,7 @@ describe("JMAP", () => {
       "the shipping note was imported"
     ).id;
 
-    const [got] = await jmap(accessToken, [
+    const [got, bySent, byReceived] = await jmap(accessToken, [
       [
         "Email/get",
         {
@@ -915,19 +2253,38 @@ describe("JMAP", () => {
             "mailboxIds",
             "keywords",
             "receivedAt",
+            "sentAt",
+            "size",
             "threadId",
           ],
         },
         "g",
       ],
+      ...(["sentAt", "receivedAt"] as const).map(
+        (property) =>
+          [
+            "Email/query",
+            {
+              accountId,
+              filter: { inMailbox: "fld_receipts" },
+              sort: [{ property, isAscending: true }],
+            },
+            property,
+          ] satisfies MethodCall
+      ),
     ]);
+
+    expect(args(bySent).ids).toEqual([receiptId, shippedId]);
+    expect(args(byReceived).ids).toEqual([shippedId, receiptId]);
 
     const [first, second] = result(got, getResult).list;
     expect(first).toMatchObject({
       subject: "Your receipt",
       mailboxIds: { fld_receipts: true },
       keywords: { $seen: true },
-      receivedAt: "2026-03-02T10:30:00.000Z",
+      receivedAt: "2026-03-04T10:30:00.000Z",
+      sentAt: "2026-03-02T09:00:00.000Z",
+      size: importResult.created?.receipt?.size,
     });
     expect(second).toMatchObject({
       subject: "Re: Your receipt",
@@ -935,6 +2292,18 @@ describe("JMAP", () => {
       keywords: {},
       threadId: required(first, "the receipt was found").threadId,
     });
+
+    // Header-only requests must not transfer stored bodies across the mailbox RPC.
+    const metadata = await mailbox(accountId).jmapEmails(
+      "reader",
+      [shippedId, receiptId],
+      ["subject"]
+    );
+
+    expect(metadata.emails.map((row) => row.email)).toEqual([
+      { id: shippedId, subject: "Re: Your receipt" },
+      { id: receiptId, subject: "Your receipt" },
+    ]);
 
     // The same message again is the email already there.
     const [again] = await jmap(accessToken, [
@@ -1080,7 +2449,7 @@ describe("JMAP", () => {
       destroyed: [],
     });
     expect(result(limited, changeResult).created).toEqual([emailId]);
-    // A state from before the change log: the client resyncs.
+    // A plain counter, as 0.4 gave: the client resyncs.
     expect(required(stale, "an answer")[0]).toBe("error");
     expect(args(stale)).toMatchObject({ type: "cannotCalculateChanges" });
 
@@ -1101,6 +2470,17 @@ describe("JMAP", () => {
     ]);
 
     expect(result(many, getResult).list).toEqual([{ id: emailId }]);
+
+    // Outside Trash it isn't destroyed: nothing answers "destroyed" for
+    // mail that still exists.
+    const [refused] = await jmap(accessToken, [
+      ["Email/set", { accountId, destroy: [emailId] }, "d"],
+    ]);
+
+    expect(result(refused, setResult)).toMatchObject({
+      destroyed: null,
+      notDestroyed: { [emailId]: { type: "forbidden" } },
+    });
 
     // Deleted for good from Trash: the email and its thread are destroyed.
     const [, threadBefore] = await jmap(accessToken, [
@@ -1151,6 +2531,9 @@ describe("JMAP", () => {
             {
               blobId: await uploadMessage(accessToken, accountId, raw),
               mailboxIds: { inbox: true },
+              receivedAt: new Date(
+                Date.UTC(2026, 2, key.charCodeAt(0) - 96)
+              ).toISOString(),
             },
           ])
         )
@@ -1169,13 +2552,18 @@ describe("JMAP", () => {
       c: message("qccc", "Offsite"),
     });
 
-    const query = (collapseThreads: boolean) =>
+    const newestFirst = { property: "receivedAt", isAscending: false };
+
+    const query = (
+      collapseThreads: boolean,
+      byDate: { property: string; isAscending?: boolean } = newestFirst
+    ) =>
       [
         "Email/query",
         {
           accountId,
           filter: { inMailbox: "inbox" },
-          sort: [{ property: "receivedAt", isAscending: false }],
+          sort: [byDate],
           collapseThreads,
         },
         collapseThreads ? "threads" : "emails",
@@ -1187,20 +2575,27 @@ describe("JMAP", () => {
       ids: z.array(z.string()),
     });
 
-    const before = (await jmap(accessToken, [query(false), query(true)])).map(
-      (response) => result(response, queryResult)
+    const queries = [
+      query(false),
+      query(true),
+      query(true, { property: "receivedAt" }),
+    ];
+
+    const before = (await jmap(accessToken, queries)).map((response) =>
+      result(response, queryResult)
     );
 
     expect(before[0]?.canCalculateChanges).toBe(true);
 
     // A reply in Plans' thread, a new message, and Budget archived.
-    await importAll({
+    const later = await importAll({
       d: message("qdddd", "Re: Plans", [
         "In-Reply-To: <qa@example.net>",
         "References: <qa@example.net>",
       ]),
       e: message("qeeeee", "Invoice"),
     });
+
     await jmap(accessToken, [
       [
         "Email/set",
@@ -1221,11 +2616,78 @@ describe("JMAP", () => {
       added: z.array(z.object({ id: z.string(), index: z.number() })),
     });
 
-    const after = (await jmap(accessToken, [query(false), query(true)])).map(
-      (response) => result(response, queryResult)
+    const after = (await jmap(accessToken, queries)).map((response) =>
+      result(response, queryResult)
     );
 
-    for (const [index, collapseThreads] of [false, true].entries()) {
+    const oldest = required(after[2], "oldest-first threads").ids;
+    const original = required(first.a, "Plans").id;
+    const reply = required(later.d, "reply to Plans").id;
+    const offsite = required(first.c, "Offsite").id;
+    expect(
+      oldest.filter((id) => [original, reply, offsite].includes(id))
+    ).toEqual([original, offsite]);
+    expect(
+      after[1]?.ids.filter((id) => [original, reply, offsite].includes(id))
+    ).toEqual([reply, offsite]);
+
+    // An anchor is a position in the filtered, collapsed list, even when a
+    // position is also supplied. Archived Budget is outside this query.
+    const threads = required(after[1], "collapsed thread listing").ids;
+
+    const current = {
+      ...query(true)[1],
+      sinceQueryState: required(after[1], "current threads").queryState,
+    };
+
+    const [idle, counted] = await jmap(accessToken, [
+      ["Email/queryChanges", current, "idle"],
+      ["Email/queryChanges", { ...current, calculateTotal: true }, "count"],
+    ]);
+
+    expect(args(idle)).toMatchObject({
+      newQueryState: current.sinceQueryState,
+      removed: [],
+      added: [],
+    });
+    expect(args(idle)).not.toHaveProperty("total");
+    expect(args(counted)).toMatchObject({
+      removed: [],
+      added: [],
+      total: threads.length,
+    });
+    const anchor = required(threads[1], "the second listed thread");
+
+    const page = (tag: string, options: Record<string, JsonValue>) =>
+      [
+        "Email/query",
+        { ...query(true)[1], limit: 1, ...options },
+        tag,
+      ] satisfies MethodCall;
+
+    const pages = await jmap(accessToken, [
+      page("next", { anchor, anchorOffset: 1, position: 0 }),
+      page("top", { anchor, anchorOffset: -3 }),
+      page("last", { position: -1 }),
+      page("past", {
+        anchor,
+        anchorOffset: threads.length,
+        calculateTotal: true,
+      }),
+      page("gone", { anchor: required(first.b, "Budget").id }),
+    ]);
+
+    expect(pages.map(([, body]) => body)).toMatchObject([
+      { position: 2, ids: [threads[2]] },
+      { position: 0, ids: [threads[0]] },
+      { position: threads.length - 1, ids: threads.slice(-1) },
+      { position: threads.length + 1, ids: [], total: threads.length },
+      { type: "anchorNotFound" },
+    ]);
+
+    expect(args(pages[2])).not.toHaveProperty("total");
+
+    for (const [index, definition] of queries.entries()) {
       const old = required(before[index], "the earlier query");
       const fresh = required(after[index], "the fresh query");
 
@@ -1234,11 +2696,9 @@ describe("JMAP", () => {
         [
           "Email/queryChanges",
           {
-            accountId,
-            filter: { inMailbox: "inbox" },
-            sort: [{ property: "receivedAt", isAscending: false }],
-            collapseThreads,
+            ...definition[1],
             sinceQueryState: old.queryState,
+            calculateTotal: true,
           },
           "q",
         ],
@@ -1259,6 +2719,10 @@ describe("JMAP", () => {
 
   it("imports with mail.organize and refuses tokens without it", async () => {
     const organizer = await signIn("mail.read mail.organize");
+    const reader = await signIn("mail.read", organizer.clientId);
+    await checkAccountRights(organizer, { organize: true, submit: false });
+    await checkAccountRights(reader, { organize: false, submit: false });
+    expect(reader.session.state).not.toBe(organizer.session.state);
 
     const note = await uploadMessage(
       organizer.accessToken,
@@ -1298,7 +2762,8 @@ describe("JMAP", () => {
       mailboxIds: { archive: true },
     });
 
-    const sender = await signIn("mail.read mail.send");
+    const sender = await signIn("mail.read mail.send", organizer.clientId);
+    await checkAccountRights(sender, { organize: false, submit: true });
 
     const [refused] = await jmap(sender.accessToken, [
       [
@@ -1326,12 +2791,19 @@ describe("JMAP", () => {
         "the stack binds a VAPID public key"
       ),
     });
+
     // The push service, as the Worker reaches it.
-    const posts: { url: string; body: z.output<typeof pushBody> }[] = [];
+    const posts: {
+      url: string;
+      topic: string | null;
+      body: z.output<typeof pushBody>;
+    }[] = [];
+
     internet.handle(async (request) => {
       if (request.target.hostname !== "push.example.net") return undefined;
       posts.push({
         url: request.url,
+        topic: request.headers.get("topic"),
         body: pushBody.parse(await request.json()),
       });
 
@@ -1376,6 +2848,7 @@ describe("JMAP", () => {
     await hooks.call("realtime.deliverJmapStateChange", {
       mailboxId: accountId,
       state: "1",
+      delivered: true,
     });
     expect(posts).toHaveLength(1);
 
@@ -1418,9 +2891,11 @@ describe("JMAP", () => {
       },
     ]);
 
+    // Mail read or moved: EmailDelivery stays, so no "new mail" alert.
     await hooks.call("realtime.deliverJmapStateChange", {
       mailboxId: accountId,
       state: "9",
+      delivered: false,
     });
     expect(posts.at(-1)).toMatchObject({
       url: "https://push.example.net/jmap/phone-1",
@@ -1429,12 +2904,93 @@ describe("JMAP", () => {
         changed: { [accountId]: { Email: "9", Mailbox: "9", Thread: "9" } },
       },
     });
+    expect(required(posts.at(-1), "a state change").body).not.toHaveProperty([
+      "changed",
+      accountId,
+      "EmailDelivery",
+    ]);
+
+    // New mail: EmailDelivery moves too.
+    await hooks.call("realtime.deliverJmapStateChange", {
+      mailboxId: accountId,
+      state: "10",
+      delivered: true,
+    });
+    expect(posts.at(-1)).toMatchObject({
+      body: { changed: { [accountId]: { EmailDelivery: "10" } } },
+    });
+
+    // Under a topic of its own: a later plain change, while the phone is
+    // offline, must not replace the one push that says new mail came.
+    const plainTopic = required(posts.at(-2), "a plain state change").topic;
+    const deliveryTopic = required(posts.at(-1), "a delivery").topic;
+
+    expect(plainTopic).toBeString();
+    expect(deliveryTopic).toBeString();
+    expect(deliveryTopic).not.toBe(plainTopic);
 
     const [destroyed] = await jmap(accessToken, [
       ["PushSubscription/set", { destroy: [subscriptionId] }, "d"],
     ]);
 
     expect(result(destroyed, setResult).destroyed).toEqual([subscriptionId]);
+  });
+
+  it("answers for more push subscription ids than a statement binds", async () => {
+    const { accessToken } = await signIn();
+    const ids = Array.from({ length: 150 }, (_, index) => `push-${index}`);
+
+    const [got, set] = await jmap(accessToken, [
+      ["PushSubscription/get", { ids }, "g"],
+      [
+        "PushSubscription/set",
+        {
+          update: Object.fromEntries(ids.map((id) => [id, { types: null }])),
+          destroy: ids,
+        },
+        "s",
+      ],
+    ]);
+
+    expect(args(got)).toMatchObject({ list: [], notFound: ids });
+
+    const answer = z
+      .object({
+        notUpdated: z.record(z.string(), setError),
+        notDestroyed: z.record(z.string(), setError),
+      })
+      .parse(args(set));
+
+    expect(Object.keys(answer.notUpdated)).toEqual(ids);
+    expect(Object.keys(answer.notDestroyed)).toEqual(ids);
+  });
+
+  it("refuses a push subscription to a host that isn't public", async () => {
+    const { accessToken } = await signIn();
+
+    const [created] = await jmap(accessToken, [
+      [
+        "PushSubscription/set",
+        {
+          create: {
+            internal: {
+              deviceClientId: "internal-1",
+              url: "https://10.0.0.1/hook",
+            },
+            local: {
+              deviceClientId: "local-1",
+              url: "https://localhost/hook",
+            },
+          },
+        },
+        "p",
+      ],
+    ]);
+
+    expect(result(created, setResult).notCreated).toMatchObject({
+      internal: { type: "invalidProperties" },
+      local: { type: "invalidProperties" },
+    });
   });
 
   it("streams state changes over EventSource", async () => {

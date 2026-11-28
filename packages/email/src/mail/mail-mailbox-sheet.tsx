@@ -8,19 +8,18 @@ import {
 } from "@open-workspace/core/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronsUpDown, X } from "lucide-react";
+import { useQueryState } from "nuqs";
 import { useEffect } from "react";
-import { useLocation, useNavigate } from "react-router";
-import { z } from "zod";
 
-import { folderAfterMailboxSwitch } from "./mail-folders";
 import { MailboxGlyph } from "./mail-nav";
 import { CountPill } from "./mail-primitives";
-import { conversationsQuery, foldersQuery } from "./mail-queries";
+import { prefetchMailboxSwitch } from "./mail-queries";
+import { mailSearchParams } from "./mail-search-params";
 import type { Mailbox } from "./types";
 import type { MailController } from "./use-mail-controller";
 
 /** What names a mailbox in tight spots: the address for a person's own, the name for a shared one. */
-export function mailboxCaption(mailbox: Mailbox) {
+function mailboxCaption(mailbox: Mailbox) {
   return mailbox.kind === "shared" ? mailbox.displayName : mailbox.address;
 }
 
@@ -41,7 +40,8 @@ export function MailboxCaption({ mail }: { mail: MailController }) {
  * nothing to switch to, so there is no button.
  */
 export function DockMailboxSwitcher({ mail }: { mail: MailController }) {
-  const sheet = useMailboxSheet();
+  const [sheet, setSheet] = useQueryState("sheet", mailSearchParams.sheet);
+  const open = sheet === "mailboxes";
   const { mailbox, mailboxes } = mail;
 
   if (!mailbox || mailboxes.length < 2) return null;
@@ -55,13 +55,13 @@ export function DockMailboxSwitcher({ mail }: { mail: MailController }) {
       <button
         type="button"
         aria-haspopup="dialog"
-        aria-expanded={sheet.open}
+        aria-expanded={open}
         aria-label={`Mailbox: ${mailbox.displayName}${unreadElsewhere ? ", unread mail in other mailboxes" : ""}`}
         title={mailboxCaption(mailbox)}
-        onClick={sheet.show}
+        onClick={() => void setSheet("mailboxes")}
         className={cn(
           "text-muted-foreground hover:text-foreground focus-visible:ring-ring flex h-12 shrink-0 items-center gap-0.5 rounded-xl pr-1 pl-2 outline-none focus-visible:ring-2",
-          sheet.open && "bg-sidebar-accent text-foreground"
+          open && "bg-sidebar-accent text-foreground"
         )}
       >
         <span className="relative shrink-0">
@@ -83,7 +83,11 @@ export function DockMailboxSwitcher({ mail }: { mail: MailController }) {
           strokeWidth={2}
         />
       </button>
-      <MailboxSheet mail={mail} open={sheet.open} onClose={sheet.close} />
+      <MailboxSheet
+        mail={mail}
+        open={open}
+        onClose={() => void setSheet(null)}
+      />
     </>
   );
 }
@@ -102,7 +106,7 @@ function MailboxSheet({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const { folder, debouncedSearch, unreadOnly } = mail;
+  const { folder } = mail;
 
   // While the sheet is open, the other mailboxes' folders and the list a
   // switch would land on load, so picking one swaps the screen in a frame.
@@ -115,38 +119,21 @@ function MailboxSheet({
     if (!open) return;
 
     for (const id of otherIds.split(" ").filter(Boolean)) {
-      void queryClient
-        .fetchQuery({ ...foldersQuery(id), staleTime: 30_000 })
-        .then(
-          (data) => {
-            const target = folderAfterMailboxSwitch(folder, data.folders);
-            void queryClient.prefetchInfiniteQuery({
-              ...conversationsQuery(id, target, debouncedSearch, unreadOnly),
-              staleTime: 30_000,
-            });
-          },
-          () => undefined
-        );
+      void prefetchMailboxSwitch(queryClient, id, folder).catch(
+        () => undefined
+      );
     }
-  }, [open, otherIds, folder, debouncedSearch, unreadOnly, queryClient]);
+  }, [open, otherIds, folder, queryClient]);
 
-  async function pick(mailbox: Mailbox) {
+  function pick(mailbox: Mailbox) {
     if (mailbox.id === mail.mailbox?.id) {
       onClose();
 
       return;
     }
 
-    const data = await queryClient
-      .ensureQueryData(foldersQuery(mailbox.id))
-      .catch(() => undefined);
-
     // Replaces the sheet's history entry, so Back returns to the mailbox before.
-    mail.openFolder(
-      mailbox.id,
-      folderAfterMailboxSwitch(folder, data?.folders),
-      true
-    );
+    void mail.switchMailbox(mailbox.id, true);
   }
 
   return (
@@ -188,7 +175,7 @@ function MailboxSheet({
                 <button
                   type="button"
                   aria-current={current ? "true" : undefined}
-                  onClick={() => void pick(item)}
+                  onClick={() => pick(item)}
                   className={cn(
                     // No color transition: the highlight moves at once, as in the folder lists.
                     "flex h-15 w-full items-center gap-3 rounded-xl px-3 text-left outline-none",
@@ -238,38 +225,4 @@ function MailboxSheet({
       </SheetContent>
     </Sheet>
   );
-}
-
-/** The history entry the mailbox sheet opened (see `show`). */
-const sheetState = z.object({ mailboxSheet: z.literal(true) });
-
-/** React Router's history state: the entry's position in this tab's history. */
-const historyState = z.object({ idx: z.number() });
-
-/**
- * The mailbox sheet is a history entry (location state), so the system Back
- * button closes it instead of leaving the folder.
- */
-function useMailboxSheet() {
-  const location = useLocation();
-  const navigate = useNavigate();
-
-  const open = sheetState.safeParse(location.state).success;
-
-  const here = { pathname: location.pathname, search: location.search };
-
-  return {
-    open,
-    show() {
-      if (!open) navigate(here, { state: { mailboxSheet: true } });
-    },
-    close() {
-      // After a reload the sheet's entry may be the first one; then it is replaced.
-      const history = historyState.safeParse(window.history.state);
-      const index = history.success ? history.data.idx : 0;
-
-      if (index > 0) navigate(-1);
-      else navigate(here, { replace: true, state: null });
-    },
-  };
 }

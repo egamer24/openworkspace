@@ -2,13 +2,12 @@ import {
   zValidator,
   oauthScope,
   createDb,
-  mailboxes,
-  users,
   apiError,
   requireAuth,
   requirePermission,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { mailboxes, users } from "@open-workspace/core/schema";
 import { desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 

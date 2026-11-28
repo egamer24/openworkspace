@@ -1,6 +1,6 @@
 import type { SenderStatus, Unsubscription } from "../../shared/mail-feedback";
 import type { Email } from "../mailbox/schema";
-import { workspaceBlockFor } from "../mailbox/senders";
+import { senderBlockFor } from "../mailbox/senders";
 import { headerAuthentication } from "./header-metadata";
 import { messageSecurity } from "./message-security";
 import type { SenderHistory } from "./message-security";
@@ -20,20 +20,22 @@ const emptySafetyContext: MessageSafetyContext = {
   workspaceBlocks: new Map(),
 };
 
-/** Block, trust and report state for the sender, with workspace blocks taking precedence. */
-export function senderStatus(
-  email: Email,
-  safety: MessageSafetyContext
-): SenderStatus | null {
+/**
+ * Block, trust and report state for the sender: the block as delivery
+ * decides it (`senderBlockFor`, on From and envelope sender), trust and
+ * reports of the From address. `safety.senders` holds both addresses.
+ */
+export function senderStatus(email: Email, safety: MessageSafetyContext) {
   if (email.direction !== "incoming") return null;
   const address = email.fromJson[0]?.address.toLocaleLowerCase() ?? "";
   const local = safety.senders[address];
 
   return {
-    block:
-      workspaceBlockFor(address, safety.workspaceBlocks) ??
-      local?.block ??
-      null,
+    block: senderBlockFor(
+      { from: address, envelopeFrom: email.envelopeFrom },
+      safety.workspaceBlocks,
+      (sender) => safety.senders[sender]?.block ?? null
+    ),
     trustedAt: local?.trustedAt ?? null,
     reportedAt: local?.reportedAt ?? null,
   };

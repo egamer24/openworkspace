@@ -4,14 +4,16 @@ import {
   TooltipTrigger,
   useActiveInView,
   useEdgeFade,
+  usePrefetchOnIntent,
   cn,
 } from "@open-workspace/core/ui";
 import { FolderCog, PenLine } from "lucide-react";
 import { useRef } from "react";
 
 import { FolderGlyph } from "./folder-glyph";
-import { orderedFolders, unreadOf } from "./mail-folders";
+import { folderCountLabel, orderedFolders, unreadOf } from "./mail-folders";
 import { DockMailboxSwitcher } from "./mail-mailbox-sheet";
+import { prefetchMailboxOrganization } from "./mail-queries";
 import type { MailController } from "./use-mail-controller";
 
 /**
@@ -29,13 +31,17 @@ export function MobileDock({
   const folders = orderedFolders(mail.folders ?? []);
   const scroller = useRef<HTMLDivElement>(null);
   const fade = useEdgeFade(scroller);
+  const intent = usePrefetchOnIntent();
   useActiveInView(scroller, `${mail.folder} ${folders.length}`);
 
   const tabClass =
     "relative flex h-12 shrink-0 snap-start flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-[10.5px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(0.625rem+env(safe-area-inset-bottom))] z-30 flex justify-center gap-2 px-3 sm:bottom-20 lg:hidden">
+    <div
+      data-mail-dock
+      className="pointer-events-none fixed inset-x-0 bottom-[calc(0.625rem+env(safe-area-inset-bottom))] z-30 flex justify-center gap-2 px-3 sm:bottom-20 lg:hidden"
+    >
       <nav
         aria-label="Mailbox and folders"
         className="mail-pane pointer-events-auto flex w-full max-w-sm min-w-0 items-center overflow-hidden rounded-2xl shadow-[0_8px_24px_-10px_var(--shadow-color-strong),0_1px_2px_var(--shadow-color-weak)]"
@@ -62,8 +68,9 @@ export function MobileDock({
                 type="button"
                 data-active={active || undefined}
                 aria-current={active ? "page" : undefined}
-                aria-label={`${item.name}${unread ? `, ${unread} unread` : ""}`}
+                aria-label={`${item.name}${unread ? `, ${folderCountLabel(item, unread)}` : ""}`}
                 title={item.kind === "custom" ? item.name : undefined}
+                {...mail.listIntent(mail.mailbox?.id, item.id)}
                 onClick={() => mail.selectFolder(item.id)}
                 className={cn(
                   tabClass,
@@ -107,6 +114,14 @@ export function MobileDock({
                       type="button"
                       aria-haspopup="dialog"
                       aria-label="Manage folders and AI sorting"
+                      {...intent((queryClient) =>
+                        mail.mailbox
+                          ? prefetchMailboxOrganization(
+                              queryClient,
+                              mail.mailbox.id
+                            )
+                          : undefined
+                      )}
                       onClick={onManageFolders}
                       className={cn(
                         tabClass,
@@ -126,6 +141,7 @@ export function MobileDock({
       <button
         type="button"
         aria-label="New message"
+        data-compose-opener
         disabled={!mail.mailbox?.canSend}
         onClick={mail.openCompose}
         className="bg-primary text-primary-foreground focus-visible:ring-ring pointer-events-auto grid size-14 shrink-0 place-items-center rounded-2xl shadow-[inset_0_1px_0_oklch(1_0_0/0.2),0_8px_20px_-8px_var(--primary)] transition-[filter,transform] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-offset-2 active:scale-95 disabled:opacity-50"

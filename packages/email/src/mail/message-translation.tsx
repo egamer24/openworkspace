@@ -1,7 +1,7 @@
 import { responseJson } from "@open-workspace/core/ui";
 import { useMutation } from "@tanstack/react-query";
 import { Languages, LoaderCircle } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useContext, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -9,11 +9,11 @@ import {
   MAX_TRANSLATION_SEGMENTS,
 } from "../../shared/mail-translation";
 import { mailApi } from "../lib/mail-api";
-import { EmailHtmlBody, messageTextClassName } from "./email-html-body";
-import { emailHtmlTextSegments } from "./translation-html";
+import { TranslationEnabled } from "./message-body";
+import type { MessageBodyContent } from "./message-body";
+import { emailHtmlTextSegments, translatedEmailHtml } from "./translation-html";
 import { browserLanguage, COMMON_LANGUAGES } from "./translation-language";
 import type { MessageDetail } from "./types";
-import { useSanitizedEmailHtml } from "./use-sanitized-email-html";
 
 type TranslationResult = {
   messageId: string;
@@ -36,29 +36,14 @@ export type MessageTranslationState = ReturnType<typeof useMessageTranslation>;
  */
 export function useMessageTranslation(
   message: MessageDetail,
+  source: MessageBodyContent,
+  ready: boolean,
   mailboxId?: string
 ) {
   const [language, setLanguage] = useState(browserLanguage);
   const [result, setResult] = useState<TranslationResult | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
-  const html = useSanitizedEmailHtml(mailboxId ?? "", message);
-
-  const sourceHtml =
-    message.direction === "incoming"
-      ? html.data?.renderAsHtml
-        ? html.data.srcDoc
-        : null
-      : html.data?.composerHtml || null;
-
-  const segments = useMemo(
-    () =>
-      sourceHtml
-        ? emailHtmlTextSegments(sourceHtml)
-        : [message.bodyText || message.preview].filter((text) =>
-            Boolean(text.trim())
-          ),
-    [message.bodyText, message.preview, sourceHtml]
-  );
+  const enabled = useContext(TranslationEnabled);
 
   const mutation = useMutation({
     mutationFn: async ({
@@ -79,7 +64,23 @@ export function useMessageTranslation(
   });
 
   const cached = result?.messageId === message.id ? result : null;
-  const visible = showTranslation && cached?.language === language;
+  const visible = enabled && showTranslation && cached?.language === language;
+  const translations = visible ? cached.translations : undefined;
+  const { format, value } = source;
+
+  const body: MessageBodyContent = translations
+    ? {
+        format,
+        value:
+          (format === "text"
+            ? translations[0]
+            : translatedEmailHtml(
+                value,
+                translations,
+                format === "document"
+              )) ?? value,
+      }
+    : { format, value };
 
   const languages = COMMON_LANGUAGES.includes(language)
     ? COMMON_LANGUAGES
@@ -95,6 +96,11 @@ export function useMessageTranslation(
     }
 
     setShowTranslation(false);
+
+    const segments =
+      format === "text"
+        ? [value].filter((text) => text.trim())
+        : emailHtmlTextSegments(value);
 
     if (!segments.length) {
       toast.error("Message has no text to translate");
@@ -133,16 +139,17 @@ export function useMessageTranslation(
   }
 
   return {
-    available: Boolean(mailboxId && (message.bodyText || message.bodyHtml)),
-    ready: !(message.bodyHtml && html.isPending),
+    available: Boolean(
+      enabled && mailboxId && (message.bodyText || message.bodyHtml)
+    ),
+    ready,
     pending: mutation.isPending,
     language,
     languages,
     /** Translated text is cached for the current language. */
     hasResult: cached?.language === language,
     visible,
-    translations: visible ? cached.translations : undefined,
-    sourceHtml,
+    body,
     translate,
     showOriginal: () => setShowTranslation(false),
   };
@@ -180,46 +187,6 @@ export function TranslationBar({
           Show original
         </button>
       )}
-    </div>
-  );
-}
-
-/** Message body: sanitized HTML, composer HTML or plain text, translated in place when requested. */
-export function MessageBody({
-  message,
-  mailboxId,
-  translation,
-}: {
-  message: MessageDetail;
-  mailboxId?: string;
-  translation: MessageTranslationState;
-}) {
-  if (!mailboxId || !(message.bodyText || message.bodyHtml)) {
-    return (
-      <div className={messageTextClassName}>
-        {message.bodyText ||
-          (message.quotedText
-            ? "No new text"
-            : message.preview || "No text body")}
-      </div>
-    );
-  }
-
-  const { translations } = translation;
-
-  if (message.bodyHtml && (!translations || translation.sourceHtml)) {
-    return (
-      <EmailHtmlBody
-        mailboxId={mailboxId}
-        message={message}
-        translations={translations}
-      />
-    );
-  }
-
-  return (
-    <div className={messageTextClassName}>
-      {translations ? translations[0] : message.bodyText}
     </div>
   );
 }

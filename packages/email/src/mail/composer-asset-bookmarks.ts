@@ -106,6 +106,7 @@ function applyBookmarkTransaction(
   oldState: EditorState,
   newState: EditorState
 ) {
+  if (!transaction.docChanged) return value;
   const next = new Map<string, AssetBookmark>();
 
   for (const bookmark of value.values()) {
@@ -410,16 +411,34 @@ export function composerAssetIds(state: EditorState) {
   return [...(composerAssetBookmarksKey.getState(state)?.keys() ?? [])];
 }
 
-export function withoutComposerAssetNodes(fragment: Fragment): Fragment {
-  const children: ProseMirrorNode[] = [];
-  fragment.forEach((node) => {
-    if (node.type.name === "composerAsset") return;
-    children.push(
-      node.content.size > 0
-        ? node.copy(withoutComposerAssetNodes(node.content))
-        : node
-    );
-  });
+export function filterPastedAssets(
+  fragment: Fragment,
+  session: ComposerSession
+) {
+  const { assets, documentAssetIds } = session.getSnapshot();
 
-  return Fragment.fromArray(children);
+  // Cut removes the node, but the session keeps its upload for undo.
+  const available = new Set(
+    assets
+      .filter((asset) => !documentAssetIds.has(asset.id))
+      .map((asset) => asset.id)
+  );
+
+  function filter(content: Fragment) {
+    const children: ProseMirrorNode[] = [];
+    content.forEach((node) => {
+      if (
+        node.type.name === "composerAsset" &&
+        !available.delete(String(node.attrs.assetId))
+      ) {
+        return;
+      }
+
+      children.push(node.content.size ? node.copy(filter(node.content)) : node);
+    });
+
+    return Fragment.fromArray(children);
+  }
+
+  return filter(fragment);
 }

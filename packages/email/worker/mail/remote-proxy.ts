@@ -80,7 +80,7 @@ type Ipv6Groups = [
 ];
 
 /** The eight 16-bit groups of an IPv6 address (brackets, a zone, an IPv4 tail allowed), or null. */
-function ipv6Groups(hostname: string): Ipv6Groups | null {
+function ipv6Groups(hostname: string) {
   let value = hostname
     .toLowerCase()
     .replaceAll(/^\[|\]$/gu, "")
@@ -118,7 +118,7 @@ function ipv6Groups(hostname: string): Ipv6Groups | null {
 
   if (groups.length !== 8) return null;
 
-  return [g0, g1, g2, g3, g4, g5, g6, g7];
+  return [g0, g1, g2, g3, g4, g5, g6, g7] satisfies Ipv6Groups;
 }
 
 /**
@@ -183,7 +183,7 @@ function isBlockedIp(hostname: string) {
   return !groups || isBlockedIpv6(groups);
 }
 
-export function assertProxyableRemoteUrl(value: string): URL {
+export function assertProxyableRemoteUrl(value: string) {
   let url: URL;
 
   try {

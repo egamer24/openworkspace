@@ -91,7 +91,7 @@ export function securityWarnings(input: {
   delivery?: DeliveryFacts | null;
   /** Trusted senders keep only danger-level warnings. */
   trusted?: boolean;
-}): SecurityWarning[] {
+}) {
   const warnings: SecurityWarning[] = [];
   const spamhaus = input.intel?.spamhaus;
   const dbl = spamhaus?.dbl.listings ?? [];
@@ -198,7 +198,7 @@ export function messageSecurity(input: {
   listId?: string | null;
   delivery?: DeliveryFacts | null;
   trusted?: boolean;
-}): MessageSecurity {
+}) {
   const auth = input.authentication;
 
   const fromDomain =
@@ -261,5 +261,5 @@ export function messageSecurity(input: {
       listId: input.listId ?? null,
     }),
     trusted: Boolean(input.trusted),
-  };
+  } satisfies MessageSecurity;
 }

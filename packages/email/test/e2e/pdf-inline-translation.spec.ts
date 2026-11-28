@@ -69,7 +69,10 @@ test("translates PDF table text in place and restores the original on failure", 
       ];
     }
 
-    await route.fulfill({ response, json: body });
+    await route.fulfill({
+      response,
+      json: { ...body, translationEnabled: true },
+    });
   });
   await page.route("**/api/mail/messages/*/attachments/*/preview?*", (route) =>
     route.fulfill({ contentType: "application/pdf", body: pdf })

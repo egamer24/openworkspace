@@ -10,7 +10,7 @@ import {
   cn,
 } from "@open-workspace/core/ui";
 import { Check, LoaderCircle } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type {
   ClipboardEvent,
   FocusEvent,
@@ -56,29 +56,37 @@ export function RecipientCombobox({
   onChange: (value: RecipientFieldValue) => void;
 }) {
   const [focused, setFocused] = useState(false);
-  const [invalid, setInvalid] = useState(false);
+
+  const [invalid, setInvalid] = useState(
+    () => parseComposerRecipients(value.input).invalidParts.length > 0
+  );
+
   // Escape, or a click outside, hides the list until the text changes.
   const [dismissed, setDismissed] = useState(false);
-  // The option the arrow keys or pointer are on. Without one, Enter takes the
-  // first suggestion, which looks highlighted for that reason.
+  // Keep explicit selection separate from the default for a partial contact search.
   const [highlighted, setHighlighted] = useState<ComposerRecipient>();
   const chipsRef = useRef<HTMLDivElement>(null);
-  const query = useDebouncedValue(value.input.trim(), 120);
+  const typed = value.input.trim();
+  const typedRecipients = parseComposerRecipients(typed);
+
+  const complete =
+    typedRecipients.recipients.length > 0 &&
+    !typedRecipients.invalidParts.length;
+
+  const query = useDebouncedValue(typed, 120);
+  // Enter must only accept a suggestion for the text currently in the field.
+  const queryReady = Boolean(typed) && query === typed;
 
   const suggestionsQuery = useRecipientSuggestions(
     mailboxId,
     query,
-    focused && !disabled && Boolean(value.input.trim())
+    focused && !disabled && queryReady
   );
 
-  const selected = useMemo(
-    () =>
-      new Set(
-        value.recipients.map((recipient) =>
-          normalizeExternalEmailAddress(recipient.address)
-        )
-      ),
-    [value.recipients]
+  const selected = new Set(
+    value.recipients.map((recipient) =>
+      normalizeExternalEmailAddress(recipient.address)
+    )
   );
 
   const suggestions = (suggestionsQuery.data?.suggestions ?? []).flatMap(
@@ -98,11 +106,7 @@ export function RecipientCombobox({
   );
 
   const open =
-    !disabled &&
-    focused &&
-    !dismissed &&
-    Boolean(value.input.trim()) &&
-    suggestions.length > 0;
+    !disabled && focused && !dismissed && queryReady && suggestions.length > 0;
 
   function addRecipients(recipients: ComposerRecipient[]) {
     if (!recipients.length) return;
@@ -131,12 +135,11 @@ export function RecipientCombobox({
   }
 
   function commitInput() {
-    const parsed = parseComposerRecipients(value.input);
-    const hasInvalid = parsed.invalidParts.length > 0;
+    const hasInvalid = typedRecipients.invalidParts.length > 0;
     setInvalid(hasInvalid);
 
-    if (hasInvalid || !parsed.recipients.length) return false;
-    addRecipients(parsed.recipients);
+    if (hasInvalid || !typedRecipients.recipients.length) return false;
+    addRecipients(typedRecipients.recipients);
 
     return true;
   }
@@ -156,8 +159,9 @@ export function RecipientCombobox({
       return;
     }
 
-    if (event.key === "Enter" && open) {
-      if (highlighted) return;
+    if (event.key === "Enter" && open && highlighted) return;
+
+    if (event.key === "Enter" && open && !complete) {
       event.preventDefault();
       event.preventBaseUIHandler();
       const [first] = suggestions;
@@ -174,6 +178,14 @@ export function RecipientCombobox({
       event.key === ";"
     ) {
       if (!value.input.trim()) return;
+
+      // Inside a quoted name ("Smith, Ann"), a comma is part of the name.
+      if (
+        (event.key === "," || event.key === ";") &&
+        (value.input.match(/"/gu)?.length ?? 0) % 2 === 1
+      ) {
+        return;
+      }
 
       if (event.key === "Tab") {
         // An address that does not parse keeps focus here, marked invalid.
@@ -192,7 +204,13 @@ export function RecipientCombobox({
     const text = event.clipboardData.getData("text");
 
     if (!RECIPIENT_SEPARATOR.test(text)) return;
-    const parsed = parseComposerRecipients(text);
+    const input = event.currentTarget;
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+
+    const parsed = parseComposerRecipients(
+      input.value.slice(0, start) + text + input.value.slice(end)
+    );
 
     if (parsed.invalidParts.length || !parsed.recipients.length) {
       setInvalid(parsed.invalidParts.length > 0);
@@ -231,17 +249,20 @@ export function RecipientCombobox({
       inputValue={value.input}
       open={open}
       disabled={disabled}
-      autoHighlight
+      autoHighlight={!complete}
       openOnInputClick={false}
       isItemEqualToValue={(item, other) => item.address === other.address}
       itemToStringLabel={(recipient) => recipient.name || recipient.address}
-      onItemHighlighted={(recipient) => setHighlighted(recipient)}
+      onItemHighlighted={(recipient, details) =>
+        setHighlighted(details.reason === "none" ? undefined : recipient)
+      }
       onOpenChange={(next) => setDismissed(!next)}
       onInputValueChange={(next, details) => {
         // The combobox clears its text when the list closes; typed addresses stay until committed.
         if (details.reason !== "input-change") return;
         setInvalid(false);
         setDismissed(false);
+        setHighlighted(undefined);
         onChange({ ...value, input: next });
       }}
       onValueChange={(next, details) => {
@@ -308,7 +329,9 @@ export function RecipientCombobox({
             <ComboboxItem
               key={suggestion.address}
               value={suggestion}
-              data-default={(index === 0 && !highlighted) || undefined}
+              data-default={
+                (index === 0 && !complete && !highlighted) || undefined
+              }
               className="group/suggestion data-default:bg-accent data-default:text-accent-foreground gap-2 rounded-lg px-2.5 py-2"
             >
               <Monogram

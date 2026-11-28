@@ -129,11 +129,8 @@ export const hooks = {
     type Container = Env["OFFICE_PREVIEW_CONTAINER"];
 
     const failingConverter = {
-      convert: (
-        sourceKey: string,
-        extension: string
-      ): Promise<"failed" | "ready"> =>
-        Promise.reject(
+      convert: (sourceKey: string, extension: string) =>
+        Promise.reject<"failed" | "ready">(
           new Error(
             `Office preview container is not configured (${extension} ${sourceKey})`
           )

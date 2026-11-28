@@ -1,6 +1,6 @@
 import { required } from "@open-workspace/core/shared";
 import { expect, test } from "playwright/test";
-import type { Locator, Page } from "playwright/test";
+import type { Locator, Page, Route } from "playwright/test";
 import { z } from "zod";
 
 /** Where the browser PUTs attachments locally: the mail bucket's presigned URLs on Alchemy's local S3 endpoint. */
@@ -74,6 +74,72 @@ test("opens the seeded inbox and reads a message", async ({ page }) => {
   await expect(
     page.getByText("Replying to Kai Lindqvist", { exact: false })
   ).toBeVisible();
+});
+
+test("a conversation opens with its header where it stays", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+
+  const row = page.getByRole("button", {
+    name: "Open Friday launch checklist",
+  });
+
+  await expect(row).toBeVisible();
+
+  // The conversation's response waits until the loading state is measured.
+  let release = () => {};
+
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await page.route(
+    "**/api/mail/conversations/conv_demo_maya?*",
+    async (route) => {
+      await held;
+      await route.continue();
+    }
+  );
+
+  const draftLists: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/mail/drafts") {
+      draftLists.push(request.url());
+    }
+  });
+  const loading = page.getByRole("region", { name: "Loading conversation" });
+  const conversation = page.getByRole("article");
+
+  const heading = (scope: Locator) =>
+    scope.getByRole("heading", { name: "Friday launch checklist" });
+
+  const sender = (scope: Locator) =>
+    scope.getByText("Maya Chen", { exact: true });
+
+  await row.click();
+  await expect(sender(loading)).toBeVisible();
+  // The list's text preview is not shown in place of the body.
+  await expect(loading.getByText("I grouped the remaining work")).toHaveCount(
+    0
+  );
+
+  const loadingBoxes = [
+    await heading(loading).boundingBox(),
+    await sender(loading).boundingBox(),
+  ];
+
+  release();
+  await expect(
+    conversation.getByText("I grouped the remaining work", { exact: false })
+  ).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  expect([
+    await heading(conversation).boundingBox(),
+    await sender(conversation).boundingBox(),
+  ]).toEqual(loadingBoxes);
+  expect(draftLists).toEqual([]);
 });
 
 test("opens mailboxes, folders and conversations from their paths", async ({
@@ -330,11 +396,20 @@ test("searches message bodies across the selected folder", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Open seeded local demo" }).click();
   await page.waitForURL(/\/mail\//u);
+
+  // An older, already read message would normally open collapsed.
+  const marked = await page.request.patch(
+    "/api/mail/messages/msg_demo_01/read?mailboxId=mbx_demo_personal",
+    { data: { isRead: true } }
+  );
+
+  expect(marked.ok()).toBe(true);
+  await page.reload();
   // The shell remounts for the resolved mailbox; type only once its list is up.
   await expect(
     page.getByRole("button", { name: /^Open Friday launch checklist/u })
   ).toBeVisible();
-  const search = page.locator('input[placeholder="Search mail"]:visible');
+  const search = page.locator('input[placeholder="Search in Inbox"]:visible');
   await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -351,6 +426,15 @@ test("searches message bodies across the selected folder", async ({ page }) => {
   await expect(
     page.getByText("Friday launch checklist", { exact: true })
   ).toHaveCount(0);
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "three decisions" })
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: /^Open The craft behind fast software/u })
+    .click();
+  await expect(
+    page.getByRole("article").getByText(/the three decisions we should make/u)
+  ).toBeVisible();
 });
 
 test("opens a responsive composer", async ({ page }, testInfo) => {
@@ -417,6 +501,7 @@ test("phones switch mailboxes from the start of the dock", async ({
   await expect(
     sheet.getByRole("button", { name: /^Sam Brooks/u })
   ).toHaveAttribute("aria-current", "true");
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\?sheet=mailboxes$/u);
   await page.goBack();
   await expect(sheet).toBeHidden();
   await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
@@ -431,6 +516,9 @@ test("phones switch mailboxes from the start of the dock", async ({
   await expect(title).toHaveText("Inbox");
   // A shared mailbox is captioned with its name.
   await expect(caption).toHaveText("Customer care");
+  // The switcher the sheet opened from goes while the mailbox loads: the
+  // list takes focus.
+  await expect(list).toBeFocused();
   await expect(
     dock.getByRole("button", { name: /^Mailbox: Customer care/u })
   ).toBeVisible();
@@ -454,8 +542,19 @@ test("phones switch mailboxes from the start of the dock", async ({
   await expect(sheet).toBeHidden();
   await dock.getByRole("button", { name: /^Mailbox:/u }).click();
   await expect(sheet).toBeVisible();
+  await expect(page).toHaveURL(
+    /\/mail\/mbx_demo_support\/sent\?sheet=mailboxes$/u
+  );
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_support\/sent$/u);
+
+  // Closing is a step of its own: Back opens the sheet again.
+  await page.goBack();
+  await expect(page).toHaveURL(
+    /\/mail\/mbx_demo_support\/sent\?sheet=mailboxes$/u
+  );
+  await expect(sheet).toBeVisible();
 });
 
 test("phones reach every folder from the dock", async ({ page }, testInfo) => {
@@ -607,6 +706,188 @@ test("a custom folder moves among the system folders", async ({
   );
 });
 
+test("a minimized composer keeps what was typed", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "Desktop composer assertion");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const body = composer.getByRole("textbox", { name: "Message body" });
+  await body.click();
+  await page.keyboard.type("Typed before minimizing.");
+
+  await composer.getByRole("button", { name: "Minimize composer" }).click();
+  await expect(composer).toBeHidden();
+  // Focus moves to the minimized window, and back as it is restored.
+
+  const minimized = page.getByRole("region", {
+    name: "Minimized message composer",
+  });
+
+  await expect(minimized.getByRole("button").first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    composer.getByRole("button", { name: "Minimize composer" })
+  ).toBeFocused();
+
+  // The same editor, with its undo history: not one rebuilt from the draft.
+  await expect(body).toContainText("Typed before minimizing.");
+  await body.click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(body).not.toContainText("Typed before minimizing.");
+});
+
+test("the desktop composer is a corner window the page stays usable beside", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Desktop layout assertion");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+
+  const opener = mailNavigation(page).getByRole("button", {
+    name: "New message",
+  });
+
+  await opener.click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const to = composer.getByRole("combobox", { name: "To recipients" });
+  await expect(to).toBeFocused();
+
+  // Focus isn't trapped: Shift+Tab from its first control leaves it.
+  await composer.getByRole("button", { name: "Discard draft" }).focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(composer).toBeVisible();
+  expect(
+    await composer.evaluate(
+      (dialog) =>
+        document.activeElement !== document.body &&
+        !dialog.contains(document.activeElement)
+    )
+  ).toBe(true);
+
+  // Escape out on the page, or a click there, leaves it open.
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("button", { name: "Open Your Workers architecture review" })
+    .click();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks\?compose=/u);
+  await expect(composer).toBeVisible();
+
+  // Escape in it closes it, and focus goes back to New message.
+  await to.focus();
+  await page.keyboard.press("Escape");
+  await expect(composer).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
+test("the phone composer is a full-screen modal that Escape closes", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "Mobile layout assertion");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  const opener = page.getByRole("button", { name: "New message" });
+  await opener.click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await expect(
+    composer.getByRole("combobox", { name: "To recipients" })
+  ).toBeFocused();
+
+  // Tab goes round its controls, never out to the page behind.
+  for (let step = 0; step < 25; step += 1) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- key presses are steps, taken in order
+    await page.keyboard.press("Tab");
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- checked after each step
+    await expect
+      .poll(() =>
+        composer.evaluate((dialog) => dialog.contains(document.activeElement))
+      )
+      .toBe(true);
+  }
+
+  await page.keyboard.press("Escape");
+  await expect(composer).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
+test("phones go back to the list, and Back opens the conversation again", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "Mobile layout assertion");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await page
+    .getByRole("button", { name: "Open The craft behind fast software" })
+    .click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/inbox\/.+/u);
+
+  await page.getByRole("button", { name: "Back to list" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+
+  // Closing was a page of its own: the system Back gesture returns to the
+  // conversation, and once more to the list it opened from.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/inbox\/.+/u);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+});
+
+test("Back closes the original message, not the conversation", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Covered once");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: "Open Your Workers architecture review" })
+    .click();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks$/u);
+
+  const message = page.locator('[data-message-id="msg_demo_02"]');
+  await message.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Show original" }).click();
+  const sheet = page.getByRole("dialog", { name: "Original message" });
+  await expect(sheet).toBeVisible();
+  await expect(page).toHaveURL(
+    /\/inbox\/conv_demo_edgeworks\?original=msg_demo_02$/u
+  );
+
+  await page.goBack();
+  await expect(sheet).toBeHidden();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks$/u);
+
+  // Escape closes it too, to the conversation.
+  await message.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Show original" }).click();
+  await expect(sheet).toBeVisible();
+  await expect(page).toHaveURL(
+    /\/inbox\/conv_demo_edgeworks\?original=msg_demo_02$/u
+  );
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks$/u);
+
+  // Closing is a step of its own: Back opens the original again.
+  await page.goBack();
+  await expect(page).toHaveURL(
+    /\/inbox\/conv_demo_edgeworks\?original=msg_demo_02$/u
+  );
+  await expect(sheet).toBeVisible();
+
+  // A direct link has no conversation entry underneath the sheet.
+  await page.goto(
+    "/mail/mbx_demo_personal/inbox/conv_demo_edgeworks?original=msg_demo_02"
+  );
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks$/u);
+});
+
 test("desktop mail uses navbar navigation and a corner composer", async ({
   page,
 }, testInfo) => {
@@ -630,7 +911,7 @@ test("desktop mail uses navbar navigation and a corner composer", async ({
   expect(y + height).toBeGreaterThan(650);
 });
 
-test("empty composer stops before the send request", async ({
+test("empty composer stops before the send request and sends with just a file", async ({
   page,
 }, testInfo) => {
   test.skip(
@@ -659,9 +940,54 @@ test("empty composer stops before the send request", async ({
   });
   await composer.getByRole("button", { name: "Send", exact: true }).click();
   await expect(
-    page.getByText("Add text to the message before sending")
+    page.getByText("Add text or a file to the message before sending")
   ).toBeVisible();
   expect(sendRequests).toBe(0);
+  await composer.locator('input[type="file"]:not([accept])').setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Notes"),
+  });
+  await expect(composer.getByText("Attached", { exact: true })).toBeVisible();
+
+  const sent = page.waitForResponse(
+    (r) =>
+      r.request().method() === "POST" &&
+      new URL(r.url()).pathname === "/api/mail/messages"
+  );
+
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  const response = await sent;
+  expect(response.status()).toBe(201);
+  expect(await response.json()).toMatchObject({ transportState: "submitted" });
+  await expect(composer).toHaveCount(0);
+});
+
+test("saves a multibyte draft on pagehide when it exceeds the keepalive byte limit", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+
+  const body = page
+    .getByRole("dialog", { name: "New message" })
+    .getByRole("textbox", { name: "Message body" });
+
+  await body.fill("я".repeat(16_000));
+
+  const saved = page.waitForResponse(
+    (r) =>
+      r.request().method() === "PUT" &&
+      new URL(r.url()).pathname.startsWith("/api/mail/drafts/")
+  );
+
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  const response = await saved;
+  const payload = response.request().postData() ?? "";
+  expect(payload.length).toBeLessThan(60_000);
+  expect(Buffer.byteLength(payload)).toBeGreaterThan(65_536);
+  expect(response.ok()).toBe(true);
 });
 
 test("saves a draft only once something is written, as it is when closed", async ({
@@ -721,6 +1047,647 @@ test("saves a draft only once something is written, as it is when closed", async
       data: { html: "", text: "" },
     });
   }
+});
+
+test("sending before autosave reuses the request after a lost response", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const recipient = composer.getByRole("combobox", { name: "To recipients" });
+  const sends: string[] = [];
+  let saves = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      new URL(request.url()).pathname.startsWith("/api/mail/drafts/")
+    ) {
+      saves += 1;
+    }
+  });
+  await page.route("**/api/mail/messages", async (route) => {
+    const payload = z
+      .object({ requestId: z.string(), draftId: z.string().optional() })
+      .parse(route.request().postDataJSON());
+
+    expect(payload.draftId).toBeUndefined();
+    sends.push(payload.requestId);
+    const response = await route.fetch();
+
+    if (sends.length <= 2) {
+      // The server accepted the send, but both the response and the automatic retry were lost.
+      await route.fulfill({
+        status: 503,
+        json: { ok: false, error: { message: "Response lost" } },
+      });
+    } else {
+      expect(response.status()).toBe(200);
+      await route.fulfill({ response });
+    }
+  });
+  await recipient.fill("grace@example.net");
+  await recipient.press("Enter");
+  await composer.getByRole("textbox", { name: "Subject" }).fill("Quick send");
+  await composer
+    .getByRole("textbox", { name: "Message body" })
+    .fill("Sent before saving.");
+  const send = composer.getByRole("button", { name: "Send", exact: true });
+  await send.click();
+  await expect(page.getByText("Response lost")).toBeVisible();
+  // Hiding the page also flushes the autosave, without waiting for its timer.
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await send.click();
+  await expect(composer).toHaveCount(0);
+  expect(sends).toHaveLength(3);
+  expect(new Set(sends).size).toBe(1);
+  expect(saves).toBe(0);
+});
+
+test("autosave keeps later edits after losing a committed save response", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const body = composer.getByRole("textbox", { name: "Message body" });
+  await page.route(
+    "**/api/mail/drafts/**",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort();
+    },
+    { times: 1 }
+  );
+  await body.fill("Early draft");
+  await expect(
+    page.getByText("Could not save the draft", { exact: true })
+  ).toBeVisible();
+
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname.startsWith("/api/mail/drafts/") &&
+      (response.request().postData() ?? "").includes("Later edits")
+  );
+
+  await body.fill("Later edits");
+
+  const { draft } = z
+    .object({ draft: z.object({ version: z.number(), bodyText: z.string() }) })
+    .parse(await (await saved).json());
+
+  expect(draft.version).toBe(2);
+  expect(draft.bodyText.trim()).toBe("Later edits");
+});
+
+test("a rejected send after switching mailboxes saves the original draft", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop",
+    "Switches mailbox through the desktop sidebar"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const to = composer.getByRole("combobox", { name: "To recipients" });
+  await composer.locator('input[type="file"]:not([accept])').setInputFiles({
+    name: "keep.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Keep this attachment"),
+  });
+  await expect(composer.getByText("Attached", { exact: true })).toBeVisible();
+  await to.fill("grace@example.net");
+  await to.press("Enter");
+  await composer
+    .getByRole("textbox", { name: "Message body" })
+    .fill("Keep this after switching");
+  let release = () => {};
+
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await page.route("**/api/mail/messages", async (route) => {
+    await hold;
+    await route.fulfill({
+      status: 400,
+      json: {
+        ok: false,
+        error: { code: "BAD_REQUEST", message: "Delivery refused" },
+      },
+    });
+  });
+
+  const pending = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/api/mail/messages"
+  );
+
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  const sent = (await pending).postDataJSON();
+  expect(sent).not.toHaveProperty("draftId");
+  expect(sent).toMatchObject({ to: ["grace@example.net"] });
+  await folderButton(page, "Customer care").click();
+  await expect(composer).toHaveCount(0);
+  release();
+  await expect(
+    page.getByText("Delivery refused", { exact: true })
+  ).toBeVisible();
+  await expect(page.getByText("Message saved in Drafts.")).toBeVisible();
+
+  const response = await page.request.get(
+    "/api/mail/drafts?mailboxId=mbx_demo_personal"
+  );
+
+  const { drafts } = z
+    .object({
+      drafts: z.array(
+        z.object({
+          to: z.array(z.string()),
+          bodyText: z.string(),
+          attachments: z.array(z.object({ filename: z.string() })),
+        })
+      ),
+    })
+    .parse(await response.json());
+
+  expect(drafts).toContainEqual({
+    to: ["grace@example.net"],
+    bodyText: expect.stringContaining("Keep this after switching"),
+    attachments: [{ filename: "keep.txt" }],
+  });
+});
+
+test("two reply boxes keep the first saved reply", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: /^Open Intro: design systems meetup/u })
+    .click();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_meetup$/u);
+  const other = await context.newPage();
+  await other.goto(page.url());
+
+  const openReply = (tab: Page) =>
+    tab
+      .getByRole("button", { name: /^Reply/u })
+      .last()
+      .click();
+
+  await openReply(page);
+  await openReply(other);
+
+  const save = async (tab: Page, body: string) => {
+    const response = tab.waitForResponse(
+      (r) =>
+        r.request().method() === "PUT" &&
+        new URL(r.url()).pathname.startsWith("/api/mail/drafts/")
+    );
+
+    await tab.getByRole("textbox", { name: "Reply" }).fill(body);
+
+    return (await response).status();
+  };
+
+  expect(await save(page, "First window's reply")).toBe(200);
+  expect(await save(other, "Second window's reply")).toBe(409);
+  await expect(other.getByRole("textbox", { name: "Reply" })).toHaveText(
+    "Second window's reply"
+  );
+  await other
+    .getByRole("button", { name: "Discard reply", exact: true })
+    .click();
+  await other
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Discard reply" })
+    .click();
+  await expect(other.getByRole("textbox", { name: "Reply" })).toHaveText(
+    "First window's reply"
+  );
+  await other
+    .getByRole("button", { name: "Discard reply", exact: true })
+    .click();
+  await other
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Discard reply" })
+    .click();
+  await expect(other.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+});
+
+test("reopens a cached conversation while its saved reply refreshes", async ({
+  page,
+  context,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Desktop reader and list are shown together");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+  const draftUrl = `/api/mail/drafts/drf_${crypto.randomUUID()}?mailboxId=mbx_demo_personal`;
+
+  const saved = await page.request.put(draftUrl, {
+    data: {
+      kind: "reply",
+      sourceEmailId: "msg_demo_03",
+      conversationId: "conv_demo_maya",
+      expectedVersion: 0,
+      replyMode: "reply",
+      bodyText: "My first reply",
+      editorHtml: "<p>My first reply</p>",
+    },
+  });
+
+  expect(saved.ok()).toBe(true);
+  const draftLists: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/mail/drafts") {
+      draftLists.push(request.url());
+    }
+  });
+  const path = "/mail/mbx_demo_personal/inbox/conv_demo_maya";
+
+  const reply = (tab: Page) =>
+    tab.getByRole("textbox", { name: "Reply", exact: true });
+
+  await page.goto(path);
+  await expect(reply(page)).toHaveText("My first reply");
+  await page.getByRole("button", { name: "Close reading pane" }).click();
+  const other = await context.newPage();
+  await other.goto(path);
+  await expect(reply(other)).toHaveText("My first reply");
+
+  const autosave = other.waitForResponse(
+    (r) =>
+      r.request().method() === "PUT" &&
+      new URL(r.url()).pathname === draftUrl.split("?")[0]
+  );
+
+  await reply(other).fill("Revised in the other window");
+  expect((await autosave).ok()).toBe(true);
+
+  // Hold the refresh. The cached message and reply box already occupy their places.
+  let release = () => {};
+
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await page.route(
+    "**/api/mail/conversations/conv_demo_maya?*",
+    async (route) => {
+      await held;
+      await route.continue();
+    }
+  );
+  await page
+    .getByRole("button", { name: "Open Friday launch checklist" })
+    .click();
+  const article = page.getByRole("article");
+
+  const heading = article.getByRole("heading", {
+    name: "Friday launch checklist",
+  });
+
+  await expect(heading).toBeVisible();
+  await expect(
+    article.getByText("My first reply", { exact: true })
+  ).toBeVisible();
+  const titleBox = await heading.boundingBox();
+  release();
+  await expect(reply(page)).toHaveText("Revised in the other window");
+  expect(await heading.boundingBox()).toEqual(titleBox);
+  expect(draftLists).toEqual([]);
+  await other.close();
+  await page.request.delete(draftUrl);
+});
+
+test("sending waits for the first draft save in flight", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  let releaseSave = () => {};
+
+  const hold = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+
+  const firstSave = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      new URL(request.url()).pathname.startsWith("/api/mail/drafts/")
+  );
+
+  await page.route(
+    "**/api/mail/drafts/**",
+    async (route) => {
+      await hold;
+      await route.continue();
+    },
+    { times: 1 }
+  );
+  const recipient = composer.getByRole("combobox", { name: "To recipients" });
+  await recipient.fill("grace@example.net");
+  await recipient.press("Enter");
+  await composer
+    .getByRole("textbox", { name: "Subject" })
+    .fill("Draft in flight");
+  await composer
+    .getByRole("textbox", { name: "Message body" })
+    .fill("Ready to send.");
+  const draftId = new URL((await firstSave).url()).pathname.split("/").at(-1);
+
+  const outgoing = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/api/mail/messages"
+  );
+
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  releaseSave();
+  expect((await outgoing).postDataJSON()).toMatchObject({
+    draftId,
+    draftVersion: 1,
+  });
+  await expect(composer).toHaveCount(0);
+
+  const response = await page.request.get(
+    "/api/mail/drafts?mailboxId=mbx_demo_personal"
+  );
+
+  expect(response.ok()).toBe(true);
+
+  const { drafts } = z
+    .object({ drafts: z.array(z.object({ id: z.string() })) })
+    .parse(await response.json());
+
+  expect(drafts).not.toContainEqual({ id: draftId });
+});
+
+test("bulk discard keeps the newer revision and discards the unchanged draft", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/mbx_demo_personal$/u);
+
+  const path = () =>
+    `/api/mail/drafts/drf_${crypto.randomUUID()}?mailboxId=mbx_demo_personal`;
+
+  const first = path();
+  const second = path();
+
+  const save = (
+    url: string,
+    subject: string,
+    bodyText: string,
+    expectedVersion: number
+  ) =>
+    page.request.put(url, {
+      data: { kind: "compose", subject, bodyText, expectedVersion },
+    });
+
+  expect((await save(first, "Changed note", "First revision", 0)).ok()).toBe(
+    true
+  );
+  expect((await save(second, "Disposable note", "Other draft", 0)).ok()).toBe(
+    true
+  );
+  await page.goto("/mail/mbx_demo_personal/drafts");
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  await selectConversations(page, ["Changed note", "Disposable note"]);
+  expect((await save(first, "Updated note", "Newer revision", 1)).ok()).toBe(
+    true
+  );
+
+  // Creating a draft announces a list refresh to the other session.
+  const third = path();
+  expect((await save(third, "Another draft", "New note", 0)).ok()).toBe(true);
+  await expect(
+    page.getByRole("button", { name: "Deselect Updated note" })
+  ).toBeVisible();
+
+  const discard = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === "/api/mail/drafts/discard"
+  );
+
+  await page.getByRole("button", { name: "Discard selected drafts" }).click();
+  expect((await discard).postDataJSON().drafts).toHaveLength(2);
+  await expect(page.getByText(/1 of 2 drafts discarded/u)).toBeVisible();
+  expect(await (await page.request.get(first)).json()).toMatchObject({
+    draft: { version: 2, bodyText: "Newer revision" },
+  });
+  expect((await page.request.get(second)).status()).toBe(404);
+  await page.request.delete(first);
+  await page.request.delete(third);
+});
+
+test("opens a saved reply whose parent is on an earlier page", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/mbx_demo_personal$/u);
+
+  const path = `/api/mail/drafts/drf_${crypto.randomUUID()}?mailboxId=mbx_demo_personal`;
+
+  const saved = await page.request.put(path, {
+    data: {
+      expectedVersion: 0,
+      kind: "reply",
+      subject: "Continue review",
+      bodyText: "Still editing",
+      editorHtml: "<p>Still editing</p>",
+      conversationId: "conv_demo_launch",
+      sourceEmailId: "msg_demo_01",
+      replyMode: "reply",
+      to: ["kai@lumen.example"],
+    },
+  });
+
+  expect(saved.ok()).toBe(true);
+  // Keep the two-message seed and use the real server's pagination.
+  await page.route("**/api/mail/conversations/conv_demo_launch?*", (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+
+    return route.continue({ url: url.href });
+  });
+  await page.goto("/mail/mbx_demo_personal/drafts");
+  await page.getByRole("button", { name: /^Open Continue review/u }).click();
+  const editor = page.getByRole("textbox", { name: "Reply", exact: true });
+  await expect(editor).toHaveText("Still editing");
+  await expect(editor).toBeEditable();
+  await expect(
+    page.getByRole("button", { name: "Load earlier messages" })
+  ).toBeVisible();
+  await expect(page.locator('[data-message-id="msg_demo_01"]')).toHaveCount(0);
+  await page.request.delete(path);
+});
+
+test("reopens a draft from Drafts with what was last saved", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "Desktop composer interactions"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\//u);
+
+  const subject = `Reopened ${Date.now()}`;
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const body = composer.getByRole("textbox", { name: "Message body" });
+
+  const closeAndSave = async () => {
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname.startsWith("/api/mail/drafts/")
+    );
+
+    await composer.getByRole("button", { name: "Close composer" }).click();
+    expect((await saved).ok()).toBe(true);
+    await expect(composer).toHaveCount(0);
+  };
+
+  await page.getByRole("button", { name: "New message" }).click();
+  await composer.getByPlaceholder("Subject").fill(subject);
+  await body.click();
+  await page.keyboard.type("First version");
+  await closeAndSave();
+
+  // Closed, not sent: it opens again from Drafts.
+  const unread = page.getByRole("button", { name: "Unread", exact: true });
+  await unread.click();
+  await folderButton(page, "Drafts").click();
+  await expect(unread).toHaveCount(0);
+
+  const row = page.getByRole("button", {
+    name: new RegExp(`^Open ${subject}`, "u"),
+  });
+
+  await row.click();
+  await expect(body).toContainText("First version");
+  await body.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(", then more");
+  await closeAndSave();
+
+  // And again, with the later text, and still saving.
+  await row.click();
+  await expect(body).toContainText("First version, then more");
+  await body.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and the end");
+  await closeAndSave();
+
+  await row.click();
+  await composer.getByRole("button", { name: "Discard draft" }).click();
+  await page
+    .getByRole("alertdialog", { name: "Discard this draft?" })
+    .getByRole("button", { name: "Discard draft" })
+    .click();
+  await expect(composer).toHaveCount(0);
+  await folderButton(page, "Inbox").click();
+  await expect(unread).toHaveAttribute("aria-pressed", "true");
+});
+
+test("acts on an open conversation where it is now, after a teammate moved it", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "The reader bar is covered once"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: /^Open Your Workers architecture review/u })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Your Workers architecture review" })
+  ).toBeVisible();
+
+  // Someone else moves it to Trash while it is open here.
+  const moved = await page.request.patch(
+    "/api/mail/conversations/bulk?mailboxId=mbx_demo_personal",
+    {
+      data: {
+        type: "update",
+        conversationIds: ["conv_demo_edgeworks"],
+        sourceFolderId: "inbox",
+        update: { mailboxState: "trash" },
+      },
+    }
+  );
+
+  expect(moved.ok()).toBe(true);
+
+  // The bar follows it to Trash, and Restore acts there.
+  const restore = page.getByRole("button", { name: "Restore conversation" });
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await expect
+    .poll(async () => {
+      const response = await page.request.get(
+        "/api/mail/conversations/conv_demo_edgeworks?mailboxId=mbx_demo_personal"
+      );
+
+      return z.object({ mailboxState: z.string() }).parse(await response.json())
+        .mailboxState;
+    })
+    .toBe("active");
+  await expect(
+    page.getByText("Conversation was not changed because its folder changed.")
+  ).toHaveCount(0);
+});
+
+test("a slow mailbox switch respects a later folder click", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "The desktop sidebar shows both mailboxes");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  const nav = mailNavigation(page);
+  const path = "**/api/mail/mailboxes/mbx_demo_support/folders";
+  let release = () => {};
+
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await page.route(path, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const received = page.waitForResponse(path);
+  await nav.getByRole("button", { name: /^Customer care/u }).click();
+  await expect(page).toHaveURL(/\/mbx_demo_support$/u);
+  await nav
+    .getByRole("button", { name: /^Sent\b/u })
+    .first()
+    .click();
+  const personalSent = /\/mbx_demo_personal\/sent$/u;
+  await expect(page).toHaveURL(personalSent);
+  release();
+  await received;
+  await expect(
+    page.getByRole("heading", { name: "Sent" }).first()
+  ).toBeVisible();
+  await expect(page).toHaveURL(personalSent);
 });
 
 test("keeps several mailboxes open in the sidebar", async ({
@@ -1311,6 +2278,7 @@ test("keeps an attachment position when preflight changes it into a link", async
       body: JSON.stringify({
         ok: true,
         externalizedAttachments: preflightCount > 1 ? 1 : 0,
+        linkedForwardedIds: [],
         linkedUploadIds:
           preflightCount > 1
             ? request.attachments.map((attachment) => attachment.uploadId)
@@ -1609,6 +2577,48 @@ test("retries a transient send with the same request id", async ({
   expect(requestIds[1]).toBe(requestIds[0]);
 });
 
+test("sends an attachment using its completed delivery check", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const to = composer.getByRole("combobox", { name: "To recipients" });
+  await to.fill("karri@example.com");
+  await to.press("Enter");
+  await composer
+    .getByRole("textbox", { name: "Message body" })
+    .fill("See notes");
+  let checks = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/attachment-preflight")) checks++;
+  });
+
+  const checked = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/attachment-preflight") && response.ok()
+  );
+
+  await composer.locator('input[type="file"]:not([accept])').setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("notes"),
+  });
+  await checked;
+  await expect(composer.getByText("Attached", { exact: true })).toBeVisible();
+
+  const sent = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/mail/messages") &&
+      response.request().method() === "POST"
+  );
+
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  expect((await sent).status()).toBe(201);
+  expect(checks).toBe(1);
+});
+
 test("cancels final attachment preflight when composer unmounts", async ({
   page,
 }, testInfo) => {
@@ -1627,12 +2637,20 @@ test("cancels final attachment preflight when composer unmounts", async ({
   await composer
     .getByRole("textbox", { name: "Message body" })
     .fill("Do not send after close");
+
+  const checked = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/attachment-preflight") && response.ok()
+  );
+
   await composer.locator('input[type="file"]:not([accept])').setInputFiles({
     name: "cancelled-preflight.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("cancelled preflight"),
   });
   await expect(composer.getByText("Attached", { exact: true })).toBeVisible();
+
+  await checked;
 
   let releasePreflight = () => {};
 
@@ -1661,19 +2679,202 @@ test("cancels final attachment preflight when composer unmounts", async ({
     }
   });
 
+  // The body changed after preview; sending needs a fresh check.
+  await composer
+    .getByRole("textbox", { name: "Message body" })
+    .fill("Do not mail after close");
   await composer.getByRole("button", { name: "Send", exact: true }).click();
   await preflightStarted;
+
+  const saved = page.waitForResponse(
+    (r) =>
+      r.request().method() === "PUT" &&
+      new URL(r.url()).pathname.startsWith("/api/mail/drafts/")
+  );
+
   await mailNavigation(page)
     .getByRole("button", { name: /^Customer care/u })
     .click();
   await expect(composer).toHaveCount(0);
   releasePreflight();
 
-  await page.waitForTimeout(300);
+  const response = await saved;
+  expect(new URL(response.url()).searchParams.get("mailboxId")).toBe(
+    "mbx_demo_personal"
+  );
+  expect(await response.json()).toMatchObject({
+    ok: true,
+    draft: {
+      bodyText: "Do not mail after close",
+      attachments: [
+        expect.objectContaining({ filename: "cancelled-preflight.txt" }),
+      ],
+    },
+  });
   expect(sendRequests).toBe(0);
 });
 
-test("does not restart a retry after composer closes", async ({
+test("keeps the composer open until its attachment can be saved in Drafts", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const subject = `Keep the receipt ${Date.now()}`;
+  await composer.getByRole("textbox", { name: "Subject" }).fill(subject);
+  let release = () => {};
+
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await page.route(`**${LOCAL_S3_PATH}**`, async (route) => {
+    await held;
+    await route.continue();
+  });
+
+  const bytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=",
+    "base64"
+  );
+
+  await composer.locator('input[type="file"]:not([accept])').setInputFiles({
+    name: "receipt.png",
+    mimeType: "image/png",
+    buffer: bytes,
+  });
+  await expect(
+    composer.getByText("receipt.png", { exact: true })
+  ).toBeVisible();
+  await composer.getByRole("button", { name: "Close composer" }).click();
+  await expect(
+    page.getByText("Wait for attachments to finish uploading before closing")
+  ).toBeVisible();
+  await expect(composer).toBeVisible();
+  release();
+  await expect(composer.getByText("Attached", { exact: true })).toBeVisible();
+  await composer.getByRole("button", { name: "Close composer" }).click();
+  await expect(composer).toHaveCount(0);
+  await page.goto("/mail/mbx_demo_personal/drafts");
+  await page
+    .getByRole("button", { name: `Open ${subject} from (no recipients)` })
+    .click();
+  await expect(
+    composer.getByText("receipt.png", { exact: true })
+  ).toBeVisible();
+
+  const id = required(
+    new URL(page.url()).searchParams.get("compose"),
+    "the opened draft id"
+  );
+
+  const query = "?mailboxId=mbx_demo_personal";
+  const response = await page.request.get(`/api/mail/drafts/${id}${query}`);
+
+  const { draft } = z
+    .object({
+      draft: z.object({
+        attachments: z.tuple([z.object({ uploadId: z.string() })]),
+      }),
+    })
+    .parse(await response.json());
+
+  const file = await page.request.get(
+    `/api/mail/drafts/files/${draft.attachments[0].uploadId}${query}`
+  );
+
+  expect(await file.body()).toEqual(bytes);
+  await composer.getByRole("button", { name: "Discard draft" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Discard draft" })
+    .click();
+});
+
+test("prints the displayed rich text of a sent message with translation off", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.route(
+    "**/api/mail/conversations/conv_demo_launch?*",
+    async (route) => {
+      const response = await route.fetch();
+      const body = conversationBodySchema.parse(await response.json());
+
+      const sent = required(
+        body.messages.find((message) => message.id === "msg_demo_07"),
+        "seeded reply"
+      );
+
+      sent.bodyHtml =
+        '<p>Project <strong>report</strong></p><a href="https://example.org/report.pdf">Download report</a>';
+      sent.bodyText = "Project report. Download report";
+      sent.quotedText = "Original budget < €300";
+      sent.hasSeparateHtmlQuote = true;
+      await route.fulfill({ response, json: body });
+    }
+  );
+  await page
+    .getByRole("button", { name: "Open The craft behind fast software" })
+    .click();
+  const message = page.locator('[data-message-id="msg_demo_07"]');
+  await expect(
+    message.getByRole("link", { name: "Download report" })
+  ).toBeVisible();
+  await message.getByRole("button", { name: "More actions" }).click();
+  await expect(
+    page.getByRole("menuitem", { name: /^Translate to/u })
+  ).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Print", exact: true }).click();
+  const printed = page.frameLocator('iframe[aria-hidden="true"]');
+  await expect(
+    printed.getByRole("link", { name: "Download report", includeHidden: true })
+  ).toHaveAttribute("href", "https://example.org/report.pdf");
+  await expect(printed.locator("strong")).toHaveText("report");
+  await expect(printed.locator("blockquote")).toHaveText(
+    "Original budget < €300"
+  );
+});
+
+test("prints a plain-text forward whose only content is the quoted message", async ({
+  page,
+}) => {
+  const quote = "-----Original Message-----\nInvoice 4815, total €320";
+  await page.route(
+    "**/api/mail/conversations/conv_demo_launch?*",
+    async (route) => {
+      const response = await route.fetch();
+      const body = conversationBodySchema.parse(await response.json());
+
+      const message = required(
+        body.messages.find((entry) => entry.id === "msg_demo_07"),
+        "seeded message"
+      );
+
+      Object.assign(message, {
+        direction: "incoming",
+        bodyHtml: null,
+        bodyText: "",
+        quotedText: quote,
+      });
+      await route.fulfill({ response, json: body });
+    }
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: "Open The craft behind fast software" })
+    .click();
+  const message = page.locator('[data-message-id="msg_demo_07"]');
+  await message.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Print", exact: true }).click();
+  const printed = page.frameLocator('iframe[aria-hidden="true"]');
+  await expect(printed.locator("pre")).toHaveText(quote);
+});
+
+test("does not restart a retry after discarding the message", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Desktop composer lifecycle");
@@ -1742,7 +2943,11 @@ test("does not restart a retry after composer closes", async ({
 
   await composer.getByRole("button", { name: `Retry ${filename}` }).click();
   await deleteStarted;
-  await composer.getByRole("button", { name: "Close composer" }).click();
+  await composer.getByRole("button", { name: "Discard draft" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Discard draft" })
+    .click();
   await expect(composer).toHaveCount(0);
   releaseDelete();
 
@@ -1792,6 +2997,87 @@ test("shows upload intent failures inside the attachment card", async ({
 
   await composer.getByRole("button", { name: "Close composer" }).click();
 });
+
+for (const field of ["Cc", "Bcc"] as const) {
+  test(`follows up on ${field}-only mail and keeps the recipient in ${field}`, async ({
+    page,
+  }) => {
+    // `alchemy dev`'s Email Sending reads To even for a Cc- or Bcc-only
+    // message (workers-sdk#16789), so the send fails here; Cloudflare's
+    // takes it. The stack tests give it a To (test/stack/mailbox.ts).
+    test.fail(true, "Local Email Sending needs a To (workers-sdk#16789)");
+    await page.goto("/");
+    await page.getByRole("button", { name: "Open seeded local demo" }).click();
+    await expect(page).toHaveURL(/mbx_demo_personal$/u);
+
+    const mailboxId = "mbx_demo_personal";
+    const colleague = "colleague@example.test";
+
+    const sent = await page.request.post("/api/mail/messages", {
+      data: {
+        mailboxId,
+        requestId: crypto.randomUUID(),
+        [field.toLowerCase()]: [colleague],
+        subject: `${field} follow-up`,
+        bodyText: "First note",
+      },
+    });
+
+    expect(sent.status()).toBe(201);
+
+    const { conversationId } = z
+      .object({
+        conversationId: z.string(),
+        transportState: z.literal("submitted"),
+      })
+      .parse(await sent.json());
+
+    await page.goto(`/mail/${mailboxId}/sent/${conversationId}`);
+    await page.getByRole("button", { name: "Follow up", exact: true }).click();
+
+    const form = page.locator("form").filter({
+      has: page.getByRole("textbox", { name: "Reply", exact: true }),
+    });
+
+    await form
+      .getByRole("textbox", { name: "Reply", exact: true })
+      .fill("Second note");
+    await form.getByRole("button", { name: `Remove ${colleague}` }).click();
+    const send = form.getByRole("button", { name: "Send", exact: true });
+    await expect(send).toBeDisabled();
+
+    const recipients = form.getByRole("combobox", {
+      name: `${field} recipients`,
+    });
+
+    await recipients.fill(colleague);
+    await recipients.press("Enter");
+
+    const response = page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname.endsWith("/replies")
+    );
+
+    await send.click();
+    const reply = await response;
+    expect(reply.status()).toBe(201);
+    expect(await reply.json()).toMatchObject({ transportState: "submitted" });
+
+    const conversation = await page.request.get(
+      `/api/mail/conversations/${conversationId}?mailboxId=${mailboxId}`
+    );
+
+    expect((await conversation.json()).messages).toContainEqual(
+      expect.objectContaining({
+        bodyText: "Second note",
+        toAddresses: [],
+        ccAddresses: field === "Cc" ? [colleague] : [],
+        bccAddresses: field === "Bcc" ? [colleague] : [],
+      })
+    );
+  });
+}
 
 test("offers Reply and Reply all on a group message", async ({ page }) => {
   await page.goto("/");
@@ -2068,6 +3354,12 @@ test("permanently deletes a selected conversation from Trash", async ({
   ).toBeVisible();
   await page.getByRole("button", { name: "Select", exact: true }).click();
   await page.getByRole("button", { name: `Select ${subject}` }).click();
+  const reader = await page.context().newPage();
+  await reader.goto(`/mail/mbx_demo_personal/trash/${created.conversationId}`);
+  await expect(
+    reader.getByRole("heading", { name: subject, exact: true })
+  ).toBeVisible();
+
   await page
     .getByRole("button", { name: "Delete selected permanently" })
     .click();
@@ -2093,6 +3385,11 @@ test("permanently deletes a selected conversation from Trash", async ({
   }, created.conversationId);
 
   expect(deletedStatus).toBe(404);
+  await expect(reader).toHaveURL(/\/mail\/mbx_demo_personal\/trash$/u);
+  await expect(
+    reader.getByRole("heading", { name: subject, exact: true })
+  ).toHaveCount(0);
+  await reader.close();
 });
 
 test("opens a forwarded message in the corner composer", async ({
@@ -2120,6 +3417,26 @@ test("opens a forwarded message in the corner composer", async ({
   await expect(composer.getByPlaceholder("Subject")).toHaveValue(
     "Fwd: The craft behind fast software"
   );
+  const saved = draftSaved(page);
+  await composer
+    .getByRole("textbox", { name: "Message body" })
+    .fill("Please review this.");
+  await saved;
+
+  const source = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+      "/api/mail/messages/msg_demo_01/forward-source"
+  );
+
+  await page.reload();
+  expect((await source).status()).toBe(200);
+  await expect(
+    composer.getByText("Forwarding Kai Lindqvist", { exact: true })
+  ).toBeVisible();
+  await expect(
+    composer.getByRole("textbox", { name: "Message body" })
+  ).toContainText("Please review this.");
 });
 
 test("signs out without leaving stale mailbox state", async ({ page }) => {
@@ -2137,4 +3454,785 @@ test("signs out without leaving stale mailbox state", async ({ page }) => {
     page.getByRole("heading", { name: "Sign in to your workspace" })
   ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Inbox" })).toHaveCount(0);
+});
+
+// The tests below change demo mail other tests read, so they run last.
+
+test("closing the composer goes back to where it opened", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "Composer history is covered once"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await folderButton(page, "Archive").click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/archive$/u);
+
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const body = composer.getByRole("textbox", { name: "Message body" });
+
+  const writeAndSave = async (text: string) => {
+    await page.getByRole("button", { name: "New message" }).click();
+    const saved = draftSaved(page);
+    await body.click();
+    await page.keyboard.type(text);
+    await saved;
+  };
+
+  // Closed, its draft stays in Drafts; Back then leaves Archive, and
+  // Forward opens the draft again.
+  await writeAndSave("Kept for later");
+  await composer.getByRole("button", { name: "Close composer" }).click();
+  await expect(composer).toHaveCount(0);
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/archive$/u);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/archive$/u);
+  await expect(composer).toHaveCount(0);
+  await page.goForward();
+  await expect(body).toContainText("Kept for later");
+  await composer.getByRole("button", { name: "Close composer" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/archive$/u);
+
+  // Discarded, Forward doesn't bring it back.
+  await writeAndSave("Thrown away");
+  await composer.getByRole("button", { name: "Discard draft" }).click();
+  await page
+    .getByRole("alertdialog", { name: "Discard this draft?" })
+    .getByRole("button", { name: "Discard draft" })
+    .click();
+  await expect(composer).toHaveCount(0);
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/archive$/u);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/archive$/u);
+  await expect(composer).toHaveCount(0);
+
+  // Sent, Back leaves the page it was written on and doesn't reopen it.
+  await folderButton(page, "Inbox").click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await page.getByRole("button", { name: "New message" }).click();
+  const to = composer.getByRole("combobox", { name: "To recipients" });
+  await to.fill("grace@example.net");
+  await to.press("Enter");
+  await composer.getByPlaceholder("Subject").fill("Sent from history");
+  await body.fill("Sent and gone");
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(composer).toHaveCount(0);
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/archive$/u);
+  await expect(composer).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await expect(composer).toHaveCount(0);
+});
+
+test("discarding the open draft from Drafts closes it without saving", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "The corner composer beside the list"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await folderButton(page, "Drafts").click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/drafts$/u);
+  const composer = await compose(page);
+  const saved = draftSaved(page);
+  await composer.getByPlaceholder("Subject").fill("Discarded from the list");
+  await saved;
+  // An edit the next save would write.
+  await composer
+    .getByRole("textbox", { name: "Message body" })
+    .fill("Not saved yet");
+
+  let saves = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      new URL(request.url()).pathname.startsWith("/api/mail/drafts/")
+    ) {
+      saves += 1;
+    }
+  });
+
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  await selectConversations(page, ["Discarded from the list"]);
+  await page.getByRole("button", { name: "Discard selected drafts" }).click();
+  await expect(page.getByText("1 draft discarded")).toBeVisible();
+  await expect(composer).toHaveCount(0);
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/drafts$/u);
+  // oxlint-disable-next-line playwright/no-wait-for-timeout -- a save that never comes has no event to wait for
+  await page.waitForTimeout(500);
+  expect(saves).toBe(0);
+  await expect(page.getByText(/Could not save|another window/u)).toHaveCount(0);
+});
+
+test("Next takes the open conversation's place, and Back after closing reopens it", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "The reader bar is covered once"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: /^Open Your Workers architecture review/u })
+    .click();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks$/u);
+
+  await page.getByRole("button", { name: "Next conversation" }).click();
+  await expect(page).toHaveURL(/\/inbox\/conv_/u);
+  await expect(page).not.toHaveURL(/conv_demo_edgeworks/u);
+  const next = page.url();
+  await page.getByRole("button", { name: "Close reading pane" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+
+  // Back reopens the conversation Next went to, then the list: not the
+  // first conversation.
+  await page.goBack();
+  await expect(page).toHaveURL(next);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+});
+
+/** The reading pane's scrolling box around the open conversation. */
+function readerScroll(page: Page) {
+  return page
+    .getByRole("article")
+    .first()
+    .evaluate((article) => {
+      let box = article.parentElement;
+
+      while (box && getComputedStyle(box).overflowY !== "auto") {
+        box = box.parentElement;
+      }
+
+      return box?.scrollTop ?? -1;
+    });
+}
+
+test("Next opens the next conversation at its top", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "The reader bar is covered once"
+  );
+
+  // Every conversation long enough to scroll.
+  await page.route("**/api/mail/conversations/*?*", async (route) => {
+    const response = await route.fetch();
+    const body = conversationBodySchema.parse(await response.json());
+
+    for (const message of body.messages) {
+      message.bodyHtml = undefined;
+      message.bodyText = Array.from(
+        { length: 200 },
+        (_, index) => `Long conversation line ${index + 1}`
+      ).join("\n");
+    }
+
+    await route.fulfill({ response, json: body });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: /^Open Your Workers architecture review/u })
+    .click();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks$/u);
+  await expect(
+    page.getByText("Long conversation line 200").first()
+  ).toBeVisible();
+
+  await page.getByRole("article").first().hover();
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(() => readerScroll(page)).toBeGreaterThan(1000);
+
+  await page.getByRole("button", { name: "Next conversation" }).click();
+  await expect(page).not.toHaveURL(/conv_demo_edgeworks/u);
+  await expect(
+    page
+      .getByRole("article")
+      .getByRole("heading", { name: "Your Workers architecture review" })
+  ).toHaveCount(0);
+  await expect(
+    page.getByText("Long conversation line 200").first()
+  ).toBeVisible();
+  expect(await readerScroll(page)).toBe(0);
+});
+
+test("a message taller than the pane is read once scrolled through", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Read state is covered once");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await mailNavigation(page)
+    .getByRole("button", { name: /^Customer care/u })
+    .click();
+
+  // The first message fills the pane; the unread one below it, received
+  // here, has an HTML body many panes tall, laid out in its frame only after
+  // the conversation opens.
+  await page.route(
+    "**/api/mail/conversations/conv_demo_customer3?*",
+    async (route) => {
+      const response = await route.fetch();
+      const body = conversationBodySchema.parse(await response.json());
+
+      const first = required(
+        body.messages.find((message) => message.id === "msg_demo_10"),
+        "the conversation starts with msg_demo_10"
+      );
+
+      const tall = required(
+        body.messages.find((message) => message.id === "msg_demo_11"),
+        "the conversation goes on with msg_demo_11"
+      );
+
+      first.bodyText = Array.from(
+        { length: 80 },
+        (_, index) => `Visible message line ${index + 1}`
+      ).join("\n");
+
+      for (const [key, value] of Object.entries(first)) {
+        if (key.startsWith("from")) tall[key] = value;
+      }
+
+      tall.direction = "incoming";
+      tall.isRead = false;
+      tall.bodyHtml = `<h2>Release notes</h2>${Array.from(
+        { length: 400 },
+        (_, index) => `<p>Tall message paragraph ${index + 1}</p>`
+      ).join("")}`;
+
+      await route.fulfill({ response, json: body });
+    }
+  );
+
+  const readMessageIds = new Set<string>();
+  page.on("request", (request) => {
+    const messageId = new URL(request.url()).pathname.match(
+      /\/api\/mail\/messages\/([^/]+)\/read$/u
+    )?.[1];
+
+    if (
+      request.method() === "PATCH" &&
+      messageId &&
+      readChangeSchema.safeParse(request.postDataJSON()).data?.isRead === true
+    ) {
+      readMessageIds.add(messageId);
+    }
+  });
+
+  await page
+    .getByRole("button", { name: "Open Shared inbox notifications" })
+    .click();
+  await expect.poll(() => readMessageIds.has("msg_demo_10")).toBe(true);
+
+  const tall = page.locator('[data-message-id="msg_demo_11"]');
+  await expect(
+    tall
+      .frameLocator('iframe[title^="HTML body"]')
+      .getByText("Tall message paragraph 400")
+  ).toBeAttached();
+  await page.waitForTimeout(1000);
+  expect(readMessageIds.has("msg_demo_11")).toBe(false);
+
+  // Scrolled through smoothly, a little at a time, as a reader does: the
+  // message comes into view a few pixels at first.
+  await page.getByRole("article").first().hover();
+
+  for (let step = 0; step < 150 && !readMessageIds.has("msg_demo_11"); step++) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- scrolling is a series of steps, in order
+    await page.mouse.wheel(0, 40);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+    await page.waitForTimeout(40);
+  }
+
+  await expect.poll(() => readMessageIds.has("msg_demo_11")).toBe(true);
+});
+
+test("the original message stays open as the composer's draft is first saved", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "Desktop composer interactions"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: /^Open Your Workers architecture review/u })
+    .click();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks$/u);
+
+  // The first save waits until the original message is open.
+  const sheet = page.getByRole("dialog", { name: "Original message" });
+  const heldSaves: Route[] = [];
+
+  await page.route("**/api/mail/drafts/**", (route) => {
+    heldSaves.push(route);
+  });
+
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await composer.getByRole("textbox", { name: "Message body" }).click();
+  await page.keyboard.type("Saved while the original is open");
+  // Out of the way of the message's menu.
+  await composer.getByRole("button", { name: "Minimize composer" }).click();
+
+  const message = page.locator('[data-message-id="msg_demo_02"]');
+  await message.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Show original" }).click();
+  await expect(sheet).toBeVisible();
+  await page.unroute("**/api/mail/drafts/**");
+  await Promise.all(heldSaves.map((route) => route.continue()));
+
+  await expect(page).toHaveURL(/\?compose=new-drf_/u);
+  await expect(sheet).toBeVisible();
+
+  // Back still closes it, to the conversation and its composer.
+  await page.goBack();
+  await expect(sheet).toBeHidden();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_edgeworks\?compose=/u);
+});
+
+test("Back after emptying Trash doesn't open the deleted conversation", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "Destructive action is covered once"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+
+  const subject = `Emptied ${Date.now()}`;
+
+  const sent = await page.request.post("/api/mail/messages", {
+    data: {
+      requestId: crypto.randomUUID(),
+      mailboxId: "mbx_demo_personal",
+      to: ["empty-test@example.com"],
+      cc: [],
+      bcc: [],
+      subject,
+      bodyText: "Temporary conversation used by the Empty Trash test.",
+      attachments: [],
+    },
+  });
+
+  expect(sent.ok()).toBe(true);
+
+  const { conversationId } = z
+    .object({ conversationId: z.string() })
+    .parse(await sent.json());
+
+  const trashed = await page.request.patch(
+    "/api/mail/conversations/bulk?mailboxId=mbx_demo_personal",
+    {
+      data: {
+        type: "update",
+        conversationIds: [conversationId],
+        sourceFolderId: "sent",
+        update: { mailboxState: "trash" },
+      },
+    }
+  );
+
+  expect(trashed.ok()).toBe(true);
+
+  await folderButton(page, "Trash").click();
+  await page.getByRole("button", { name: `Open ${subject}` }).click();
+  await expect(page).toHaveURL(new RegExp(`/trash/${conversationId}$`, "u"));
+
+  await page.getByRole("button", { name: "Empty Trash" }).click();
+  await page
+    .getByRole("alertdialog", { name: "Empty Trash?" })
+    .getByRole("button", { name: "Empty Trash" })
+    .click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/trash$/u);
+
+  // The list took the deleted conversation's entry.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/trash$/u);
+  await expect(page.getByText("Could not load this conversation")).toHaveCount(
+    0
+  );
+  await page.goBack();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+});
+
+test("moving split-off spam to the Inbox opens the thread it rejoined", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "The reader bar is covered once"
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+
+  // The customer's message leaves its thread (with the reply to it) for Spam.
+  const reported = await page.request.post(
+    "/api/mail/messages/msg_demo_10/report?mailboxId=mbx_demo_support"
+  );
+
+  expect(reported.ok()).toBe(true);
+
+  const [place] = z
+    .object({ places: z.array(z.object({ conversationId: z.string() })) })
+    .parse(await reported.json()).places;
+
+  const splitOff = required(place, "the reported message's place");
+  expect(splitOff.conversationId).not.toBe("conv_demo_customer3");
+
+  await page.goto(`/mail/mbx_demo_support/spam/${splitOff.conversationId}`);
+  await page.getByRole("button", { name: "Move to folder" }).click();
+  await page.getByRole("menuitem", { name: "Inbox" }).click();
+
+  await expect(page).toHaveURL(
+    /\/mail\/mbx_demo_support\/inbox\/conv_demo_customer3$/u
+  );
+  await expect(page.locator('[data-message-id="msg_demo_10"]')).toBeVisible();
+});
+
+test("a message marked unread stays unread while it is on screen", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Read state is covered once");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+
+  // Opened once, the message is read.
+  const conversationUrl = "/mail/mbx_demo_personal/inbox/conv_demo_edgeworks";
+  await page.goto(conversationUrl);
+  await expect
+    .poll(async () => {
+      const response = await page.request.get(
+        "/api/mail/conversations/conv_demo_edgeworks?mailboxId=mbx_demo_personal"
+      );
+
+      return z
+        .object({ messages: z.array(z.object({ isRead: z.boolean() })) })
+        .parse(await response.json())
+        .messages.every((message) => message.isRead);
+    })
+    .toBe(true);
+
+  // Opened again, it arrives read; marked unread, nothing reads it again.
+  await page.reload();
+
+  const readChanges: boolean[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "PATCH" &&
+      new URL(request.url()).pathname === "/api/mail/messages/msg_demo_02/read"
+    ) {
+      readChanges.push(readChangeSchema.parse(request.postDataJSON()).isRead);
+    }
+  });
+
+  const message = page.locator('[data-message-id="msg_demo_02"]');
+  await message.getByRole("button", { name: "More actions" }).click();
+  await page
+    .getByRole("menuitem", { name: "Mark as unread from here" })
+    .click();
+  await expect.poll(() => readChanges).toEqual([false]);
+  await page.waitForTimeout(1500);
+  expect(readChanges).toEqual([false]);
+});
+
+/** The next save of a draft that succeeds. */
+function draftSaved(page: Page) {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname.startsWith("/api/mail/drafts/") &&
+      response.ok()
+  );
+}
+
+/** Opens a new message with `text` in it, saved once given. */
+async function compose(page: Page, text?: string) {
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await expect(page).toHaveURL(/\?compose=new-drf_/u);
+
+  if (text) {
+    const saved = draftSaved(page);
+    await composer.getByRole("textbox", { name: "Message body" }).click();
+    await page.keyboard.type(text);
+    await saved;
+  }
+
+  return composer;
+}
+
+const EDGEWORKS = /^Open Your Workers architecture review/u;
+
+test("Back closes the composer, and Forward opens its draft again", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  const composer = await compose(page, "Closed by Back");
+
+  await page.goBack();
+  await expect(composer).toHaveCount(0);
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+
+  await page.goForward();
+  await expect(page).toHaveURL(/\?compose=new-drf_/u);
+  await expect(
+    composer.getByRole("textbox", { name: "Message body" })
+  ).toContainText("Closed by Back");
+});
+
+test("the composer stays open through Next and a reload", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Composer history");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page.getByRole("button", { name: EDGEWORKS }).click();
+  await expect(page).toHaveURL(/\/conv_demo_edgeworks$/u);
+  const composer = await compose(page, "Kept through Next");
+  const body = composer.getByRole("textbox", { name: "Message body" });
+
+  await page.getByRole("button", { name: "Next conversation" }).click();
+  await expect(page).toHaveURL(/\/inbox\/conv_[^/?]+\?compose=new-drf_/u);
+  await expect(page).not.toHaveURL(/conv_demo_edgeworks/u);
+  await expect(body).toContainText("Kept through Next");
+
+  await page.reload();
+  await expect(body).toContainText("Kept through Next");
+
+  // Next after the reload stays in the page: the composer is still there.
+  await page.getByRole("button", { name: "Next conversation" }).click();
+  await expect(page).toHaveURL(/\/inbox\/conv_[^/?]+\?compose=new-drf_/u);
+  await expect(body).toContainText("Kept through Next");
+});
+
+test("a link with ?compose= opens its draft over the conversation", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Composer history");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  const composer = await compose(page, "Opened from a link");
+
+  const draftId = required(
+    /[?&]compose=new-(drf_[^&]+)/u.exec(page.url())?.[1],
+    "the draft's id in the URL"
+  );
+
+  await composer.getByRole("button", { name: "Close composer" }).click();
+  await expect(composer).toHaveCount(0);
+
+  const draftReads: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+
+    if (request.method() === "GET" && pathname.startsWith("/api/mail/drafts")) {
+      draftReads.push(pathname);
+    }
+  });
+  await page.goto(
+    `/mail/mbx_demo_personal/inbox/conv_demo_edgeworks?compose=${draftId}`
+  );
+  await expect(
+    composer.getByRole("textbox", { name: "Message body" })
+  ).toContainText("Opened from a link");
+  await expect(
+    page.getByRole("heading", { name: /^Your Workers architecture review/u })
+  ).toBeVisible();
+  expect(draftReads).toEqual([`/api/mail/drafts/${draftId}`]);
+});
+
+test("a notification clicked while composing keeps the composer", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Composer history");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  const composer = await compose(page, "Interrupted by a notification");
+  const body = composer.getByRole("textbox", { name: "Message body" });
+
+  // What sw.js posts to the open app for a clicked notification.
+  await page.evaluate(() => {
+    navigator.serviceWorker.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          type: "open",
+          url: `${window.location.origin}/mail/mbx_demo_personal/inbox/conv_demo_edgeworks`,
+        },
+      })
+    );
+  });
+
+  await expect(page).toHaveURL(/\/conv_demo_edgeworks\?compose=new-drf_/u);
+  await expect(body).toContainText("Interrupted by a notification");
+
+  // Closing it goes to its list, the composer still open.
+  await page.getByRole("button", { name: "Close reading pane" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\?compose=new-drf_/u);
+  await expect(body).toContainText("Interrupted by a notification");
+});
+
+const conversationListSchema = z.looseObject({
+  conversations: z.array(z.looseObject({ conversationId: z.string() })),
+});
+
+test("Next on a phone goes past the loaded page of the list", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "The list hides on phones");
+
+  // The shared inbox (three conversations) comes two a page.
+  const ids: string[] = [];
+
+  await page.route(
+    (url) => url.pathname === "/api/mail/conversations",
+    async (route) => {
+      const url = new URL(route.request().url());
+
+      if (
+        url.searchParams.get("mailboxId") !== "mbx_demo_support" ||
+        url.searchParams.get("folder") !== "inbox"
+      ) {
+        await route.continue();
+
+        return;
+      }
+
+      const nextPage = url.searchParams.get("cursor") === "e2e-page-2";
+      url.searchParams.delete("cursor");
+      const response = await route.fetch({ url: url.toString() });
+      const body = conversationListSchema.parse(await response.json());
+      ids.splice(
+        0,
+        ids.length,
+        ...body.conversations.map((item) => item.conversationId)
+      );
+
+      await route.fulfill({
+        response,
+        json: nextPage
+          ? {
+              ...body,
+              conversations: body.conversations.slice(2),
+              nextCursor: null,
+            }
+          : {
+              ...body,
+              conversations: body.conversations.slice(0, 2),
+              nextCursor: "e2e-page-2",
+            },
+      });
+    }
+  );
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_personal$/u);
+  await page
+    .getByRole("navigation", { name: "Mailbox and folders" })
+    .getByRole("button", { name: /^Mailbox:/u })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Mailboxes" })
+    .getByRole("button", { name: /^Customer care/u })
+    .click();
+  await expect(page).toHaveURL(/\/mail\/mbx_demo_support$/u);
+
+  const rows = page
+    .getByRole("region", { name: "Conversation list" })
+    .getByRole("button", { name: /^Open /u });
+
+  await expect(rows).toHaveCount(2);
+
+  await rows.nth(1).click();
+  const [, second, third] = ids;
+  await expect(page).toHaveURL(
+    new RegExp(`/inbox/${required(second, "a second conversation")}$`, "u")
+  );
+
+  await page.getByRole("button", { name: "Next conversation" }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`/inbox/${required(third, "a third conversation")}$`, "u")
+  );
+});
+
+test("a reply sent on a phone keeps the conversation where it was", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "Phones scroll the conversation on its own");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await page
+    .getByRole("button", { name: /^Open Intro: design systems meetup/u })
+    .click();
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_meetup$/u);
+  await page
+    .getByRole("button", { name: /^Reply/u })
+    .last()
+    .click();
+
+  const reply = page.getByRole("textbox", { name: "Reply" });
+
+  await reply.fill("Thanks for letting me know.");
+
+  // Scrolled down to the reply, then sampled on every frame until the sent
+  // reply is in the thread.
+  const reader = page.locator(
+    'section[aria-label="Reading pane"] .overflow-y-auto:has(> article)'
+  );
+
+  const scrolled = await reader.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dataset.lowestScroll = String(element.scrollTop);
+
+    const sample = () => {
+      element.dataset.lowestScroll = String(
+        Math.min(Number(element.dataset.lowestScroll), element.scrollTop)
+      );
+      requestAnimationFrame(sample);
+    };
+
+    requestAnimationFrame(sample);
+
+    return element.scrollTop;
+  });
+
+  expect(scrolled).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(
+    page.getByRole("article").getByText("Thanks for letting me know.")
+  ).toBeVisible();
+  await expect(reply).toHaveCount(0);
+  // The reply joined this conversation, which stayed open.
+  await expect(page).toHaveURL(/\/inbox\/conv_demo_meetup$/u);
+
+  // It never went back to the top on the way.
+  expect(
+    Number(await reader.getAttribute("data-lowest-scroll"))
+  ).toBeGreaterThan(scrolled / 2);
 });

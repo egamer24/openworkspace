@@ -36,6 +36,41 @@ describe("email quote parsing", () => {
     expect(parseReplyText(text)).toEqual({ bodyText: text, quotedText: null });
   });
 
+  it("keeps everything below the attribution of a reply written above it", () => {
+    expect(
+      parseReplyText(
+        "Thanks\n\nOn Mon, Nov 2, 2026 at 10:00 Bob <bob@x.test> wrote:\n> old\n> more\n\n--\nYou received this message because you are subscribed to the Google Groups group."
+      )
+    ).toEqual({
+      bodyText: "Thanks",
+      quotedText:
+        "On Mon, Nov 2, 2026 at 10:00 Bob <bob@x.test> wrote:\n> old\n> more\n\n--\nYou received this message because you are subscribed to the Google Groups group.",
+    });
+
+    expect(
+      parseReplyText(
+        "Sure\n\nOn Mon, Nov 2, 2026 at 10:00 Bob <bob@x.test> wrote:\n> a long line that the client\nwrapped without a marker\n> next"
+      )
+    ).toEqual({
+      bodyText: "Sure",
+      quotedText:
+        "On Mon, Nov 2, 2026 at 10:00 Bob <bob@x.test> wrote:\n> a long line that the client\nwrapped without a marker\n> next",
+    });
+  });
+
+  it("keeps answers below and between quoted questions in the visible body", () => {
+    for (const text of [
+      "On Tuesday, Alex wrote:\n> Can we ship on Friday?\n\nYes, Friday works.",
+      "> When?\nFriday.\n> Where?\nAt the office.",
+      "> When?\nFriday.\n> Can you confirm?",
+    ]) {
+      expect(parseReplyText(text)).toEqual({
+        bodyText: text,
+        quotedText: null,
+      });
+    }
+  });
+
   it("recognizes attribution lines in each supported language", () => {
     for (const attribution of [
       "On Tue, Jul 21, 2026 at 10:00 AM Alex <alex@example.net> wrote:",
@@ -92,8 +127,7 @@ describe("email quote parsing", () => {
     const parsed = parseReplyText(lines.join("\n"));
 
     expect(performance.now() - started).toBeLessThan(1000);
-    // Only the last five lines are at least 60% quoted.
-    expect(parsed.quotedText).toBe("> quoted\na\n> quoted\na\n> quoted");
+    expect(parsed.quotedText).toBeNull();
   });
 
   it("tests crafted single long lines without backtracking", () => {

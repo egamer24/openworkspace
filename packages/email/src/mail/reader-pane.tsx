@@ -37,17 +37,25 @@ import {
 import { useState } from "react";
 import type { ReactNode } from "react";
 
+import { DRAFTS_FOLDER_ID } from "../../shared/folder-order";
+import {
+  actionFolder,
+  conversationActionsIn,
+} from "./conversation-actions-model";
 import { ConversationView } from "./conversation-view";
 import { folderShowsUnreadCount, orderedFolders } from "./mail-folders";
+import { TranslationEnabled } from "./message-body";
 import { useSenderActions } from "./sender-actions";
 import type { SenderActions } from "./sender-actions";
 import { ToolbarTooltip } from "./toolbar-tooltip";
+import type { MessageDetail } from "./types";
 import type { MailController } from "./use-mail-controller";
-import { useSenderIntelFill } from "./use-mail-data";
+import { useSenderIntel } from "./use-mail-data";
 
 function CommandButton({
   label,
   shortLabel,
+  reserveLabel,
   icon,
   disabled,
   destructive = false,
@@ -55,6 +63,8 @@ function CommandButton({
 }: {
   label: string;
   shortLabel: string;
+  /** A label it changes to (Mark read, Mark unread): the button keeps the wider one's width. */
+  reserveLabel?: string;
   icon: ReactNode;
   disabled?: boolean;
   destructive?: boolean;
@@ -74,14 +84,23 @@ function CommandButton({
         )}
       >
         {icon}
-        <span className="hidden @lg/reader:inline">{shortLabel}</span>
+        {reserveLabel ? (
+          <span className="hidden text-left @lg/reader:inline-grid">
+            <span className="[grid-area:1/1]">{shortLabel}</span>
+            <span aria-hidden="true" className="invisible [grid-area:1/1]">
+              {reserveLabel}
+            </span>
+          </span>
+        ) : (
+          <span className="hidden @lg/reader:inline">{shortLabel}</span>
+        )}
       </Button>
     </ToolbarTooltip>
   );
 }
 
 function MoveMenu({ mail }: { mail: MailController }) {
-  const { folder, folders, conversation } = mail;
+  const { openConversationFolder: folder, folders, conversation } = mail;
 
   // Where the conversation can move: Inbox (id null) and custom folders.
   const targets: { id: string | null; name: string }[] = [
@@ -93,8 +112,7 @@ function MoveMenu({ mail }: { mail: MailController }) {
     ),
   ];
 
-  const disabled =
-    !conversation?.hasIncoming || mail.sharedActionPending || !targets.length;
+  const disabled = !conversation?.hasIncoming || !targets.length;
 
   return (
     <DropdownMenu>
@@ -133,8 +151,8 @@ function MoveMenu({ mail }: { mail: MailController }) {
   );
 }
 
-function latestIncoming(mail: MailController) {
-  return [...mail.conversationMessages]
+function latestIncoming(messages: MessageDetail[]) {
+  return [...messages]
     .reverse()
     .find((message) => message.direction === "incoming");
 }
@@ -142,19 +160,20 @@ function latestIncoming(mail: MailController) {
 /** Less frequent actions, mirroring what the list's selection toolbar offers. */
 function MoreMenu({
   mail,
+  messages,
   actions,
 }: {
   mail: MailController;
+  messages: MessageDetail[];
   actions: SenderActions;
 }) {
-  const message = latestIncoming(mail);
+  const message = latestIncoming(messages);
   const reportable = mail.canReport;
 
-  if (!message || (!reportable && message.sender?.block?.workspace)) {
-    return null;
-  }
+  const block = message?.sender?.block;
+  const canChangeBlock = mail.mailbox?.canOrganize && !block?.workspace;
 
-  const block = message.sender?.block;
+  if (!message || (!reportable && !canChangeBlock)) return null;
 
   return (
     <DropdownMenu>
@@ -165,7 +184,6 @@ function MoreMenu({
               variant="ghost"
               size="icon-sm"
               aria-label="More conversation actions"
-              disabled={mail.sharedActionPending}
               className="text-foreground/80"
             />
           }
@@ -176,37 +194,32 @@ function MoreMenu({
       <DropdownMenuContent align="start" className="w-60">
         {reportable && (
           <DropdownMenuGroup>
-            <DropdownMenuItem onClick={() => actions.reportSpam(message)}>
+            <DropdownMenuItem onClick={mail.reportSpam}>
               <OctagonAlert /> Report spam
             </DropdownMenuItem>
           </DropdownMenuGroup>
         )}
-        {reportable && !block?.workspace && <DropdownMenuSeparator />}
-        {block && !block.workspace ? (
-          <DropdownMenuItem onClick={() => actions.unblockSender(message)}>
-            <ShieldCheck />{" "}
-            <span className="truncate">Unblock “{block.pattern}”</span>
-          </DropdownMenuItem>
-        ) : block ? null : (
-          <DropdownMenuItem onClick={() => actions.open("block", message)}>
-            <ShieldBan />{" "}
-            <span className="truncate">
-              Block “{message.fromName || message.fromAddress}”
-            </span>
-          </DropdownMenuItem>
-        )}
+        {reportable && canChangeBlock && <DropdownMenuSeparator />}
+        {canChangeBlock &&
+          (block ? (
+            <DropdownMenuItem onClick={() => actions.unblockSender(message)}>
+              <ShieldCheck />{" "}
+              <span className="truncate">Unblock “{block.pattern}”</span>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onClick={() => actions.open("block", message)}>
+              <ShieldBan />{" "}
+              <span className="truncate">
+                Block “{message.fromName || message.fromAddress}”
+              </span>
+            </DropdownMenuItem>
+          ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-function DeleteForeverButton({
-  mail,
-  onDelete,
-}: {
-  mail: MailController;
-  onDelete: () => void;
-}) {
+function DeleteForeverButton({ onDelete }: { onDelete: () => void }) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -216,7 +229,6 @@ function DeleteForeverButton({
         shortLabel="Delete forever"
         icon={<Trash2 />}
         destructive
-        disabled={mail.sharedActionPending}
         onClick={() => setOpen(true)}
       />
       <AlertDialog open={open} onOpenChange={setOpen}>
@@ -249,26 +261,34 @@ function DeleteForeverButton({
 
 function CommandBar({
   mail,
+  messages,
   actions,
 }: {
   mail: MailController;
+  messages: MessageDetail[];
   actions: SenderActions;
 }) {
-  const {
-    conversation,
-    conversations,
-    conversationId,
-    sharedActionPending: pending,
-  } = mail;
+  const { conversations, conversationId, conversation } = mail;
+  const pending = !conversation;
 
-  const state = conversation?.mailboxState ?? "active";
+  // Until the conversation is read, the list's row places it: opened from
+  // the folder it is in, that folder's moves (Archive, Delete) apply. A
+  // Drafts row is a draft, whose conversation may be anywhere.
+  const placed =
+    Boolean(conversation) ||
+    (mail.folder !== DRAFTS_FOLDER_ID &&
+      !mail.listStale &&
+      conversations.some((item) => item.conversationId === conversationId));
 
-  const index = conversations.findIndex(
-    (item) => item.conversationId === conversationId
+  const movePending = !placed;
+
+  const offered = conversationActionsIn(
+    actionFolder(mail.openConversationFolder)
   );
 
-  const previous = index > 0 ? conversations[index - 1] : undefined;
-  const next = index === -1 ? undefined : conversations[index + 1];
+  const { index, previous, next, atLoadedEnd } = mail.position;
+  const { hasNextPage, isFetchingNextPage } = mail.conversationsQuery;
+  const nextUnloaded = atLoadedEnd && hasNextPage;
 
   return (
     <TooltipProvider delay={300}>
@@ -286,38 +306,28 @@ function CommandBar({
         >
           <ArrowLeft />
         </Button>
-        {state === "active" ? (
+        {offered.archive ? (
           <CommandButton
             label="Archive conversation"
             shortLabel="Archive"
             icon={<Archive />}
-            disabled={pending}
+            disabled={movePending}
             onClick={mail.archive}
           />
         ) : (
           <CommandButton
             label={
-              state === "spam" ? "Mark as not spam" : "Restore conversation"
+              offered.notSpam ? "Mark as not spam" : "Restore conversation"
             }
-            shortLabel={state === "spam" ? "Not spam" : "Restore"}
+            shortLabel={offered.notSpam ? "Not spam" : "Restore"}
             icon={<Inbox />}
-            disabled={pending || actions.pending}
-            onClick={() => {
-              const message =
-                state === "spam" ? latestIncoming(mail) : undefined;
-
-              // "Not spam" also trusts the sender and teaches the classifier.
-              if (message) actions.markNotSpam(message);
-              else mail.restore();
-            }}
+            disabled={movePending}
+            onClick={offered.notSpam ? mail.notSpam : mail.restore}
           />
         )}
-        {state === "trash" ? (
+        {offered.deleteForever ? (
           mail.deletePermanently ? (
-            <DeleteForeverButton
-              mail={mail}
-              onDelete={mail.deletePermanently}
-            />
+            <DeleteForeverButton onDelete={mail.deletePermanently} />
           ) : null
         ) : (
           <CommandButton
@@ -325,7 +335,7 @@ function CommandBar({
             shortLabel="Delete"
             icon={<Trash2 />}
             destructive
-            disabled={pending}
+            disabled={movePending}
             onClick={mail.trash}
           />
         )}
@@ -334,6 +344,7 @@ function CommandBar({
           <CommandButton
             label="Mark conversation as read"
             shortLabel="Mark read"
+            reserveLabel="Mark unread"
             icon={<MailOpen />}
             disabled={pending}
             onClick={mail.markRead}
@@ -342,13 +353,14 @@ function CommandBar({
           <CommandButton
             label="Mark conversation as unread"
             shortLabel="Mark unread"
+            reserveLabel="Mark read"
             icon={<Mail />}
             disabled={pending}
             onClick={mail.markUnread}
           />
         ) : null}
         <MoveMenu mail={mail} />
-        <MoreMenu mail={mail} actions={actions} />
+        <MoreMenu mail={mail} messages={messages} actions={actions} />
 
         <div className="ml-auto flex items-center gap-0.5 pl-2">
           {index !== -1 && (
@@ -364,7 +376,8 @@ function CommandBar({
               aria-label="Previous conversation"
               disabled={!previous}
               onClick={() =>
-                previous && mail.openConversation(previous.conversationId)
+                previous &&
+                mail.openConversation(previous.conversationId, "replace")
               }
             >
               <ChevronUp />
@@ -376,8 +389,11 @@ function CommandBar({
               size="icon-sm"
               className="size-7"
               aria-label="Next conversation"
-              disabled={!next}
-              onClick={() => next && mail.openConversation(next.conversationId)}
+              disabled={nextUnloaded ? isFetchingNextPage : !next}
+              onClick={() => {
+                if (next) mail.openConversation(next.conversationId, "replace");
+                else if (nextUnloaded) mail.openNextAfterLoading();
+              }}
             >
               <ChevronDown />
             </Button>
@@ -488,49 +504,62 @@ export function ReaderPane({ mail }: { mail: MailController }) {
 
   const senderActions = useSenderActions({
     mailbox,
-    onLeaveConversation: mail.closeConversation,
-    onOpenConversation: (id, folder) => mail.openConversation(id, folder),
+    onPlaces: mail.followOwnChange,
   });
 
-  useSenderIntelFill(mailbox?.id, conversationId, conversationMessages);
+  const messages = useSenderIntel(mailbox?.id, conversationMessages);
 
   if (!conversationId) return <ReaderPlaceholder mail={mail} />;
   const pages = conversationQuery.data?.pages;
 
   return (
     <div className="@container/reader flex min-h-0 flex-1 flex-col">
-      <CommandBar mail={mail} actions={senderActions} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {/* One per conversation: its reply box and the draft it reopens are that conversation's. */}
-        <ConversationView
-          key={`${mailbox?.id ?? ""}:${conversationId}`}
-          messages={conversationMessages}
-          messageCount={
-            conversation?.messageCount ?? conversationMessages.length
-          }
-          hasOlderMessages={Boolean(pages?.at(-1)?.nextCursor)}
-          loadingOlder={conversationQuery.isFetchingNextPage}
-          olderMessagesError={conversationQuery.isFetchNextPageError}
-          // The mailbox list confirms the URL's mailbox; until then a failed
-          // request may just be a stale link about to be redirected.
-          loading={!mailbox || (!pages?.length && conversationQuery.isPending)}
-          error={
-            pages?.length || !mailbox
-              ? undefined
-              : conversationQuery.error?.message
-          }
-          summary={mail.conversations.find(
-            (item) => item.conversationId === conversationId
-          )}
-          mailbox={mailbox}
-          folderName={mail.folderName}
-          onRetry={() => void conversationQuery.refetch()}
-          onLoadOlder={() => void conversationQuery.fetchNextPage()}
-          onForward={mail.openForward}
-          onOpenConversation={(id) => mail.openConversation(id, "sent")}
-          senderActions={senderActions}
-          reportable={mail.canReport}
-        />
+      <CommandBar mail={mail} messages={messages} actions={senderActions} />
+      {/* One per conversation: it opens at the top, and its reply box and the draft it reopens are that conversation's. */}
+      <div
+        key={`${mailbox?.id ?? ""}:${conversationId}`}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        <TranslationEnabled value={conversation?.translationEnabled ?? false}>
+          <ConversationView
+            messages={messages}
+            matchId={mail.matchId}
+            matchQuoted={mail.matchQuoted}
+            pinnedId={mail.pinnedId}
+            openFromDrafts={mail.folder === DRAFTS_FOLDER_ID}
+            refreshing={conversationQuery.isFetching}
+            replyDraftSource={conversation?.replyDraftSource ?? null}
+            replyDraft={
+              mailbox?.canSend ? (conversation?.replyDraft ?? null) : null
+            }
+            messageCount={conversation?.messageCount ?? messages.length}
+            hasOlderMessages={Boolean(pages?.at(-1)?.nextCursor)}
+            loadingOlder={conversationQuery.isFetchingNextPage}
+            olderMessagesError={conversationQuery.isFetchNextPageError}
+            // The mailbox list confirms the URL's mailbox; until then a failed
+            // request may just be a stale link about to be redirected.
+            loading={
+              !mailbox || (!pages?.length && conversationQuery.isPending)
+            }
+            error={
+              pages?.length || !mailbox
+                ? undefined
+                : conversationQuery.error?.message
+            }
+            summary={mail.conversations.find(
+              (item) => item.conversationId === conversationId
+            )}
+            mailbox={mailbox}
+            onRetry={() => void conversationQuery.refetch()}
+            onLoadOlder={() => void conversationQuery.fetchNextPage()}
+            onForward={mail.openForward}
+            onOpenConversation={(id) =>
+              mail.openConversation(id, "replace", "sent")
+            }
+            senderActions={senderActions}
+            reportable={mail.canReport}
+          />
+        </TranslationEnabled>
       </div>
       {senderActions.dialogs}
     </div>

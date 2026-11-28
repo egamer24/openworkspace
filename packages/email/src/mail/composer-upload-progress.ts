@@ -10,7 +10,7 @@ type MutableComposerUploadProgressStore = ComposerUploadProgressStore & {
   set: (localId: string, progress: number) => void;
 };
 
-export function createComposerUploadProgressStore(): MutableComposerUploadProgressStore {
+export function createComposerUploadProgressStore() {
   const values = new Map<string, number>();
   const listeners = new Map<string, Set<() => void>>();
 
@@ -38,7 +38,7 @@ export function createComposerUploadProgressStore(): MutableComposerUploadProgre
 
       for (const listener of listeners.get(localId) ?? []) listener();
     },
-  };
+  } satisfies MutableComposerUploadProgressStore;
 }
 
 export function useComposerUploadProgress(

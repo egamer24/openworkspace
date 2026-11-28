@@ -2,7 +2,8 @@ import { Button, Switch, useAddressSection } from "@open-workspace/core/ui";
 import type { SuccessfulResponse } from "@open-workspace/core/ui";
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef } from "react";
+import { useController, useForm } from "react-hook-form";
 import { toast } from "sonner";
 
 import type { mailApi } from "../lib/mail-api";
@@ -16,6 +17,8 @@ import type {
 export type SavedSignature = SuccessfulResponse<
   Awaited<ReturnType<typeof mailApi.api.mail.signature.$get>>
 >["signature"];
+
+type SignatureForm = { useOnNew: boolean; useOnReply: boolean; body: string };
 
 export type SignatureBody = RichContentValue & {
   useOnNew: boolean;
@@ -44,32 +47,43 @@ export function SignatureEditor({
   onSave: (body: SignatureBody) => Promise<void>;
 }) {
   const editor = useRef<RichContentEditorHandle>(null);
-  const [edited, setEdited] = useState(false);
-  const [useOnNew, setUseOnNew] = useState(saved?.useOnNew ?? true);
-  const [useOnReply, setUseOnReply] = useState(saved?.useOnReply ?? true);
 
-  const [savedSwitches, setSavedSwitches] = useState({
-    useOnNew: saved?.useOnNew ?? true,
-    useOnReply: saved?.useOnReply ?? true,
+  // The editor owns the text; `body` is its HTML, so edits make the form dirty.
+  const {
+    control,
+    formState: { isDirty },
+    handleSubmit,
+    reset,
+  } = useForm<SignatureForm>({
+    defaultValues: {
+      useOnNew: saved?.useOnNew ?? true,
+      useOnReply: saved?.useOnReply ?? true,
+      body: "",
+    },
   });
 
-  const dirty =
-    edited ||
-    useOnNew !== savedSwitches.useOnNew ||
-    useOnReply !== savedSwitches.useOnReply;
+  const body = useController({ control, name: "body" }).field;
+  const newMessages = useController({ control, name: "useOnNew" }).field;
+  const replies = useController({ control, name: "useOnReply" }).field;
 
-  async function save() {
+  async function submit(submitted: SignatureForm) {
     const value = editor.current?.value();
 
     if (!value) return;
-    await onSave({ ...value, useOnNew, useOnReply });
-    setEdited(false);
-    setSavedSwitches({ useOnNew, useOnReply });
+
+    await onSave({
+      ...value,
+      useOnNew: submitted.useOnNew,
+      useOnReply: submitted.useOnReply,
+    });
+    reset(submitted, { keepValues: true });
   }
+
+  const save = () => handleSubmit(submit)();
 
   // Inside an address editor, its "Save address" saves this; elsewhere a no-op.
   useAddressSection({
-    dirty,
+    dirty: isDirty,
     save: () =>
       save().catch((error: Error) => {
         throw new Error(`Signature: ${error.message}`, { cause: error });
@@ -92,16 +106,22 @@ export function SignatureEditor({
         label={label}
         placeholder={placeholder}
         disabled={saveNow.isPending}
-        onEdit={() => setEdited(true)}
+        onChange={body.onChange}
         onSubmitShortcut={section ? undefined : () => saveNow.mutate()}
       />
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
         <label className="flex items-center gap-2 text-sm">
-          <Switch checked={useOnNew} onCheckedChange={setUseOnNew} />
+          <Switch
+            checked={newMessages.value}
+            onCheckedChange={(checked) => newMessages.onChange(checked)}
+          />
           New messages
         </label>
         <label className="flex items-center gap-2 text-sm">
-          <Switch checked={useOnReply} onCheckedChange={setUseOnReply} />
+          <Switch
+            checked={replies.value}
+            onCheckedChange={(checked) => replies.onChange(checked)}
+          />
           Replies and forwards
         </label>
         {section ? null : (
@@ -109,7 +129,7 @@ export function SignatureEditor({
             type="button"
             size="sm"
             className="ml-auto"
-            disabled={saveNow.isPending || !dirty}
+            disabled={saveNow.isPending || !isDirty}
             onClick={() => saveNow.mutate()}
           >
             {saveNow.isPending && <LoaderCircle className="animate-spin" />}

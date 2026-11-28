@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
 
+import { createDb } from "@open-workspace/core/module";
 import {
-  createDb,
   mailboxes,
   teamMembers,
   teams,
   users,
-} from "@open-workspace/core/module";
+} from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -495,6 +495,15 @@ describe("read-only mailbox access", () => {
 
     expect(saveDraft.status).toBe(403);
     await saveDraft.json();
+
+    const readDraft = await worker.fetch(
+      new Request(
+        `http://example.test/api/mail/drafts/drf_readonly1?mailboxId=${mailboxId}`,
+        { headers: { cookie } }
+      )
+    );
+
+    expect(readDraft.status).toBe(403);
 
     const listDrafts = await worker.fetch(
       new Request(

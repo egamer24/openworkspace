@@ -11,11 +11,12 @@ export const MOVABLE_SYSTEM_FOLDER_IDS = [
   "trash",
 ] as const;
 
-export type SystemFolderId =
-  | "inbox"
-  | (typeof MOVABLE_SYSTEM_FOLDER_IDS)[number];
+type SystemFolderId = "inbox" | (typeof MOVABLE_SYSTEM_FOLDER_IDS)[number];
 
-/** Where the system folders sit until someone moves them: before any custom folder. */
+/**
+ * Where the system folders sit until someone moves them. New custom folders
+ * go between Inbox and them (`insertFolder`).
+ */
 export const DEFAULT_SYSTEM_FOLDER_ORDER = {
   inbox: 0,
   sent: 10,
@@ -74,7 +75,7 @@ export function folderOrderPositions(folderIds: readonly string[]) {
 type Orderable = { id: string; name: string; sortOrder: number };
 
 /** Folders in display order: Inbox first, then by position, ties by name. */
-export function sortFolders<T extends Orderable>(folders: readonly T[]): T[] {
+export function sortFolders<T extends Orderable>(folders: readonly T[]) {
   return [...folders].sort(
     (left, right) =>
       Number(right.id === "inbox") - Number(left.id === "inbox") ||
@@ -110,4 +111,21 @@ export function moveFolderInOrder<T extends Orderable>(
   ids[target] = moving;
 
   return ids;
+}
+
+/**
+ * The folder a conversation is listed in, as the app names it: its custom
+ * folder or Inbox while active (Sent when it holds no received mail),
+ * else Archive, Spam or Trash. Actions name it as the folder they act in.
+ */
+export function conversationFolder(place: {
+  mailboxState: "active" | "archive" | "spam" | "trash";
+  folderId: string | null;
+  hasIncoming?: boolean;
+}) {
+  if (place.mailboxState !== "active") return place.mailboxState;
+
+  if (place.hasIncoming === false) return "sent";
+
+  return place.folderId ?? "inbox";
 }

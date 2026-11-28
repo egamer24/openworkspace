@@ -83,40 +83,39 @@ function isAttribution(lines: string[], index: number) {
     .some((candidate) => OUTLOOK_FOLLOWUP.test(candidate.trim()));
 }
 
-/**
- * The first `>` line from which at least 60% of the non-blank lines are
- * quoted. One backward pass counts both for every suffix of the body.
- */
-function trailingQuoteStart(lines: string[]) {
-  let nonBlank = 0;
-  let quoted = 0;
-  let start = -1;
-
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index] ?? "";
-
-    if (line.trim()) nonBlank += 1;
-
-    if (!QUOTED_LINE.test(line)) continue;
-    quoted += 1;
-
-    if (quoted / nonBlank >= 0.6) start = index;
-  }
-
-  return start;
-}
-
 function quotedBlockStart(lines: string[]) {
-  for (const index of lines.keys()) {
-    if (isAttribution(lines, index)) return index;
+  let attribution = -1;
+  let firstQuoted = -1;
+  let answered = false;
+
+  for (const [index, line] of lines.entries()) {
+    if (QUOTED_LINE.test(line)) {
+      if (firstQuoted === -1) firstQuoted = index;
+      continue;
+    }
+
+    if (!line.trim()) continue;
+
+    // An answer below or between quoted questions belongs in the visible body.
+    if (firstQuoted !== -1) return -1;
+
+    if (attribution !== -1) continue;
+
+    if (!isAttribution(lines, index)) {
+      answered = true;
+      continue;
+    }
+
+    // A reply written above the quote: everything below is the quote, lines
+    // its client wrapped without a `>` and a list's footer included.
+    if (answered) return index;
+    attribution = index;
   }
 
-  return trailingQuoteStart(lines);
+  return attribution === -1 ? firstQuoted : attribution;
 }
 
-export function parseReplyText(
-  value: string | undefined | null
-): ParsedReplyText {
+export function parseReplyText(value: string | undefined | null) {
   const normalized = (value ?? "").replaceAll("\r\n", "\n").trim();
 
   if (!normalized) return { bodyText: "", quotedText: null };
@@ -128,4 +127,17 @@ export function parseReplyText(
   const quotedText = lines.slice(splitAt).join("\n").trim();
 
   return { bodyText, quotedText: quotedText || null };
+}
+
+/**
+ * A quote as a sent message keeps it: the text it answers, without the
+ * level of `>` its quoted lines carry in the message (`messageText` puts
+ * that level back). Its other lines, an attribution say, stay as they are,
+ * inside the quote as a sent message's own header lines are.
+ */
+export function sentQuote(quotedText: string) {
+  return quotedText
+    .split("\n")
+    .map((line) => line.replace(/^\s*> ?/u, ""))
+    .join("\n");
 }

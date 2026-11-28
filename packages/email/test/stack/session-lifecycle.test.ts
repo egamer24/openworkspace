@@ -312,7 +312,7 @@ describe("session and push ownership", () => {
     expect(remaining.results).toEqual([{ endpoint: tablet.endpoint }]);
   });
 
-  it("keeps a device's push when its session expires, is replaced or pruned", async () => {
+  it("keeps a device's push while its session has only expired, and drops it once the session is gone", async () => {
     const userId = await createUser("Long-lived Push User");
     const endpoint = `https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`;
     const firstCookie = await login(userId);
@@ -327,7 +327,17 @@ describe("session and push ownership", () => {
       .bind(Date.now() - 1, first.id)
       .run();
 
-    // A fresh sign-in on the device deletes its previous session row.
+    // Expired, the session still names the device: its push stays.
+    expect(
+      await env.DB.prepare(
+        "SELECT session_id AS sessionId FROM push_subscriptions WHERE endpoint = ?"
+      )
+        .bind(endpoint)
+        .first()
+    ).toEqual({ sessionId: first.id });
+
+    // A fresh sign-in on the device deletes its previous session row, and
+    // with it the push, until the app binds it again.
     const secondCookie = await login(userId, { cookie: firstCookie });
 
     const second = required(
@@ -339,9 +349,9 @@ describe("session and push ownership", () => {
       "SELECT session_id AS sessionId FROM push_subscriptions WHERE endpoint = ?"
     ).bind(endpoint);
 
-    expect(await subscription.first()).toEqual({ sessionId: first.id });
+    expect(await subscription.first()).toBeNull();
 
-    // What the app does on every start: the row follows the new session.
+    // What the app does on every start: the push is bound to the new session.
     await bindPush(secondCookie, endpoint);
 
     expect(await subscription.first()).toEqual({ sessionId: second.id });
@@ -351,8 +361,10 @@ describe("session and push ownership", () => {
       await login(userId);
     }
 
+    // Pushed out by newer ones, it is signed out: no more notifications, as
+    // the person can't revoke a session no longer listed.
     expect(await sessionForCookie(secondCookie)).toBeNull();
-    expect(await subscription.first()).toEqual({ sessionId: second.id });
+    expect(await subscription.first()).toBeNull();
   });
 
   it("revokes around a push without a session and one now another person's", async () => {

@@ -4,17 +4,20 @@ import {
   DialogFooter,
   Input,
   Label,
+  PlaceholderFrame,
   Skeleton,
   Textarea,
+  queryErrorBlocksContent,
   responseJson,
+  useDelayedPending,
 } from "@open-workspace/core/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Save } from "lucide-react";
-import { useState } from "react";
-import type { FormEvent } from "react";
+import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 
 import { mailApi } from "../lib/mail-api";
+import { mailboxAiQuery } from "./mail-queries";
 import type {
   MailboxAiConfiguration,
   MailboxAiSettings as MailboxAiSettingsValue,
@@ -30,27 +33,21 @@ export function MailboxAiSettings({
   /** False for a shared inbox to someone who doesn't manage teams. */
   canEdit: boolean;
 }) {
-  const settings = useQuery({
-    queryKey: ["mailbox-ai", mailboxId],
-    queryFn: async () =>
-      responseJson(
-        await mailApi.api.mail.mailboxes[":id"].ai.$get({
-          param: { id: mailboxId },
-        })
-      ),
-    enabled: active,
-  });
+  const settings = useQuery({ ...mailboxAiQuery(mailboxId), enabled: active });
+  const skeleton = useDelayedPending(settings.isLoading);
 
-  if (settings.isLoading) {
+  if (settings.isLoading || skeleton) {
     return (
-      <div className="space-y-4 py-2">
-        <Skeleton className="h-14 w-full" />
-        <Skeleton className="h-28 w-full" />
-      </div>
+      <PlaceholderFrame shown={skeleton}>
+        <div className="space-y-4 py-2">
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-28 w-full" />
+        </div>
+      </PlaceholderFrame>
     );
   }
 
-  if (settings.isError) {
+  if (queryErrorBlocksContent(settings)) {
     return (
       <div className="border-border/70 flex items-center justify-between gap-4 border-y py-4">
         <p className="text-muted-foreground text-sm">
@@ -69,7 +66,7 @@ export function MailboxAiSettings({
 
   return settings.data ? (
     <MailboxAiSettingsForm
-      key={`${mailboxId}:${settings.data.settings.configuration.instructions}:${settings.data.settings.configuration.confidenceThreshold}`}
+      key={mailboxId}
       mailboxId={mailboxId}
       initial={settings.data.settings}
       canEdit={canEdit}
@@ -87,7 +84,19 @@ function MailboxAiSettingsForm({
   canEdit: boolean;
 }) {
   const client = useQueryClient();
-  const [configuration, setConfiguration] = useState(initial.configuration);
+
+  const {
+    formState: { isDirty },
+    getValues,
+    handleSubmit,
+    register,
+    reset,
+    setValue,
+  } = useForm({
+    defaultValues: initial.configuration,
+    // The compiler keeps register's refs, so a reset keeps them too.
+    resetOptions: { keepFieldsRef: true },
+  });
 
   const save = useMutation({
     mutationFn: async (input: MailboxAiConfiguration) =>
@@ -97,18 +106,22 @@ function MailboxAiSettingsForm({
           json: input,
         })
       ),
-    onSuccess: async (result) => {
-      setConfiguration(result.settings.configuration);
+    onSuccess: async (result, submitted) => {
+      const saved = result.settings.configuration;
+
+      // Apply the server's trimmed text only while it still matches the submission.
+      if (getValues("instructions") === submitted.instructions) {
+        setValue("instructions", saved.instructions);
+      }
+
+      reset(saved, { keepValues: true });
       toast.success("Mailbox AI rules updated");
       await client.invalidateQueries({ queryKey: ["mailbox-ai", mailboxId] });
     },
     onError: (error) => toast.error(error.message),
   });
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    save.mutate(configuration);
-  }
+  const submit = handleSubmit((submitted) => save.mutate(submitted));
 
   return (
     <form className="space-y-5" onSubmit={submit}>
@@ -144,13 +157,7 @@ function MailboxAiSettingsForm({
             step={5}
             required
             readOnly={!canEdit}
-            value={configuration.confidenceThreshold}
-            onChange={(event) =>
-              setConfiguration({
-                ...configuration,
-                confidenceThreshold: Number(event.target.value),
-              })
-            }
+            {...register("confidenceThreshold", { valueAsNumber: true })}
           />
           <span className="text-muted-foreground text-sm">%</span>
         </div>
@@ -169,13 +176,7 @@ function MailboxAiSettingsForm({
           maxLength={4000}
           readOnly={!canEdit}
           placeholder="For example: partnership requests go to Product. Treat newsletters as spam only when clearly unsolicited."
-          value={configuration.instructions}
-          onChange={(event) =>
-            setConfiguration({
-              ...configuration,
-              instructions: event.target.value,
-            })
-          }
+          {...register("instructions")}
         />
         <p className="text-muted-foreground text-xs">
           Refer to custom folders by the names shown in navigation. If nothing
@@ -184,7 +185,7 @@ function MailboxAiSettingsForm({
       </div>
 
       <DialogFooter hidden={!canEdit}>
-        <Button type="submit" disabled={save.isPending}>
+        <Button type="submit" disabled={save.isPending || !isDirty}>
           {save.isPending ? (
             <LoaderCircle className="animate-spin" />
           ) : (

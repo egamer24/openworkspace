@@ -27,7 +27,7 @@ export function dkimSigningDomains(raw: string) {
 }
 
 function headerValue(raw: string, name: string) {
-  return originalHeaderValues(raw, name)[0] ?? null;
+  return originalHeaderValues(raw, name).at(0) ?? null;
 }
 
 function tagValue(value: string, tag: string) {
@@ -44,7 +44,7 @@ type DkimSignature = {
   signedHeaders: string[];
 };
 
-export function dkimSignatures(raw: string): DkimSignature[] {
+export function dkimSignatures(raw: string) {
   return originalHeaderValues(raw, "dkim-signature").flatMap((signature) => {
     const domain = tagValue(signature, "d");
 
@@ -59,7 +59,7 @@ export function dkimSignatures(raw: string): DkimSignature[] {
           .split(":")
           .map((header) => header.trim().toLocaleLowerCase())
           .filter(Boolean),
-      },
+      } satisfies DkimSignature,
     ];
   });
 }
@@ -122,7 +122,7 @@ function walkMime(entity: string, depth: number, parts: MimePart[]) {
 }
 
 /** Flattened MIME tree, parents before children, capped for huge messages. */
-export function mimeStructure(raw: string): MimePart[] {
+export function mimeStructure(raw: string) {
   const parts: MimePart[] = [];
   walkMime(raw, 0, parts);
 
@@ -146,7 +146,7 @@ export function originalSenderDetails(
     "remoteIp" | "envelopeFrom"
   > | null = null,
   hops: ReceivedHop[] = receivedHops(raw)
-): OriginalSenderDetails {
+) {
   const trustedHop = hops.find((hop) => hop.trusted);
 
   return {
@@ -158,7 +158,7 @@ export function originalSenderDetails(
     mailer: headerValue(raw, "x-mailer") ?? headerValue(raw, "user-agent"),
     listId: headerValue(raw, "list-id"),
     precedence: headerValue(raw, "precedence"),
-  };
+  } satisfies OriginalSenderDetails;
 }
 
 /**

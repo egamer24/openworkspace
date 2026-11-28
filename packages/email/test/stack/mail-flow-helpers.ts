@@ -81,7 +81,7 @@ type Outcome<T> =
   | { ok: false; error: { name: string; message: string } };
 
 /** A worker function's result, or its error rethrown here with the same class name and message. */
-export function unwrap<T>(result: Outcome<T>): T {
+export function unwrap<T>(result: Outcome<T>) {
   if (result.ok) return result.value;
   throw Object.assign(new Error(result.error.message), {
     name: result.error.name,
@@ -89,6 +89,6 @@ export function unwrap<T>(result: Outcome<T>): T {
 }
 
 /** One function of the email module's uploads.ts, run in the Worker (hooks/mail-flow.ts). */
-export async function uploads<T = unknown>(call: UploadCall): Promise<T> {
+export async function uploads<T = unknown>(call: UploadCall) {
   return unwrap(await hooks.call<Outcome<T>>("mailFlow.uploads", call));
 }

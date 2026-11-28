@@ -1,7 +1,5 @@
 import { mergeAttributes, Node } from "@tiptap/react";
 
-import type { StoredImageRef } from "../../shared/rich-content";
-
 /**
  * Saved rich content (a signature, an auto-reply) in the composer's
  * editor. Its images are already in R2, so the editor shows them from there
@@ -40,7 +38,7 @@ export function storedImagesHtml(
  * Takes the stored images out of serialized editor HTML: their references,
  * with the `img` left as a plain `cid:` image for sending or saving.
  */
-export function takeStoredImages(root: Element): StoredImageRef[] {
+export function takeStoredImages(root: Element) {
   return Array.from(
     root.querySelectorAll<HTMLImageElement>("img[data-stored-owner]"),
     (image) => {

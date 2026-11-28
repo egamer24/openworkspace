@@ -1,5 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import type { AiModel } from "@open-workspace/core/module";
 import { MockLanguageModelV4 } from "ai/test";
+import { EmailMessage } from "cloudflare:email";
 import { z } from "zod";
 
 import { MailboxDO as EmailMailboxDO } from "../../index.ts";
@@ -12,8 +15,8 @@ import { MailboxDO as EmailMailboxDO } from "../../index.ts";
 export type MailboxFakes = {
   /** Office preview jobs are recorded instead of queued, or the queue is down. */
   officePreviews?: "capture" | "fail";
-  /** Push jobs (new mail, JMAP state) are recorded instead of queued. */
-  push?: "capture";
+  /** Push jobs (new mail, JMAP state) are recorded instead of queued, or the queue is down. */
+  push?: "capture" | "fail";
   /** Webhook events are recorded instead of queued. */
   webhooks?: "capture";
   /** Writes, deletes or `head` checks in the mail bucket fail; reads still work. */
@@ -59,11 +62,40 @@ const testStackEnv = z.object({ TEST_HOOKS: z.string().optional() });
 
 const NO_BACKLOG: QueueMetrics = { backlogCount: 0, backlogBytes: 0 };
 
-/** The isolate's own `console.error`, which `alarm` stands in for while it runs. */
+/**
+ * Where a faked mailbox's alarm records what it logs: the alarm's own async
+ * context. Every object of the isolate shares `console`, so swapping it
+ * while one alarm ran sent other objects' errors into that mailbox's
+ * storage (an I/O error in theirs), and kept doing so for good once an
+ * alarm never finished.
+ */
+const alarmLog = new AsyncLocalStorage<(call: MailboxCall) => void>();
 const isolateConsoleError = console.error;
+
+// oxlint-disable-next-line landmines-testing/no-test-doubles -- records what a mailbox logs during its alarm, for tests that assert it; workerd has no spyOn, and the Durable Object's console never reaches the test process
+console.error = (...args: unknown[]) => {
+  const record = alarmLog.getStore();
+
+  if (record) record({ kind: "console.error", data: args.map(String) });
+  else isolateConsoleError(...args);
+};
 
 const FAKES_KEY = "test:fakes";
 const CALLS_KEY = "test:calls";
+
+/** The fakes installed on the mailbox whose storage this is. */
+function fakesOf(ctx: DurableObjectState) {
+  return ctx.storage.kv.get<MailboxFakes>(FAKES_KEY) ?? {};
+}
+
+/** What its fakes saw, oldest first. */
+function callsOf(ctx: DurableObjectState) {
+  return ctx.storage.kv.get<MailboxCall[]>(CALLS_KEY) ?? [];
+}
+
+function recordIn(ctx: DurableObjectState, call: MailboxCall) {
+  ctx.storage.kv.put(CALLS_KEY, [...callsOf(ctx), call]);
+}
 
 /**
  * The email module's mailbox Durable Object with test-only RPC methods the
@@ -73,11 +105,10 @@ const CALLS_KEY = "test:calls";
  */
 export class MailboxDO extends EmailMailboxDO {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-
-    if (testStackEnv.parse(env).TEST_HOOKS) {
-      Reflect.set(this, "bindings", this.testBindings(env));
-    }
+    super(
+      ctx,
+      testStackEnv.parse(env).TEST_HOOKS ? testBindings(ctx, env) : env
+    );
   }
 
   /** Runs a scheduled alarm now, as `runDurableObjectAlarm` did; false when none was set. */
@@ -115,11 +146,11 @@ export class MailboxDO extends EmailMailboxDO {
   }
 
   /** What the fakes saw, oldest first. */
-  testCalls(): MailboxCall[] {
-    return this.ctx.storage.kv.get<MailboxCall[]>(CALLS_KEY) ?? [];
+  testCalls() {
+    return callsOf(this.ctx);
   }
 
-  override async alarm() {
+  override alarm() {
     // Console errors are part of what some tests assert; count them per mailbox.
     if (
       !this.fakes().classifier &&
@@ -129,26 +160,19 @@ export class MailboxDO extends EmailMailboxDO {
       return super.alarm();
     }
 
-    const { error } = console;
-    console.error = (...args: unknown[]) =>
-      this.record({ kind: "console.error", data: args.map(String) });
-
-    try {
-      await super.alarm();
-    } finally {
-      console.error = error;
-    }
+    return alarmLog.run(
+      (call) => this.record(call),
+      () => super.alarm()
+    );
   }
 
-  protected override classificationModel(): Promise<AiModel | null> {
+  protected override classificationModel() {
     const fake = this.fakes().classifier;
 
     if (!fake) return super.classificationModel();
     this.record({ kind: "classificationModel", data: null });
 
     if (fake.mode === "abort") {
-      // No `finally` runs past an abort; the isolate lives on for other objects.
-      console.error = isolateConsoleError;
       this.ctx.abort("Killed while processing an inbound delivery");
 
       return Promise.reject(new Error("The mailbox was killed"));
@@ -201,34 +225,40 @@ export class MailboxDO extends EmailMailboxDO {
     );
   }
 
-  private fakes(): MailboxFakes {
-    return this.ctx.storage.kv.get<MailboxFakes>(FAKES_KEY) ?? {};
+  private fakes() {
+    return fakesOf(this.ctx);
   }
 
   private record(call: MailboxCall) {
-    this.ctx.storage.kv.put(CALLS_KEY, [...this.testCalls(), call]);
+    recordIn(this.ctx, call);
   }
+}
 
-  /** The Worker's bindings, with this mailbox's fakes in front of the queues and bucket. */
-  private testBindings(env: Env): Env {
-    /** What a faked send does: records the body, then fails when the queue is down. */
-    const captured = <Sent>(
-      call: MailboxCall,
-      mode: "capture" | "fail",
-      response: Sent
-    ) =>
-      new Promise<Sent>((resolve, reject) => {
-        this.record(call);
+/**
+ * The Worker's bindings, with a mailbox's fakes in front of the queues and
+ * bucket, and the To local Email Sending needs. The fakes are read from
+ * the object's storage on each call.
+ */
+function testBindings(ctx: DurableObjectState, env: Env) {
+  /** What a faked send does: records the body, then fails when the queue is down. */
+  const captured = <Sent>(
+    call: MailboxCall,
+    mode: "capture" | "fail",
+    response: Sent
+  ) =>
+    new Promise<Sent>((resolve, reject) => {
+      recordIn(ctx, call);
 
-        if (mode === "fail") reject(new Error("Queue unavailable"));
-        else resolve(response);
-      });
+      if (mode === "fail") reject(new Error("Queue unavailable"));
+      else resolve(response);
+    });
 
-    const queue = (
-      name: FakedQueue,
-      mode: () => "capture" | "fail" | undefined,
-      real: Queue
-    ): Queue => ({
+  const queue = (
+    name: FakedQueue,
+    mode: () => "capture" | "fail" | undefined,
+    real: Queue
+  ) =>
+    ({
       metrics: () => real.metrics(),
       send: (body, options) => {
         const faked = mode();
@@ -253,64 +283,77 @@ export class MailboxDO extends EmailMailboxDO {
           { metadata: { metrics: NO_BACKLOG } }
         );
       },
-    });
+    }) satisfies Queue;
 
-    const real = env.MAIL_STORAGE;
+  const real = env.MAIL_STORAGE;
 
-    const bucket: R2Bucket = {
-      head: (key) => {
-        if (this.fakes().mailStorage?.head === "fail") {
-          this.record({ kind: "MAIL_STORAGE.head", data: key });
+  const bucket: R2Bucket = {
+    head: (key) => {
+      if (fakesOf(ctx).mailStorage?.head === "fail") {
+        recordIn(ctx, { kind: "MAIL_STORAGE.head", data: key });
 
-          return Promise.reject(new Error("R2 unavailable"));
-        }
+        return Promise.reject(new Error("R2 unavailable"));
+      }
 
-        return real.head(key);
+      return real.head(key);
+    },
+    get: (key: string, options?: R2GetOptions) => real.get(key, options),
+    put: (
+      key: string,
+      value: Parameters<R2Bucket["put"]>[1],
+      options?: R2PutOptions
+    ) => {
+      if (fakesOf(ctx).mailStorage?.put === "fail") {
+        recordIn(ctx, { kind: "MAIL_STORAGE.put", data: key });
+
+        return Promise.reject(new Error("R2 write failed"));
+      }
+
+      return real.put(key, value, options);
+    },
+    createMultipartUpload: (key, options) =>
+      real.createMultipartUpload(key, options),
+    resumeMultipartUpload: (key, uploadId) =>
+      real.resumeMultipartUpload(key, uploadId),
+    delete: (keys) => {
+      if (fakesOf(ctx).mailStorage?.delete === "fail") {
+        recordIn(ctx, { kind: "MAIL_STORAGE.delete", data: keys });
+
+        return Promise.reject(new Error("R2 unavailable"));
+      }
+
+      return real.delete(keys);
+    },
+    list: (options) => real.list(options),
+  };
+
+  return {
+    ...env,
+    OFFICE_PREVIEWS: queue(
+      "OFFICE_PREVIEWS",
+      () => fakesOf(ctx).officePreviews,
+      env.OFFICE_PREVIEWS
+    ),
+    PUSH_NOTIFICATIONS: queue(
+      "PUSH_NOTIFICATIONS",
+      () => fakesOf(ctx).push,
+      env.PUSH_NOTIFICATIONS
+    ),
+    WEBHOOKS: queue("WEBHOOKS", () => fakesOf(ctx).webhooks, env.WEBHOOKS),
+    MAIL_STORAGE: bucket,
+    // The local Email Sending runtime reads To even for a Cc- or Bcc-only
+    // message (workers-sdk#16789); Cloudflare's takes it without one.
+    EMAIL: {
+      send: (message: EmailMessage | EmailMessageBuilder) => {
+        if (message instanceof EmailMessage) return env.EMAIL.send(message);
+
+        const addressed: EmailMessageBuilder = {
+          ...message,
+          to: message.to ?? [],
+        };
+
+        return env.EMAIL.send(addressed);
       },
-      get: (key: string, options?: R2GetOptions) => real.get(key, options),
-      put: (
-        key: string,
-        value: Parameters<R2Bucket["put"]>[1],
-        options?: R2PutOptions
-      ) => {
-        if (this.fakes().mailStorage?.put === "fail") {
-          this.record({ kind: "MAIL_STORAGE.put", data: key });
-
-          return Promise.reject(new Error("R2 write failed"));
-        }
-
-        return real.put(key, value, options);
-      },
-      createMultipartUpload: (key, options) =>
-        real.createMultipartUpload(key, options),
-      resumeMultipartUpload: (key, uploadId) =>
-        real.resumeMultipartUpload(key, uploadId),
-      delete: (keys) => {
-        if (this.fakes().mailStorage?.delete === "fail") {
-          this.record({ kind: "MAIL_STORAGE.delete", data: keys });
-
-          return Promise.reject(new Error("R2 unavailable"));
-        }
-
-        return real.delete(keys);
-      },
-      list: (options) => real.list(options),
-    };
-
-    return {
-      ...env,
-      OFFICE_PREVIEWS: queue(
-        "OFFICE_PREVIEWS",
-        () => this.fakes().officePreviews,
-        env.OFFICE_PREVIEWS
-      ),
-      PUSH_NOTIFICATIONS: queue(
-        "PUSH_NOTIFICATIONS",
-        () => this.fakes().push,
-        env.PUSH_NOTIFICATIONS
-      ),
-      WEBHOOKS: queue("WEBHOOKS", () => this.fakes().webhooks, env.WEBHOOKS),
-      MAIL_STORAGE: bucket,
-    };
-  }
+    },
+  };
 }

@@ -29,9 +29,15 @@ import {
 import { useState } from "react";
 import type { ReactNode } from "react";
 
+import { conversationFolder } from "../../shared/folder-order";
+import {
+  actionFolder,
+  canArchiveOrRestore,
+  conversationActionsIn,
+} from "./conversation-actions-model";
 import { orderedFolders } from "./mail-folders";
 import { ToolbarTooltip } from "./toolbar-tooltip";
-import type { MailFolder } from "./types";
+import type { ConversationSummary, MailFolder } from "./types";
 import type { BulkConversationAction } from "./use-mail-data";
 
 function ActionButton({
@@ -69,16 +75,13 @@ export function ConversationSelectionToolbar({
   canDeletePermanently,
   folder,
   folders,
-  selectedCount,
+  selected,
   allLoadedSelected,
-  someLoadedSelected,
-  anySelectedUnread,
-  hasSelectedIncoming,
-  allSelectedHaveIncoming,
   busy,
   onToggleAll,
   onAction,
   onReport,
+  onNotSpam,
   onExit,
 }: {
   /** In Drafts, discarding is the only action. */
@@ -87,16 +90,14 @@ export function ConversationSelectionToolbar({
   canDeletePermanently: boolean;
   folder: string;
   folders: MailFolder[];
-  selectedCount: number;
+  selected: ConversationSummary[];
   allLoadedSelected: boolean;
-  someLoadedSelected: boolean;
-  anySelectedUnread: boolean;
-  hasSelectedIncoming: boolean;
-  allSelectedHaveIncoming: boolean;
   busy: boolean;
   onToggleAll: () => void;
   onAction: (action: BulkConversationAction, verb: string) => void;
   onReport: () => void;
+  /** Not spam, as the single action does (trust, feedback, rejoining). */
+  onNotSpam: () => void;
   onExit: () => void;
 }) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -107,10 +108,33 @@ export function ConversationSelectionToolbar({
     (item) => item.kind === "custom"
   );
 
-  const isInboxDistribution =
-    systemType === "inbox" || activeFolder?.kind === "custom";
+  const offered = conversationActionsIn(actionFolder(systemType ?? folder));
+
+  const selectedCount = selected.length;
+  const anySelectedUnread = selected.some((row) => row.isUnread);
+  const hasSelectedIncoming = selected.some((row) => row.hasIncoming);
+  const allSelectedHaveIncoming = selected.every((row) => row.hasIncoming);
+
+  // Inbox and Sent can list conversations filed elsewhere.
+  const selectedFolders = new Set(
+    selected.flatMap((row) =>
+      row.draftId === null ? [conversationFolder(row)] : []
+    )
+  );
+
+  const commonFolder =
+    selectedFolders.size === 1 ? [...selectedFolders][0] : undefined;
 
   const nothingSelected = selectedCount === 0;
+
+  const showArchive = nothingSelected
+    ? offered.archive
+    : selected.some((row) => canArchiveOrRestore(row, "archive"));
+
+  const showRestore = nothingSelected
+    ? offered.restore
+    : selected.some((row) => canArchiveOrRestore(row, "active"));
+
   const disabled = busy || nothingSelected;
   const moveDisabled = disabled || !allSelectedHaveIncoming;
 
@@ -127,7 +151,7 @@ export function ConversationSelectionToolbar({
         <label className="mr-auto flex min-w-0 items-center gap-2 pr-2 lg:mr-1">
           <Checkbox
             checked={allLoadedSelected}
-            indeterminate={someLoadedSelected && !allLoadedSelected}
+            indeterminate={!nothingSelected && !allLoadedSelected}
             disabled={busy}
             aria-label={
               allLoadedSelected
@@ -175,7 +199,7 @@ export function ConversationSelectionToolbar({
               )}
             </ActionButton>
 
-            {isInboxDistribution ? (
+            {showArchive ? (
               <ActionButton
                 label={`Archive selected${sharedSuffix}`}
                 disabled={disabled}
@@ -189,19 +213,21 @@ export function ConversationSelectionToolbar({
                 <Archive />
               </ActionButton>
             ) : null}
-            {["archive", "spam", "trash"].includes(systemType ?? "") ? (
+            {showRestore || offered.notSpam ? (
               <ActionButton
                 label={
-                  systemType === "spam"
+                  offered.notSpam
                     ? `Mark selected as not spam${sharedSuffix}`
                     : `Restore selected${sharedSuffix}`
                 }
                 disabled={disabled}
                 onClick={() =>
-                  onAction(
-                    { type: "update", update: { mailboxState: "active" } },
-                    systemType === "spam" ? "marked as not spam" : "restored"
-                  )
+                  offered.notSpam
+                    ? onNotSpam()
+                    : onAction(
+                        { type: "update", update: { mailboxState: "active" } },
+                        "restored"
+                      )
                 }
               >
                 <Inbox />
@@ -228,7 +254,7 @@ export function ConversationSelectionToolbar({
                 <DropdownMenuGroup>
                   <DropdownMenuLabel>Move to</DropdownMenuLabel>
                   <DropdownMenuItem
-                    disabled={systemType === "inbox"}
+                    disabled={commonFolder === "inbox"}
                     onClick={() =>
                       onAction(
                         {
@@ -244,7 +270,7 @@ export function ConversationSelectionToolbar({
                   {customFolders.map((item) => (
                     <DropdownMenuItem
                       key={item.id}
-                      disabled={item.id === folder}
+                      disabled={item.id === commonFolder}
                       onClick={() =>
                         onAction(
                           {
@@ -265,7 +291,7 @@ export function ConversationSelectionToolbar({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            {systemType === "trash" ? (
+            {offered.deleteForever ? (
               canDeletePermanently ? (
                 <ActionButton
                   label="Delete selected permanently"
@@ -291,7 +317,7 @@ export function ConversationSelectionToolbar({
               </ActionButton>
             )}
 
-            {["sent", "spam", "trash"].includes(systemType ?? "") ? null : (
+            {offered.report ? (
               <ActionButton
                 label="Report spam"
                 disabled={disabled || !hasSelectedIncoming}
@@ -299,7 +325,7 @@ export function ConversationSelectionToolbar({
               >
                 <OctagonAlert />
               </ActionButton>
-            )}
+            ) : null}
           </>
         )}
 

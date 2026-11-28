@@ -297,7 +297,7 @@ export function registerMailSafetyTools(
     {
       title: "Unsubscribe from mailing list",
       description:
-        'OUTBOUND ACTION: unsubscribe this mailbox from the mailing list that sent an incoming message. With method "auto" the server tries, in order: an RFC 8058 one-click POST to the sender\'s URL (outcome "done"); an unsubscribe email sent from this mailbox, which requires send access (outcome "requested"); otherwise it returns the sender\'s unsubscribe page URL for the user to open themselves (outcome "link"). Method "link" only records that the user is opening the page and returns its URL; it contacts no one. Confirm with the user before calling. Rate-limited to 20 requests per minute. Check get_message_security\'s unsubscribe field first.',
+        'OUTBOUND ACTION: unsubscribe this mailbox from the mailing list that sent an incoming message. With method "auto" the server tries, in order: an RFC 8058 one-click POST to the sender\'s URL (outcome "done"); an email saying only "unsubscribe" sent from this mailbox, never to an address of this workspace, which requires send access (outcome "requested"); otherwise it returns the sender\'s unsubscribe page URL for the user to open themselves (outcome "link"). Method "link" only records that the user is opening the page and returns its URL; it contacts no one. Confirm with the user before calling. Rate-limited to 20 requests per minute. Check get_message_security\'s unsubscribe field first.',
       inputSchema: messageInputSchema.extend({
         method: z.enum(["auto", "link"]).default("auto"),
       }),
@@ -325,7 +325,7 @@ export function registerMailSafetyTools(
     {
       title: "Report spam",
       description:
-        "Report an incoming message as spam: labels it, trains the sender's reputation here and across the workspace, and moves its conversation to Spam. Nothing is sent outside the workspace. Confirm with the user before reporting.",
+        "Report an incoming message as spam: it and its sender's other messages in the thread go to Spam (the rest of the thread stays), are labelled, and train the sender's reputation here and across the workspace. Nothing is sent outside the workspace. Returns places: for each conversation, where its spam is now and whether the conversation left its folder (left). Confirm with the user before reporting.",
       inputSchema: messageInputSchema,
       annotations: { ...write, idempotentHint: false },
     },
@@ -345,7 +345,7 @@ export function registerMailSafetyTools(
     {
       title: "Report conversations as spam",
       description:
-        "Report the newest incoming message of up to 100 conversations as spam and move them to Spam. Confirm with the user first.",
+        "Report the received mail of up to 100 conversations as spam and move it to Spam (your own replies stay). Returns places, as report_message does. Confirm with the user first.",
       inputSchema: z.object({
         mailboxId: mailboxIdSchema,
         conversationIds: z
@@ -370,7 +370,7 @@ export function registerMailSafetyTools(
     {
       title: "Mark message not spam",
       description:
-        "Move an incoming message's conversation from Spam back to Inbox, clear its spam label, record the feedback, and mark the sender as trusted in this mailbox. A reply that was kept out of its conversation as spam rejoins it (rejoined: true), conversationId names the conversation it is in now, and folder the folder that conversation is in (inbox, archive or a custom folder id).",
+        "Move an incoming message's conversation from Spam back to Inbox, clear its spam label, record the feedback, and mark its senders as trusted in this mailbox. Returns places: from, the conversation it was in; conversationId, the one it is in now (a reply kept out of its conversation as spam rejoins it); folder, where that is (inbox, archive or a custom folder id). Empty when it wasn't in Spam.",
       inputSchema: messageInputSchema,
       annotations: write,
     },

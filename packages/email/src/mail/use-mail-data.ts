@@ -8,8 +8,6 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import type { InfiniteData } from "@tanstack/react-query";
-import { useEffect } from "react";
 
 import { mailApi } from "../lib/mail-api";
 import {
@@ -17,8 +15,17 @@ import {
   conversationsQuery,
   foldersQuery,
   mailboxesQuery,
+  prefetchConversation,
 } from "./mail-queries";
-import { applyOwnReadChange, scheduleMailboxRefresh } from "./mail-query-cache";
+import {
+  applyMailboxChange,
+  beginOwnChange,
+  ownChangeDone,
+  ownChangeFailed,
+  ownChangeKey,
+  ownChangeSettled,
+} from "./mail-query-cache";
+import type { OwnChange, UndoSnapshot } from "./mail-query-cache";
 import type { Folder, MessageDetail } from "./types";
 
 export function useMailboxes() {
@@ -52,46 +59,70 @@ export function useRecipientSuggestions(
   });
 }
 
+/**
+ * A list of conversations. While another one loads (a folder, mailbox,
+ * search or filter not seen yet), the one before stays as placeholder data
+ * (`isPlaceholderData`), so the list is never replaced by a skeleton; Unread
+ * starts from the cached full list's unread rows.
+ */
 export function useConversations(
   mailboxId: string | undefined,
   folder: Folder,
   search: string,
-  unreadOnly: boolean,
-  active = true
+  unreadOnly: boolean
 ) {
+  const client = useQueryClient();
+
   return useInfiniteQuery({
     ...conversationsQuery(mailboxId, folder, search, unreadOnly),
-    enabled: Boolean(mailboxId) && active,
+    enabled: Boolean(mailboxId),
+    placeholderData: (previous) => {
+      const all = unreadOnly
+        ? client.getQueryData<NonNullable<typeof previous>>(
+            conversationsQuery(mailboxId, folder, search, false).queryKey
+          )
+        : undefined;
+
+      if (!all) return previous;
+
+      return {
+        ...all,
+        pages: all.pages.map((page) => ({
+          ...page,
+          conversations: page.conversations.filter((item) => item.isUnread),
+        })),
+      };
+    },
   });
 }
 
 export function useConversation(
   mailboxId: string | undefined,
-  conversationId: string | undefined
+  conversationId: string | undefined,
+  matchId?: string
 ) {
-  return useInfiniteQuery(conversationQuery(mailboxId, conversationId));
+  return useInfiniteQuery(
+    conversationQuery(mailboxId, conversationId, matchId)
+  );
 }
 
 /**
  * Starts loading a conversation the person is about to open (pointer
- * resting on its row, keyboard focus, or the next and previous one), so the
- * reader can show it at once.
+ * resting on its row, keyboard focus, or the next and previous one), with
+ * the bodies it opens with, so the reader can show it at once.
  */
 export function usePrefetchConversation() {
   const client = useQueryClient();
 
   return (
     mailboxId: string | undefined,
-    conversationId: string | undefined
+    conversationId: string | undefined,
+    matchId?: string
   ) => {
     if (!mailboxId || !conversationId) return;
-    void client.prefetchInfiniteQuery(
-      conversationQuery(mailboxId, conversationId)
-    );
+    void prefetchConversation(client, mailboxId, conversationId, matchId);
   };
 }
-
-type ConversationPage = { messages: MessageDetail[] };
 
 function senderIntelQuery(mailboxId: string, messageId: string) {
   return queryOptions({
@@ -112,61 +143,40 @@ function senderIntelQuery(mailboxId: string, messageId: string) {
 
 /**
  * The reader gets a conversation before the sender lookups (DNS, blocklists)
- * of messages that had none finish; this fetches each one's result and puts
- * it into the cached conversation, which shows a pending state meanwhile.
+ * of messages that had none finish; this fetches each one's result and
+ * shows it in place of the pending state. A later read of the conversation
+ * has the result stored, so it no longer reports the message pending.
  */
-export function useSenderIntelFill(
+export function useSenderIntel(
   mailboxId: string | undefined,
-  conversationId: string | undefined,
   messages: MessageDetail[]
 ) {
-  const client = useQueryClient();
+  const pending = mailboxId
+    ? messages.filter((message) => message.senderIntelPending)
+    : [];
 
-  const pending =
-    mailboxId && conversationId
-      ? messages.filter((message) => message.senderIntelPending)
-      : [];
-
-  const results = useQueries({
+  const intel = useQueries({
     queries: mailboxId
       ? pending.map((message) => senderIntelQuery(mailboxId, message.id))
       : [],
+    combine: (results) =>
+      new Map(
+        pending.flatMap((message, index) => {
+          const data = results[index]?.data;
+
+          return data ? [[message.id, data] as const] : [];
+        })
+      ),
   });
 
-  const readyKey = pending
-    .flatMap((message, index) => (results[index]?.data ? [message.id] : []))
-    .join(",");
+  return messages.map((message) => {
+    const filled = message.senderIntelPending && intel.get(message.id);
 
-  useEffect(() => {
-    if (!mailboxId || !readyKey) return;
+    if (!filled) return message;
+    const { ok: _ok, ...found } = filled;
 
-    const ready = readyKey.split(",").flatMap((id) => {
-      const data = client.getQueryData(
-        senderIntelQuery(mailboxId, id).queryKey
-      );
-
-      return data ? [{ id, data }] : [];
-    });
-
-    client.setQueryData<InfiniteData<ConversationPage>>(
-      ["conversation", mailboxId, conversationId],
-      (data) =>
-        data && {
-          ...data,
-          pages: data.pages.map((page) => ({
-            ...page,
-            messages: page.messages.map((message) => {
-              const filled = ready.find((item) => item.id === message.id);
-
-              if (!filled || !message.senderIntelPending) return message;
-              const { ok: _ok, ...intel } = filled.data;
-
-              return { ...message, ...intel };
-            }),
-          })),
-        }
-    );
-  }, [client, conversationId, mailboxId, readyKey]);
+    return { ...message, ...found };
+  });
 }
 
 export function useResendMessage() {
@@ -181,15 +191,17 @@ export function useResendMessage() {
         })
       ),
     onSuccess: (_result, { mailboxId }) =>
-      scheduleMailboxRefresh(client, mailboxId),
+      applyMailboxChange(client, mailboxId),
   });
 }
 
-export function useSetMessageRead() {
+/** `scope.mailboxId` keys it as an own change of the mailbox (`ownChangeKey`). */
+export function useSetMessageRead(scope: { mailboxId: string | undefined }) {
   const client = useQueryClient();
   const { user } = useAuth();
 
   return useMutation({
+    mutationKey: ownChangeKey(scope.mailboxId),
     mutationFn: async ({
       id,
       mailboxId,
@@ -207,22 +219,25 @@ export function useSetMessageRead() {
           json: { isRead },
         })
       ),
-    // The change is applied to the cached conversation, lists and counts;
-    // a refetch is needed only when the cache was not exactly one change behind.
-    onSuccess: ({ version }, { id, mailboxId, conversationId, isRead }) => {
-      const applied =
-        user &&
-        applyOwnReadChange(client, {
-          mailboxId,
-          conversationId,
-          messageId: id,
-          isRead,
-          version,
-          reader: { userId: user.id, name: user.name },
-        });
-
-      if (!applied) scheduleMailboxRefresh(client, mailboxId);
-    },
+    // The message, its row and the counts change at once; the answer's
+    // versions say the cache has the change, so its echo reads nothing.
+    onMutate: ({ id, mailboxId, conversationId, isRead }) =>
+      beginOwnChange(client, mailboxId, {
+        type: "message-read",
+        conversationId,
+        messageId: id,
+        isRead,
+        reader: user ? { userId: user.id, name: user.name } : undefined,
+      }),
+    onError: (_error, input, change) =>
+      ownChangeFailed(client, input.mailboxId, change),
+    onSuccess: ({ previousVersion, version }, input, change) =>
+      ownChangeDone(client, input.mailboxId, change, {
+        previousVersion,
+        version,
+      }),
+    onSettled: (_result, _error, input) =>
+      ownChangeSettled(client, input.mailboxId),
   });
 }
 
@@ -234,46 +249,141 @@ export type BulkConversationAction =
         mailboxState?: "active" | "archive" | "spam" | "trash";
         folderId?: string | null;
       };
+      /** Puts them back as an Undo: no spam verdict, nobody trusted. */
+      undo?: boolean;
     }
+  /** Report spam of each conversation's received mail. */
+  | { type: "report" }
+  /** Not spam for each conversation's received mail, out of Spam. */
+  | { type: "not_spam" }
   | { type: "delete_permanently" };
 
-export function useBulkConversationAction() {
+export type BulkConversationInput = {
+  mailboxId: string;
+  /** Where the conversations were acted on: only those still there change. */
+  sourceFolderId: string;
+  conversationIds: string[];
+  action: BulkConversationAction;
+  undoSnapshot?: UndoSnapshot;
+};
+
+function filingUpdate(
+  action: Extract<
+    BulkConversationAction,
+    { type: "report" | "not_spam" | "update" }
+  >
+) {
+  if (action.type === "update") return action.update;
+
+  return {
+    mailboxState:
+      action.type === "report" ? ("spam" as const) : ("active" as const),
+  };
+}
+
+/** What a bulk action does to the cache at once (`beginOwnChange`). */
+export function bulkOwnChange(
+  {
+    sourceFolderId,
+    conversationIds,
+    action,
+    undoSnapshot,
+  }: BulkConversationInput,
+  reader?: { userId: string; name: string }
+) {
+  if (action.type === "read") {
+    return {
+      type: "read",
+      sourceFolderId,
+      conversationIds,
+      isRead: action.isRead,
+      reader,
+    } satisfies OwnChange;
+  }
+
+  if (action.type === "delete_permanently") {
+    return { type: "delete", conversationIds } satisfies OwnChange;
+  }
+
+  // Report spam goes into Spam, Not spam out of it, as a move does.
+
+  return {
+    type: "move",
+    sourceFolderId,
+    conversationIds,
+    update: filingUpdate(action),
+    undoSnapshot,
+  } satisfies OwnChange;
+}
+
+/**
+ * Moving, marking, reporting and deleting conversations: shown at once
+ * (`beginOwnChange`) and put back if the server refuses. Every answer says
+ * how many changed and where they went.
+ */
+export function useBulkConversationAction(scope: {
+  mailboxId: string | undefined;
+}) {
   const client = useQueryClient();
+  const { user } = useAuth();
 
   return useMutation({
+    mutationKey: ownChangeKey(scope.mailboxId),
     mutationFn: async ({
       mailboxId,
       sourceFolderId,
       conversationIds,
       action,
-    }: {
-      mailboxId: string;
-      sourceFolderId: string;
-      conversationIds: string[];
-      action: BulkConversationAction;
-    }) => {
-      if (action.type === "update") {
-        return responseJson(
-          await mailApi.api.mail.conversations.bulk.$patch({
-            query: { mailboxId },
-            json: {
-              type: action.type,
-              conversationIds,
-              sourceFolderId,
-              update: action.update,
-            },
-          })
-        );
-      }
+    }: BulkConversationInput) => {
+      const filing =
+        action.type === "report" ||
+        action.type === "not_spam" ||
+        action.type === "update";
+
+      const undo = action.type === "update" && action.undo;
 
       return responseJson(
         await mailApi.api.mail.conversations.bulk.$patch({
           query: { mailboxId },
-          json: { conversationIds, ...action },
+          json: filing
+            ? {
+                type: "update",
+                conversationIds,
+                sourceFolderId,
+                update: filingUpdate(action),
+                undo,
+                offerUndo: !undo,
+              }
+            : { conversationIds, ...action },
         })
       );
     },
-    onSuccess: (_result, { mailboxId }) =>
-      scheduleMailboxRefresh(client, mailboxId),
+    onMutate: (input) =>
+      beginOwnChange(
+        client,
+        input.mailboxId,
+        bulkOwnChange(
+          input,
+          user ? { userId: user.id, name: user.name } : undefined
+        )
+      ),
+    onError: (_error, input, change) =>
+      ownChangeFailed(client, input.mailboxId, change),
+    onSuccess: (_result, { mailboxId, action }, change) => {
+      ownChangeDone(client, mailboxId, change);
+
+      // A verdict trusts senders (Not spam) and changes who the mailbox
+      // hears from.
+      if (action.type === "report" || action.type === "not_spam") {
+        void client.invalidateQueries({
+          queryKey: ["blocked-senders", mailboxId],
+        });
+        void client.invalidateQueries({
+          queryKey: ["recipient-suggestions", mailboxId],
+        });
+      }
+    },
+    onSettled: (_result, _error, input) =>
+      ownChangeSettled(client, input.mailboxId),
   });
 }

@@ -6,7 +6,13 @@ import type {
 } from "@tanstack/react-query";
 import { z } from "zod";
 
-import type { Mailbox, MailFolder } from "./types";
+import {
+  conversationFolder,
+  DRAFTS_FOLDER_ID,
+} from "../../shared/folder-order";
+import type { MailboxState } from "../../shared/mail";
+import { newerThan } from "./conversation-order";
+import type { ConversationSummary, Mailbox, MailFolder } from "./types";
 
 /**
  * Mail data in React Query carries the mailbox change counter it reflects
@@ -44,9 +50,11 @@ const pagesVersions = z.object({
   pages: z.array(z.object({ version: z.number() })),
 });
 
+/** How long a change of this person's waits for its realtime echo before the mailbox is read again anyway. */
+const ECHO_WAIT_MS = 3000;
+
 type MailRefreshState = {
   timer: ReturnType<typeof setTimeout> | null;
-  running: boolean;
   /** Mailboxes whose data is refreshed regardless of versions. */
   forced: Set<string>;
   /** Mailboxes to compare with their announced version. */
@@ -55,6 +63,8 @@ type MailRefreshState = {
   announced: Map<string, number>;
   /** Queries already refetched for an announced version, so a refetch that comes back older does not loop. */
   refetchedFor: Map<string, number>;
+  /** Own changes answered before their echo: the mailbox is read again if none comes. */
+  echoWaits: Map<string, ReturnType<typeof setTimeout>>;
 };
 
 const refreshStates = new WeakMap<QueryClient, MailRefreshState>();
@@ -65,11 +75,11 @@ function refreshState(client: QueryClient) {
   if (!state) {
     state = {
       timer: null,
-      running: false,
       forced: new Set(),
       checked: new Set(),
       announced: new Map(),
       refetchedFor: new Map(),
+      echoWaits: new Map(),
     };
     refreshStates.set(client, state);
   }
@@ -77,8 +87,15 @@ function refreshState(client: QueryClient) {
   return state;
 }
 
+/**
+ * The mutation key of this person's changes of a mailbox that the cache
+ * shows at once (`beginOwnChange`).
+ */
+export const ownChangeKey = (mailboxId: string | undefined) =>
+  ["mail", mailboxId] as const;
+
 /** The oldest version a query's data reflects for `mailboxId`; undefined without data. */
-function queryVersion(query: Query, mailboxId: string): number | undefined {
+function queryVersion(query: Query, mailboxId: string) {
   const [group] = query.queryKey;
   const { data } = query.state;
 
@@ -145,11 +162,13 @@ async function refreshMailboxQueries(
 
       if (version === undefined || version >= announced) continue;
 
-      if ((state.refetchedFor.get(query.queryHash) ?? -1) >= announced) {
+      const refreshKey = `${mailboxId}\0${query.queryHash}`;
+
+      if ((state.refetchedFor.get(refreshKey) ?? -1) >= announced) {
         continue;
       }
 
-      state.refetchedFor.set(query.queryHash, announced);
+      state.refetchedFor.set(refreshKey, announced);
       stale.set(query.queryHash, query.queryKey);
     }
   }
@@ -169,36 +188,49 @@ async function refreshMailboxQueries(
   }
 }
 
+/**
+ * Reads mailboxes again shortly. A mailbox with an own change in flight
+ * waits until the last one settles (`ownChangeSettled`): data read
+ * meanwhile could predate the change and bring a row it took away back for
+ * a moment. A refresh while another one reads cancels that read
+ * (`invalidateQueries` refetches with `cancelRefetch`), so an older
+ * response never overwrites a newer one.
+ */
 function schedule(client: QueryClient, state: MailRefreshState) {
-  if (state.timer || state.running) return;
+  if (state.timer) return;
   state.timer = setTimeout(() => {
     state.timer = null;
-    state.running = true;
-    const forced = [...state.forced];
+
+    const ready = (mailboxId: string) =>
+      !client.isMutating({ mutationKey: ownChangeKey(mailboxId) });
+
+    const forced = [...state.forced].filter(ready);
 
     const checked = [...state.checked].filter(
-      (mailboxId) => !state.forced.has(mailboxId)
+      (mailboxId) => ready(mailboxId) && !state.forced.has(mailboxId)
     );
 
-    state.forced.clear();
-    state.checked.clear();
+    for (const mailboxId of forced) state.forced.delete(mailboxId);
 
-    void refreshMailboxQueries(client, state, forced, checked)
-      .catch((error) => {
+    for (const mailboxId of checked) state.checked.delete(mailboxId);
+
+    if (!forced.length && !checked.length) return;
+
+    void refreshMailboxQueries(client, state, forced, checked).catch(
+      (error) => {
         console.error("Could not refresh mail data", error);
-      })
-      .finally(() => {
-        state.running = false;
-
-        // Events received during the request are drained only after it ends,
-        // so an older response can never overwrite a newer refresh.
-        if (state.forced.size || state.checked.size) schedule(client, state);
-      });
+      }
+    );
   }, 100);
 }
 
-/** Refetches all of a mailbox's mail data shortly, e.g. after an action changed it. */
-export function scheduleMailboxRefresh(client: QueryClient, mailboxId: string) {
+/**
+ * Follows a change of a mailbox that has no optimistic form here (a sent
+ * message, a draft, a folder renamed): all of its mail data is read again
+ * shortly. A bare invalidation of some queries would leave others (counts,
+ * a list nobody shows now) behind.
+ */
+export function applyMailboxChange(client: QueryClient, mailboxId: string) {
   const state = refreshState(client);
   state.forced.add(mailboxId);
   schedule(client, state);
@@ -211,10 +243,16 @@ export function noteMailboxVersion(
   version: number
 ) {
   const state = refreshState(client);
-  state.announced.set(
-    mailboxId,
-    Math.max(state.announced.get(mailboxId) ?? -1, version)
-  );
+  const known = state.announced.get(mailboxId);
+
+  // Something changed since an own change was answered: its echo, or a
+  // later change, whose check reads the mailbox after it anyway.
+  if (known === undefined || version > known) {
+    clearTimeout(state.echoWaits.get(mailboxId));
+    state.echoWaits.delete(mailboxId);
+  }
+
+  state.announced.set(mailboxId, Math.max(known ?? -1, version));
   state.checked.add(mailboxId);
   schedule(client, state);
 }
@@ -260,11 +298,12 @@ export function watchMailboxVersions(client: QueryClient) {
 }
 
 type ConversationPage = Versioned & {
-  mailboxState: string;
+  mailboxState: MailboxState;
   folderId: string | null;
   hasIncoming: boolean;
   hasOutgoing: boolean;
   unreadCount: number;
+  nextCursor: string | null;
   messages: {
     id: string;
     direction: string;
@@ -274,19 +313,100 @@ type ConversationPage = Versioned & {
 };
 
 type ConversationListPage = Versioned & {
-  conversations: {
-    conversationId: string;
-    unreadCount: number;
-    isUnread: boolean;
-  }[];
+  conversations: ConversationSummary[];
+  nextCursor: string | null;
 };
 
-function folderContains(folder: MailFolder, conversation: ConversationPage) {
-  const inInbox =
-    conversation.hasIncoming && conversation.mailboxState === "active";
+type ConversationUpdate = {
+  mailboxState?: MailboxState;
+  folderId?: string | null;
+};
+
+type Reader = { userId: string; name: string };
+
+/**
+ * A change this person makes to conversations, as the cache shows it the
+ * moment they make it (`beginOwnChange`):
+ * - `move`: out of `sourceFolderId` (where they were acted on) by `update`,
+ *   as the bulk update does; into Spam is Report spam, out of it Not spam;
+ * - `delete`: deleted for good;
+ * - `empty`: everything in Trash or Spam deleted for good;
+ * - `read`: whole conversations read or unread;
+ * - `message-read`: one message read or unread (opening it reads it).
+ */
+export type OwnChange =
+  | {
+      type: "move";
+      sourceFolderId: string;
+      conversationIds: readonly string[];
+      update: ConversationUpdate;
+      undoSnapshot?: UndoSnapshot;
+    }
+  | { type: "delete"; conversationIds: readonly string[] }
+  | { type: "empty"; folder: "trash" | "spam" }
+  | {
+      type: "read";
+      sourceFolderId: string;
+      conversationIds: readonly string[];
+      isRead: boolean;
+      reader?: Reader;
+    }
+  | {
+      type: "message-read";
+      conversationId: string;
+      messageId: string;
+      isRead: boolean;
+      reader?: Reader;
+    };
+
+export type UndoSnapshot = ReadonlyMap<string, ConversationSummary>;
+
+/**
+ * What the cache knows of where a conversation is; a field it can't tell
+ * is undefined, and so is whether a folder lists it (`lists`).
+ */
+type Place = {
+  mailboxState?: MailboxState;
+  folderId?: string | null;
+  hasIncoming?: boolean;
+  hasOutgoing?: boolean;
+  /** Deleted for good. */
+  gone?: boolean;
+  /** Listed in Sent, so not in Trash, whatever its state. */
+  inSent?: boolean;
+};
+
+type Maybe = boolean | undefined;
+
+function all(...values: Maybe[]) {
+  if (values.includes(false)) return false;
+
+  return values.includes(undefined) ? undefined : true;
+}
+
+function is<T>(value: T | undefined, expected: T) {
+  return value === undefined ? undefined : value === expected;
+}
+
+type FolderKind = Pick<MailFolder, "id" | "kind" | "systemType">;
+
+const SYSTEM_FOLDERS: readonly NonNullable<MailFolder["systemType"]>[] = [
+  "inbox",
+  "sent",
+  "archive",
+  "spam",
+  "trash",
+  DRAFTS_FOLDER_ID,
+];
+
+/** Whether `folder` lists a conversation at `place`, as the server's folder predicates say. */
+function lists(folder: FolderKind, place: Place) {
+  if (place.gone) return false;
+
+  const inInbox = all(is(place.mailboxState, "active"), place.hasIncoming);
 
   if (folder.kind === "custom") {
-    return inInbox && conversation.folderId === folder.id;
+    return all(inInbox, is(place.folderId, folder.id));
   }
 
   switch (folder.systemType) {
@@ -295,13 +415,23 @@ function folderContains(folder: MailFolder, conversation: ConversationPage) {
     }
 
     case "sent": {
-      return conversation.hasOutgoing && conversation.mailboxState !== "trash";
+      return all(
+        place.hasOutgoing,
+        place.mailboxState === undefined
+          ? undefined
+          : place.mailboxState !== "trash"
+      );
+    }
+
+    case "trash": {
+      return place.inSent && place.mailboxState === undefined
+        ? false
+        : is(place.mailboxState, "trash");
     }
 
     case "archive":
-    case "spam":
-    case "trash": {
-      return conversation.mailboxState === folder.systemType;
+    case "spam": {
+      return is(place.mailboxState, folder.systemType);
     }
 
     default: {
@@ -310,177 +440,959 @@ function folderContains(folder: MailFolder, conversation: ConversationPage) {
   }
 }
 
-/**
- * Applies this person's own read change to the cache instead of refetching:
- * every query that reflected the version just before the change (`version`
- * − 1) gets the change and moves to `version`, so the realtime echo of it
- * refetches nothing. Data at any other version is left to the version check.
- * Returns false when the message's previous state is not known that exactly;
- * the caller then refreshes the mailbox.
- */
-export function applyOwnReadChange(
+/** A folder by id, from the cached folders or, without them, from the id. */
+function folderKind(client: QueryClient, mailboxId: string, folderId: string) {
+  const cached = client
+    .getQueryData<FoldersData>(["folders", mailboxId])
+    ?.folders.find((folder) => folder.id === folderId);
+
+  if (cached) return cached satisfies FolderKind;
+  const systemType = SYSTEM_FOLDERS.find((type) => type === folderId);
+
+  return systemType
+    ? ({ id: folderId, kind: "system", systemType } satisfies FolderKind)
+    : ({ id: folderId, kind: "custom", systemType: null } satisfies FolderKind);
+}
+
+type ListQuery = {
+  queryKey: QueryKey;
+  folder: FolderKind;
+  search: string;
+  unreadOnly: boolean;
+  data: Paged<ConversationListPage>;
+};
+
+/** A list's key (`conversationsQuery`): mailbox, folder, search, unread only. */
+const conversationListKey = z
+  .tuple([
+    z.literal("conversations"),
+    z.string(),
+    z.string(),
+    z.string(),
+    z.boolean(),
+  ])
+  .transform((key) => ({
+    folderId: key[2],
+    search: key[3],
+    unreadOnly: key[4],
+  }));
+
+/** The mailbox's cached conversation lists (not Drafts, whose rows are drafts). */
+function cachedLists(client: QueryClient, mailboxId: string) {
+  return client
+    .getQueriesData<Paged<ConversationListPage>>({
+      queryKey: ["conversations", mailboxId],
+    })
+    .flatMap(([queryKey, data]) => {
+      const key = conversationListKey.safeParse(queryKey);
+
+      if (!data || !key.success) return [];
+      const { folderId, search, unreadOnly } = key.data;
+
+      if (folderId === DRAFTS_FOLDER_ID) return [];
+
+      return [
+        {
+          queryKey,
+          folder: folderKind(client, mailboxId, folderId),
+          search,
+          unreadOnly,
+          data,
+        } satisfies ListQuery,
+      ];
+    });
+}
+
+function rowIn(pages: ConversationListPage[], conversationId: string) {
+  for (const page of pages) {
+    const row = page.conversations.find(
+      (item) => item.conversationId === conversationId
+    );
+
+    if (row) return row;
+  }
+
+  return undefined;
+}
+
+function conversationHead(
   client: QueryClient,
-  input: {
-    mailboxId: string;
-    conversationId: string;
-    messageId: string;
-    isRead: boolean;
-    version: number;
-    reader: { userId: string; name: string };
-  }
+  mailboxId: string,
+  conversationId: string
 ) {
-  const before = input.version - 1;
-
-  const conversationKey = [
+  return client.getQueryData<Paged<ConversationPage>>([
     "conversation",
-    input.mailboxId,
-    input.conversationId,
-  ];
+    mailboxId,
+    conversationId,
+  ])?.pages[0];
+}
 
-  const conversation =
-    client.getQueryData<Paged<ConversationPage>>(conversationKey);
+/**
+ * Where a conversation acted on in `sourceFolderId` is, as far as the cache
+ * tells: its open conversation or current list row, else its source folder.
+ */
+function placeOf(
+  client: QueryClient,
+  mailboxId: string,
+  sourceFolderId: string | undefined,
+  conversationId: string,
+  fallbackRow?: ConversationSummary
+) {
+  const cachedRow = cachedLists(client, mailboxId)
+    .map((list) => rowIn(list.data.pages, conversationId))
+    .find((item) => item !== undefined);
 
-  const head = conversation?.pages[0];
+  const row = cachedRow ?? fallbackRow;
 
-  const holding = conversation?.pages.find((page) =>
-    page.messages.some((message) => message.id === input.messageId)
-  );
+  const current =
+    conversationHead(client, mailboxId, conversationId) ??
+    (cachedRow?.draftId === null ? cachedRow : undefined);
 
-  const message = holding?.messages.find((item) => item.id === input.messageId);
+  if (current) {
+    const { mailboxState, folderId, hasIncoming, hasOutgoing } = current;
 
-  if (
-    !head ||
-    !holding ||
-    !message ||
-    head.version !== before ||
-    holding.version !== before
-  ) {
-    return false;
+    return { place: { mailboxState, folderId, hasIncoming, hasOutgoing }, row };
   }
 
-  const delta =
-    message.direction === "incoming" && message.isRead !== input.isRead
-      ? input.isRead
-        ? -1
-        : 1
-      : 0;
+  // Undo can supply a row from before the move. Only its message directions
+  // still describe it; its current location comes from the undo's source.
+  const place: Place =
+    row?.draftId === null
+      ? { hasIncoming: row.hasIncoming, hasOutgoing: row.hasOutgoing }
+      : {};
 
-  const bump = <T extends Versioned>(page: T): T =>
-    page.version === before ? { ...page, version: input.version } : page;
+  if (sourceFolderId) {
+    const folder = folderKind(client, mailboxId, sourceFolderId);
 
-  for (const query of client
-    .getQueryCache()
-    .findAll({ queryKey: ["conversation", input.mailboxId] })) {
-    client.setQueryData<Paged<ConversationPage>>(
-      query.queryKey,
-      (data) =>
-        data && {
-          ...data,
-          pages: data.pages.map((page, index) => {
-            if (page.version !== before) return page;
+    if (folder.kind === "custom") {
+      Object.assign(place, {
+        mailboxState: "active",
+        folderId: folder.id,
+        hasIncoming: true,
+      });
+    } else if (folder.systemType === "inbox") {
+      Object.assign(place, { mailboxState: "active", hasIncoming: true });
+    } else if (folder.systemType === "sent") {
+      Object.assign(place, { hasOutgoing: true, inSent: true });
+    } else if (
+      folder.systemType === "archive" ||
+      folder.systemType === "spam" ||
+      folder.systemType === "trash"
+    ) {
+      place.mailboxState = folder.systemType;
+    }
+  }
 
-            if (query.queryKey[2] !== input.conversationId) return bump(page);
+  return { place, row };
+}
 
-            return {
-              ...page,
-              version: input.version,
-              unreadCount:
-                index === 0
-                  ? Math.max(0, page.unreadCount + delta)
-                  : page.unreadCount,
-              messages: page.messages.map((item) =>
-                item.id === input.messageId
-                  ? {
-                      ...item,
-                      isRead: input.isRead,
-                      viewedBy: input.isRead
-                        ? item.viewedBy.some(
-                            (viewer) => viewer.userId === input.reader.userId
-                          )
-                          ? item.viewedBy
-                          : [
-                              ...item.viewedBy,
-                              {
-                                ...input.reader,
-                                readAt: new Date().toISOString(),
-                              },
-                            ]
-                        : item.viewedBy.filter(
-                            (viewer) => viewer.userId !== input.reader.userId
-                          ),
-                    }
-                  : item
-              ),
-            };
-          }),
-        }
+/** Where a conversation at `before` is after `update`, as `placeConversations` files it. */
+function placeAfter(before: Place, update: ConversationUpdate, undo: boolean) {
+  const state = update.mailboxState ?? (update.folderId ? "active" : undefined);
+
+  const intoInbox =
+    update.folderId !== undefined &&
+    (state === undefined || state === "active");
+
+  // Filing in the Inbox, or Spam, takes received mail only.
+  if ((intoInbox || state === "spam") && before.hasIncoming === false) {
+    return before;
+  }
+
+  return {
+    ...before,
+    mailboxState: state ?? before.mailboxState,
+    folderId:
+      !undo && state && state !== "active"
+        ? before.folderId
+        : update.folderId === undefined
+          ? before.folderId
+          : update.folderId,
+  };
+}
+
+/** The folder a place is listed in, as places name it (`conversationFolder`); undefined when unknown. */
+function placeFolder(place: Place) {
+  if (place.gone) return null;
+
+  if (place.mailboxState === undefined) return undefined;
+
+  return conversationFolder({
+    mailboxState: place.mailboxState,
+    folderId: place.folderId ?? null,
+    hasIncoming: place.hasIncoming,
+  });
+}
+
+type Moved = {
+  conversationId: string;
+  row?: ConversationSummary;
+  before: Place;
+  after: Place;
+  /** Its unread messages, for the counts. */
+  unread: number;
+};
+
+function movedBy(
+  client: QueryClient,
+  mailboxId: string,
+  change: Extract<OwnChange, { type: "move" | "delete" }>,
+  sourceFolderId?: string
+) {
+  return change.conversationIds.map((conversationId) => {
+    const { place, row } = placeOf(
+      client,
+      mailboxId,
+      change.type === "move" ? change.sourceFolderId : sourceFolderId,
+      conversationId,
+      change.type === "move"
+        ? change.undoSnapshot?.get(conversationId)
+        : undefined
     );
+
+    const head = conversationHead(client, mailboxId, conversationId);
+
+    return {
+      conversationId,
+      row,
+      before: place,
+      after:
+        change.type === "move"
+          ? placeAfter(place, change.update, Boolean(change.undoSnapshot))
+          : { ...place, gone: true },
+      unread: row?.unreadCount ?? head?.unreadCount ?? 0,
+    };
+  });
+}
+
+/**
+ * Where the conversations go, as the server's answer will say if nothing
+ * surprises it (`ConversationPlace`): for the view to follow at once.
+ * A thread its mail rejoins, or mail split off to Spam, is only known
+ * from the answer.
+ */
+export function expectedPlaces(
+  client: QueryClient,
+  mailboxId: string,
+  change: OwnChange
+) {
+  if (change.type === "empty") {
+    return cachedLists(client, mailboxId)
+      .filter((list) => list.folder.id === change.folder)
+      .flatMap((list) => list.data.pages)
+      .flatMap((page) => page.conversations)
+      .map((row) => ({
+        from: row.conversationId,
+        conversationId: row.conversationId,
+        folder: null,
+        left: true,
+      }));
   }
 
-  for (const query of client
-    .getQueryCache()
-    .findAll({ queryKey: ["conversations", input.mailboxId] })) {
-    client.setQueryData<Paged<ConversationListPage>>(
-      query.queryKey,
-      (data) =>
-        data && {
-          ...data,
-          pages: data.pages.map((page) =>
-            page.version === before
-              ? {
-                  ...page,
-                  version: input.version,
-                  conversations: page.conversations.map((item) => {
-                    if (item.conversationId !== input.conversationId) {
-                      return item;
-                    }
+  if (change.type !== "move" && change.type !== "delete") return [];
 
-                    const unreadCount = Math.max(0, item.unreadCount + delta);
+  return movedBy(client, mailboxId, change).flatMap((moved) => {
+    const from = placeFolder(moved.before);
+    const to = placeFolder(moved.after);
 
-                    return { ...item, unreadCount, isUnread: unreadCount > 0 };
-                  }),
-                }
-              : page
-          ),
+    if (to === undefined) return [];
+
+    return [
+      {
+        from: moved.conversationId,
+        conversationId: moved.conversationId,
+        folder: to,
+        left: from !== to,
+      },
+    ];
+  });
+}
+
+/** Keep list rows so Undo can put them back before its request completes. */
+export function captureUndo(
+  client: QueryClient,
+  mailboxId: string,
+  conversationIds: readonly string[]
+) {
+  const rows = new Map<string, ConversationSummary>();
+  const selected = new Set(conversationIds);
+
+  for (const list of cachedLists(client, mailboxId)) {
+    for (const page of list.data.pages) {
+      for (const row of page.conversations) {
+        if (selected.has(row.conversationId) && !rows.has(row.conversationId)) {
+          rows.set(row.conversationId, row);
         }
-    );
+      }
+    }
   }
 
-  client.setQueryData<FoldersData>(["folders", input.mailboxId], (data) =>
-    data && data.version === before
+  return rows;
+}
+
+function withoutRow(pages: ConversationListPage[], conversationId: string) {
+  return pages.map((page) =>
+    page.conversations.some((item) => item.conversationId === conversationId)
       ? {
-          ...data,
-          version: input.version,
-          folders: data.folders.map((folder) =>
-            folderContains(folder, head)
-              ? {
-                  ...folder,
-                  unreadCount: Math.max(0, folder.unreadCount + delta),
-                }
-              : folder
+          ...page,
+          conversations: page.conversations.filter(
+            (item) => item.conversationId !== conversationId
           ),
         }
-      : data
+      : page
   );
-  const inInbox = head.hasIncoming && head.mailboxState === "active";
+}
+
+/**
+ * `pages` with `row` in its place. A row older than everything loaded
+ * belongs to a page not loaded yet, unless the list has no more.
+ */
+function withRow(pages: ConversationListPage[], row: ConversationSummary) {
+  for (const [pageIndex, page] of pages.entries()) {
+    const index = page.conversations.findIndex((item) => newerThan(row, item));
+
+    if (index !== -1) {
+      const next = [...pages];
+      next[pageIndex] = {
+        ...page,
+        conversations: [
+          ...page.conversations.slice(0, index),
+          row,
+          ...page.conversations.slice(index),
+        ],
+      };
+
+      return next;
+    }
+  }
+
+  const last = pages.at(-1);
+
+  if (!last || last.nextCursor) return pages;
+
+  return [
+    ...pages.slice(0, -1),
+    { ...last, conversations: [...last.conversations, row] },
+  ];
+}
+
+function setLists(
+  client: QueryClient,
+  mailboxId: string,
+  update: (list: ListQuery) => ConversationListPage[] | null
+) {
+  for (const list of cachedLists(client, mailboxId)) {
+    const pages = update(list);
+
+    if (pages) {
+      client.setQueryData<Paged<ConversationListPage>>(list.queryKey, {
+        ...list.data,
+        pages: pages.map((page, index) => ({
+          ...page,
+          version: list.data.pages[index]?.version ?? page.version,
+        })),
+      });
+    }
+  }
+}
+
+/** Adds `delta(folder)` to each folder's counts, and the Inbox's to the mailbox's. */
+function adjustCounts(
+  client: QueryClient,
+  mailboxId: string,
+  delta: (folder: FolderKind) => { total: number; unread: number }
+) {
+  client.setQueryData<FoldersData>(
+    ["folders", mailboxId],
+    (data) =>
+      data && {
+        ...data,
+        folders: data.folders.map((folder) => {
+          const { total, unread } = delta(folder);
+
+          return total || unread
+            ? {
+                ...folder,
+                totalCount: Math.max(0, folder.totalCount + total),
+                unreadCount: Math.max(0, folder.unreadCount + unread),
+              }
+            : folder;
+        }),
+      }
+  );
+
+  const inbox = delta({ id: "inbox", kind: "system", systemType: "inbox" });
+
+  if (!inbox.unread) return;
+
   client.setQueryData<MailboxesData>(
     ["mailboxes"],
     (data) =>
       data && {
         ...data,
         mailboxes: data.mailboxes.map((mailbox) =>
-          mailbox.id !== input.mailboxId || mailbox.version !== before
-            ? mailbox
-            : {
+          mailbox.id === mailboxId
+            ? {
                 ...mailbox,
-                version: input.version,
-                unreadCount: inInbox
-                  ? Math.max(0, mailbox.unreadCount + delta)
-                  : mailbox.unreadCount,
+                unreadCount: Math.max(0, mailbox.unreadCount + inbox.unread),
               }
+            : mailbox
         ),
       }
   );
+}
 
-  return true;
+function movedRow(row: ConversationSummary, after: Place) {
+  if (row.draftId !== null) return row;
+  const mailboxState = after.mailboxState ?? row.mailboxState;
+  const folderId = after.folderId === undefined ? row.folderId : after.folderId;
+
+  return mailboxState === row.mailboxState && folderId === row.folderId
+    ? row
+    : { ...row, mailboxState, folderId };
+}
+
+function applyMoves(client: QueryClient, mailboxId: string, moves: Moved[]) {
+  const byId = new Map(moves.map((move) => [move.conversationId, move]));
+
+  setLists(client, mailboxId, (list) => {
+    const unseen = new Map(byId);
+    let changed = false;
+
+    let pages = list.data.pages.map((page) => {
+      const conversations = page.conversations.flatMap((row) => {
+        const move = byId.get(row.conversationId);
+
+        if (!move) return [row];
+        unseen.delete(row.conversationId);
+
+        if (lists(list.folder, move.after) === false) return [];
+
+        // Inbox and Sent can keep a row across a move.
+        return [movedRow(row, move.after)];
+      });
+
+      if (
+        conversations.length === page.conversations.length &&
+        conversations.every((row, i) => row === page.conversations[i])
+      ) {
+        return page;
+      }
+
+      changed = true;
+
+      return { ...page, conversations };
+    });
+
+    for (const moved of unseen.values()) {
+      if (
+        moved.row &&
+        !list.search &&
+        lists(list.folder, moved.after) === true &&
+        lists(list.folder, moved.before) !== true &&
+        (!list.unreadOnly || moved.row.isUnread)
+      ) {
+        const next = withRow(pages, {
+          ...movedRow(moved.row, moved.after),
+          searchMatch: null,
+        });
+
+        changed ||= next !== pages;
+        pages = next;
+      }
+    }
+
+    return changed ? pages : null;
+  });
+
+  adjustCounts(client, mailboxId, (folder) => {
+    let total = 0;
+    let unread = 0;
+
+    for (const moved of moves) {
+      const was = lists(folder, moved.before);
+      const will = lists(folder, moved.after);
+
+      if (was === undefined || will === undefined || was === will) continue;
+      const sign = will ? 1 : -1;
+      total += sign;
+      unread += sign * moved.unread;
+    }
+
+    return { total, unread };
+  });
+
+  for (const moved of moves) {
+    if (moved.after.gone) continue;
+    const { mailboxState, folderId } = moved.after;
+
+    client.setQueryData<Paged<ConversationPage>>(
+      ["conversation", mailboxId, moved.conversationId],
+      (data) =>
+        data && {
+          ...data,
+          pages: data.pages.map((page) => ({
+            ...page,
+            mailboxState: mailboxState ?? page.mailboxState,
+            folderId: folderId === undefined ? page.folderId : folderId,
+          })),
+        }
+    );
+  }
+}
+
+function emptyFolder(
+  client: QueryClient,
+  mailboxId: string,
+  folder: "trash" | "spam"
+) {
+  const deleted = [
+    ...new Set(
+      expectedPlaces(client, mailboxId, { type: "empty", folder }).map(
+        (place) => place.from
+      )
+    ),
+  ];
+
+  applyMoves(
+    client,
+    mailboxId,
+    movedBy(
+      client,
+      mailboxId,
+      { type: "delete", conversationIds: deleted },
+      folder
+    )
+  );
+
+  // What wasn't loaded goes too.
+  setLists(client, mailboxId, (list) =>
+    list.folder.id === folder
+      ? list.data.pages.map((page) => ({
+          ...page,
+          conversations: [],
+          nextCursor: null,
+        }))
+      : null
+  );
+
+  client.setQueryData<FoldersData>(
+    ["folders", mailboxId],
+    (data) =>
+      data && {
+        ...data,
+        folders: data.folders.map((item) =>
+          item.id === folder ? { ...item, totalCount: 0, unreadCount: 0 } : item
+        ),
+      }
+  );
+}
+
+function withViewer(
+  viewers: ConversationPage["messages"][number]["viewedBy"],
+  isRead: boolean,
+  reader: Reader | undefined
+) {
+  if (!reader) return viewers;
+
+  if (!isRead) {
+    return viewers.filter((viewer) => viewer.userId !== reader.userId);
+  }
+
+  return viewers.some((viewer) => viewer.userId === reader.userId)
+    ? viewers
+    : [...viewers, { ...reader, readAt: new Date().toISOString() }];
+}
+
+/**
+ * Read state of whole conversations (`messageId` absent) or one message:
+ * the conversation's messages, its rows, and the counts of the folders
+ * that list it.
+ */
+function applyRead(
+  client: QueryClient,
+  mailboxId: string,
+  input: {
+    sourceFolderId?: string;
+    conversationId: string;
+    messageId?: string;
+    isRead: boolean;
+    reader?: Reader;
+  }
+) {
+  const key = ["conversation", mailboxId, input.conversationId];
+  const conversation = client.getQueryData<Paged<ConversationPage>>(key);
+
+  const { place, row } = placeOf(
+    client,
+    mailboxId,
+    input.sourceFolderId,
+    input.conversationId
+  );
+
+  const allIncoming = !input.messageId && input.isRead;
+  // The first page is the newest. Within each page the newest message is last.
+  let target: ConversationPage["messages"][number] | undefined;
+
+  if (!allIncoming) {
+    for (const page of conversation?.pages ?? []) {
+      target = input.messageId
+        ? page.messages.find((message) => message.id === input.messageId)
+        : page.messages.findLast((message) => message.direction === "incoming");
+
+      if (target) break;
+    }
+  }
+
+  const unreadBefore = conversation?.pages[0]?.unreadCount ?? row?.unreadCount;
+  let delta = 0;
+
+  if (allIncoming) {
+    delta = -(unreadBefore ?? 0);
+  } else if (target) {
+    if (target.direction === "incoming" && target.isRead !== input.isRead) {
+      delta = input.isRead ? -1 : 1;
+    }
+  } else if (!input.messageId && place.hasIncoming && unreadBefore === 0) {
+    // The newest incoming message may be outside the loaded pages.
+    delta = 1;
+  }
+
+  client.setQueryData<Paged<ConversationPage>>(
+    key,
+    (data) =>
+      data && {
+        ...data,
+        pages: data.pages.map((page) => ({
+          ...page,
+          unreadCount: Math.max(0, page.unreadCount + delta),
+          messages: page.messages.map((item) =>
+            (allIncoming && item.direction === "incoming") ||
+            item.id === target?.id
+              ? {
+                  ...item,
+                  isRead: input.isRead,
+                  viewedBy: withViewer(
+                    item.viewedBy,
+                    input.isRead,
+                    input.reader
+                  ),
+                }
+              : item
+          ),
+        })),
+      }
+  );
+
+  if (!delta) return;
+  const unconfirmed = new Set<QueryKey>();
+
+  setLists(client, mailboxId, (list) => {
+    const { pages: listPages } = list.data;
+    const listed = rowIn(listPages, input.conversationId);
+
+    if (!listed) {
+      if (!list.unreadOnly || delta < 0) return null;
+      const member = lists(list.folder, place);
+
+      if (member === false) return null;
+
+      const matches = list.search
+        ? client.getQueryData<Paged<ConversationListPage>>([
+            "conversations",
+            mailboxId,
+            list.folder.id,
+            list.search,
+            false,
+          ])
+        : undefined;
+
+      const candidate = list.search
+        ? rowIn(matches?.pages ?? [], input.conversationId)
+        : row;
+
+      if (!candidate || member !== true) {
+        // The server can resolve a search match or folder membership missing from the cache.
+        unconfirmed.add(list.queryKey);
+
+        return null;
+      }
+
+      return withRow(listPages, {
+        ...candidate,
+        ...(!list.search && { searchMatch: null }),
+        unreadCount: (unreadBefore ?? 0) + delta,
+        isUnread: true,
+      });
+    }
+
+    const unreadCount = Math.max(0, listed.unreadCount + delta);
+
+    if (list.unreadOnly && !unreadCount) {
+      return withoutRow(listPages, input.conversationId);
+    }
+
+    return listPages.map((page) => ({
+      ...page,
+      conversations: page.conversations.map((item) =>
+        item.conversationId === input.conversationId
+          ? { ...item, unreadCount, isUnread: unreadCount > 0 }
+          : item
+      ),
+    }));
+  });
+
+  adjustCounts(client, mailboxId, (folder) => ({
+    total: 0,
+    unread: lists(folder, place) === true ? delta : 0,
+  }));
+
+  return unconfirmed;
+}
+
+function applyOwnChange(
+  client: QueryClient,
+  mailboxId: string,
+  change: OwnChange
+) {
+  switch (change.type) {
+    case "move":
+    case "delete": {
+      applyMoves(client, mailboxId, movedBy(client, mailboxId, change));
+      break;
+    }
+
+    case "empty": {
+      emptyFolder(client, mailboxId, change.folder);
+      break;
+    }
+
+    case "read": {
+      for (const conversationId of change.conversationIds) {
+        applyRead(client, mailboxId, {
+          sourceFolderId: change.sourceFolderId,
+          conversationId,
+          isRead: change.isRead,
+          reader: change.reader,
+        });
+      }
+
+      break;
+    }
+
+    default: {
+      return applyRead(client, mailboxId, change);
+    }
+  }
+}
+
+/**
+ * Data that reflected `previousVersion` reflects `version` now: the own
+ * change between them is in it already, so its echo refetches nothing.
+ */
+function confirmVersion(
+  client: QueryClient,
+  mailboxId: string,
+  { previousVersion, version }: { previousVersion: number; version: number },
+  unconfirmed: ReadonlySet<QueryKey> | undefined
+) {
+  const bump = <T extends Versioned>(item: T) =>
+    item.version === previousVersion ? { ...item, version } : item;
+
+  for (const group of ["conversations", "conversation"] as const) {
+    for (const [queryKey, data] of client.getQueriesData<Paged<Versioned>>({
+      queryKey: [group, mailboxId],
+    })) {
+      if (data && !unconfirmed?.has(queryKey)) {
+        client.setQueryData(queryKey, { ...data, pages: data.pages.map(bump) });
+      }
+    }
+  }
+
+  client.setQueryData<Versioned>(
+    ["folders", mailboxId],
+    (data) => data && bump(data)
+  );
+
+  client.setQueryData<MailboxesData>(
+    ["mailboxes"],
+    (data) =>
+      data && {
+        ...data,
+        mailboxes: data.mailboxes.map((mailbox) =>
+          mailbox.id === mailboxId ? bump(mailbox) : mailbox
+        ),
+      }
+  );
+}
+
+/** What `beginOwnChange` showed, for the mutation's other callbacks. */
+export type OwnChangeContext = {
+  /** The mailbox's data before the change, to put back if it fails. */
+  snapshot: [QueryKey, unknown][];
+  previousMailbox: (Mailbox & Versioned) | undefined;
+  /** The version announced when the change began. */
+  announcedAtStart: number | undefined;
+  /** Lists the server may not have as the cache shows them. */
+  unconfirmed: Set<QueryKey>;
+};
+
+/**
+ * The one way the cache shows this person's own changes of a mailbox at
+ * once: the `onMutate` of a mutation keyed `ownChangeKey(mailboxId)`.
+ * Fetches in flight are cancelled, and the cached lists (rows out of the
+ * folder they left, into the one they went to), conversations and counts
+ * of the mailbox change. Its data isn't read again until the last such
+ * mutation settles (`ownChangeSettled`); `ownChangeDone` reads it once
+ * (with the realtime echo, not twice), `ownChangeFailed` puts it back.
+ */
+export async function beginOwnChange(
+  client: QueryClient,
+  mailboxId: string,
+  ...changes: OwnChange[]
+) {
+  const state = refreshState(client);
+
+  // A read in flight may predate the change; it is read again after it. A
+  // first load is left alone: cancelled, it would have nothing to show.
+  const fetching = mailboxQueries(client, mailboxId).filter(
+    (query) =>
+      query.state.fetchStatus === "fetching" && query.state.data !== undefined
+  );
+
+  await Promise.all(
+    fetching.map((query) =>
+      client.cancelQueries({ queryKey: query.queryKey, exact: true })
+    )
+  );
+
+  for (const query of fetching) {
+    state.refetchedFor.delete(`${mailboxId}\0${query.queryHash}`);
+  }
+
+  if (fetching.length) state.checked.add(mailboxId);
+
+  const previousMailbox = client
+    .getQueryData<MailboxesData>(["mailboxes"])
+    ?.mailboxes.find((mailbox) => mailbox.id === mailboxId);
+
+  const snapshot = MAILBOX_GROUPS.flatMap((group) =>
+    client.getQueriesData({ queryKey: [group, mailboxId] })
+  );
+
+  const announcedAtStart = state.announced.get(mailboxId);
+  const unconfirmed = new Set<QueryKey>();
+
+  for (const change of changes) {
+    for (const key of applyOwnChange(client, mailboxId, change) ?? []) {
+      unconfirmed.add(key);
+    }
+  }
+
+  return {
+    snapshot,
+    previousMailbox,
+    announcedAtStart,
+    unconfirmed,
+  } satisfies OwnChangeContext;
+}
+
+/**
+ * The server made the change (`onSuccess`). With the versions it went
+ * between, data at the first moves on; without, the mailbox is read once
+ * its echo comes.
+ */
+export function ownChangeDone(
+  client: QueryClient,
+  mailboxId: string,
+  context: OwnChangeContext,
+  versions?: { previousVersion: number; version: number }
+) {
+  const state = refreshState(client);
+  // React Query keeps settled mutations, and their context, in memory.
+  context.snapshot.length = 0;
+
+  if (versions) {
+    confirmVersion(client, mailboxId, versions, context.unconfirmed);
+    state.announced.set(
+      mailboxId,
+      Math.max(state.announced.get(mailboxId) ?? -1, versions.version)
+    );
+    state.checked.add(mailboxId);
+  } else if (context.announcedAtStart === undefined) {
+    // No realtime here: nothing will say the change is in.
+    state.forced.add(mailboxId);
+  } else if (
+    (state.announced.get(mailboxId) ?? -1) > context.announcedAtStart
+  ) {
+    state.checked.add(mailboxId);
+  } else {
+    clearTimeout(state.echoWaits.get(mailboxId));
+    state.echoWaits.set(
+      mailboxId,
+      setTimeout(() => {
+        state.echoWaits.delete(mailboxId);
+        state.forced.add(mailboxId);
+        schedule(client, state);
+      }, ECHO_WAIT_MS)
+    );
+  }
+}
+
+/**
+ * The server refused the change (`onError`): the cache goes back as it
+ * was. When a later own change of the mailbox began meanwhile, restoring
+ * would take that one out too, so the mailbox is read again instead.
+ */
+export function ownChangeFailed(
+  client: QueryClient,
+  mailboxId: string,
+  context: OwnChangeContext | undefined
+) {
+  // Without a context the change never showed.
+  if (!context) return;
+  const state = refreshState(client);
+
+  const last = client
+    .getMutationCache()
+    .findAll({ mutationKey: ownChangeKey(mailboxId) })
+    .at(-1);
+
+  if (last?.state.context === context) {
+    const { previousMailbox } = context;
+
+    if (previousMailbox) {
+      client.setQueryData<MailboxesData>(
+        ["mailboxes"],
+        (data) =>
+          data && {
+            ...data,
+            mailboxes: data.mailboxes.map((mailbox) =>
+              mailbox.id === mailboxId &&
+              mailbox.version === previousMailbox.version
+                ? { ...mailbox, unreadCount: previousMailbox.unreadCount }
+                : mailbox
+            ),
+          }
+      );
+    }
+
+    for (const [queryKey, data] of context.snapshot) {
+      client.setQueryData(queryKey, data);
+    }
+
+    state.checked.add(mailboxId);
+  } else state.forced.add(mailboxId);
+
+  context.snapshot.length = 0;
+}
+
+/**
+ * Either way (`onSettled`): the last own change of the mailbox in flight
+ * reads what the changes left to read.
+ */
+export function ownChangeSettled(client: QueryClient, mailboxId: string) {
+  if (client.isMutating({ mutationKey: ownChangeKey(mailboxId) }) === 1) {
+    schedule(client, refreshState(client));
+  }
 }

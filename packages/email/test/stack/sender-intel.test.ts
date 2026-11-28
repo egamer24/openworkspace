@@ -16,9 +16,7 @@ useFreshWorkspace();
 
 type BimiLookup = { result: BimiResult; queries: string[] };
 
-function authentication(
-  overrides: Partial<InboundAuthentication> = {}
-): InboundAuthentication {
+function authentication(overrides: Partial<InboundAuthentication> = {}) {
   return {
     source: "headers",
     version: 1,
@@ -45,7 +43,7 @@ function authentication(
     ignoredCloudflareClaims: 0,
     trustedHeader: null,
     ...overrides,
-  };
+  } satisfies InboundAuthentication;
 }
 
 describe("BIMI", () => {

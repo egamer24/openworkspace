@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 
 import { required } from "@open-workspace/core/shared";
 import { mcpAccessToken } from "@open-workspace/core/testing";
+import { BACKUP_SCOPES } from "@open-workspace/create/import/backup-source.ts";
 import { main } from "@open-workspace/create/import/cli.ts";
 import { inboundMessageId } from "@open-workspace/email/worker/mail/inbound.ts";
 import { draftFileKey } from "@open-workspace/email/worker/mail/uploads.ts";
@@ -32,6 +33,7 @@ const origin = "http://example.test";
 const signatureLogo = "kiln-logo@openworkspace.local";
 const personalLogo = "ana-logo@openworkspace.local";
 const awayLogo = "away@openworkspace.local";
+const draftImage = "draft-png".repeat(3 * 1024 * 1024);
 const draftId = "drf_backup-glaze";
 let cookie = "";
 let adminId = "";
@@ -132,15 +134,31 @@ beforeAll(async () => {
     })
   ).mailboxId;
 
-  // Zinc comes first; Receipts, after it, holds mail, so on restore it is
-  // created by its message before the settings line puts it back in place.
-  await call(`/api/mail/mailboxes/${kilnId}/folders`, "POST", { name: "Zinc" });
+  const folderResult = z.object({ folder: idRow });
 
-  const folder = z.object({ folder: z.object({ id: z.string() }) }).parse(
+  const zinc = folderResult.parse(
+    await call(`/api/mail/mailboxes/${kilnId}/folders`, "POST", {
+      name: "Zinc",
+    })
+  );
+
+  const folder = folderResult.parse(
     await call(`/api/mail/mailboxes/${kilnId}/folders`, "POST", {
       name: "Receipts",
     })
   );
+
+  // Restoring the receipt creates its folder before the saved order is applied.
+  await call(`/api/mail/mailboxes/${kilnId}/folders/order`, "PUT", {
+    folderIds: [
+      "archive",
+      zinc.folder.id,
+      folder.folder.id,
+      "spam",
+      "sent",
+      "trash",
+    ],
+  });
 
   const filed = await worker.fetch(
     new Request(
@@ -171,7 +189,16 @@ beforeAll(async () => {
     actions: [{ type: "moveToFolder", folderId: folder.folder.id }],
   });
 
-  draftUpload = await uploadImage(kilnId, "draft-png");
+  const teamUpload = await uploadImage(kilnId, "kiln-png");
+
+  await call(`/api/mail/team-signatures/${kilnId}`, "PUT", {
+    html: `<p>Kiln <img src="cid:${signatureLogo}"></p>`,
+    text: "Kiln",
+    images: [{ uploadId: teamUpload, contentId: signatureLogo }],
+    uploadMailboxId: kilnId,
+  });
+
+  draftUpload = await uploadImage(kilnId, draftImage);
   const assetId = crypto.randomUUID();
 
   await call(`/api/mail/drafts/${draftId}?mailboxId=${kilnId}`, "PUT", {
@@ -180,6 +207,8 @@ beforeAll(async () => {
     to: ["rosa@fernhollow.example"],
     subject: "Glaze samples",
     bodyText: "Photo attached",
+    storedImages: [{ ownerId: kilnId, contentId: signatureLogo }],
+    editorHtml: `<p>Photo<span data-composer-asset="${assetId}" data-composer-asset-intent="inline"></span><img data-stored-owner="${kilnId}" data-cid="${signatureLogo}" src="cid:${signatureLogo}"></p>`,
     bodyHtml: `<p>Photo<span data-composer-asset="${assetId}" data-composer-asset-intent="inline"></span></p>`,
     attachments: [
       {
@@ -205,15 +234,6 @@ beforeAll(async () => {
     },
   });
 
-  const teamUpload = await uploadImage(kilnId, "kiln-png");
-
-  await call(`/api/mail/team-signatures/${kilnId}`, "PUT", {
-    html: `<p>Kiln <img src="cid:${signatureLogo}"></p>`,
-    text: "Kiln",
-    images: [{ uploadId: teamUpload, contentId: signatureLogo }],
-    uploadMailboxId: kilnId,
-  });
-
   const personalUpload = await uploadImage(personalId, "ana-png");
 
   await call("/api/mail/signature", "PUT", {
@@ -226,6 +246,16 @@ beforeAll(async () => {
   await call(`/api/mail/mailboxes/${kilnId}/blocked-senders`, "POST", {
     pattern: "spam.example",
   });
+  // Blocks the mailbox's screen refuses, from before that check: its own
+  // address, its domain (the workspace's) and a domain over it. Restore
+  // skips them too.
+  await hooks.mailboxSql(
+    kilnId,
+    `INSERT INTO senders (address, domain, blocked_at) VALUES
+     ('kiln@example.test', 'example.test', 0),
+     ('@example.test', 'example.test', 0),
+     ('@test', 'test', 0)`
+  );
   await call("/api/admin/blocked-senders", "POST", {
     pattern: "@evil.example",
   });
@@ -270,11 +300,13 @@ describe("backups of mail settings", () => {
     await env.DB.prepare("DELETE FROM blocked_senders").run();
 
     const { accessToken } = await mcpAccessToken(cookie, {
-      scope: "admin.workspace",
+      // What `import backup` asks for.
+      scope: BACKUP_SCOPES.join(" "),
     });
 
     const restore = async (stateDir: string) => {
       const log: string[] = [];
+      let draftSaved = false;
 
       const code = await main(
         [
@@ -288,8 +320,35 @@ describe("backups of mail settings", () => {
           join(dir, stateDir),
         ],
         {
-          fetch: (input: string, init?: RequestInit) =>
-            worker.fetch(new Request(input, init)),
+          fetch: async (input: string, init?: RequestInit) => {
+            const request = new Request(input, init);
+
+            if (!input.includes("/restore/email")) return worker.fetch(request);
+            const bytes = new Uint8Array(await request.clone().arrayBuffer());
+            const newline = bytes.indexOf(10);
+
+            const line = z
+              .object({
+                kind: z.string().optional(),
+                target: z.string().optional(),
+              })
+              .parse(
+                JSON.parse(
+                  new TextDecoder().decode(
+                    bytes.subarray(0, newline === -1 ? bytes.length : newline)
+                  )
+                )
+              );
+
+            if (line.kind === "draft") await Bun.sleep(100);
+
+            if (line.target === "draft") expect(draftSaved).toBe(true);
+            const response = await worker.fetch(request);
+
+            if (line.kind === "draft") draftSaved = response.ok;
+
+            return response;
+          },
           credentialsPath: null,
           log: (line) => log.push(line),
           progress: () => {},
@@ -303,9 +362,7 @@ describe("backups of mail settings", () => {
 
     // The receipt, settings, the draft, its image, the auto-reply's, the signature's;
     // the workspace's settings and Ana's signature image.
-    expect(await restore("state")).toContain(
-      "8 restored, 0 already there, 0 skipped, 0 failed"
-    );
+    expect(await restore("state")).toContain("Lines: 9 — 9 restored (");
 
     const restoredId = idRow.parse(
       await env.DB.prepare(
@@ -317,13 +374,20 @@ describe("backups of mail settings", () => {
 
     expect(restoredId).not.toBe(kilnId);
 
-    // Folders keep their order, the one its mail created included.
-    expect(
-      await hooks.mailboxSql(
-        restoredId,
-        "SELECT name FROM folders ORDER BY sort_order, name"
-      )
-    ).toEqual([{ name: "Zinc" }, { name: "Receipts" }]);
+    const listing = z
+      .object({ folders: z.array(z.object({ name: z.string() })) })
+      .parse(await call(`/api/mail/mailboxes/${restoredId}/folders`));
+
+    expect(listing.folders.map((item) => item.name)).toEqual([
+      "Inbox",
+      "Archive",
+      "Zinc",
+      "Receipts",
+      "Spam",
+      "Sent",
+      "Drafts",
+      "Trash",
+    ]);
 
     // The rule follows its folder to the new copy, and still files mail.
     const { rules } = z
@@ -372,6 +436,14 @@ describe("backups of mail settings", () => {
       { id: draftId, subject: "Glaze samples", kind: "compose" },
     ]);
 
+    expect(await mailbox(restoredId).getDraft(adminId, draftId)).toMatchObject({
+      attachments: expect.arrayContaining([
+        expect.objectContaining({
+          storedImage: { ownerId: kilnId, contentId: signatureLogo },
+        }),
+      ]),
+    });
+
     const photo = await worker.fetch(
       new Request(
         `${origin}/api/mail/drafts/files/${draftUpload}?mailboxId=${restoredId}`,
@@ -380,10 +452,18 @@ describe("backups of mail settings", () => {
     );
 
     expect(photo.status).toBe(200);
-    expect(await photo.text()).toBe("draft-png");
-    expect(await stored(draftFileKey(restoredId, adminId, draftUpload))).toBe(
-      "draft-png"
-    );
+    expect(
+      new Bun.CryptoHasher("sha256")
+        .update(await photo.arrayBuffer())
+        .digest("hex")
+    ).toBe(new Bun.CryptoHasher("sha256").update(draftImage).digest("hex"));
+    expect(
+      (
+        await env.MAIL_STORAGE.head(
+          draftFileKey(restoredId, adminId, draftUpload)
+        )
+      )?.size
+    ).toBe(draftImage.length);
 
     // The auto-reply, its image, the block, the AI instructions, the choice.
     expect(
@@ -444,7 +524,50 @@ describe("backups of mail settings", () => {
 
     // Again: everything is there already.
     expect(await restore("state-again")).toContain(
-      "0 restored, 8 already there, 0 skipped"
+      "0 restored, 9 already there ("
     );
+  });
+
+  it("keeps the good snapshot when its same-day replacement loses a file", async () => {
+    const latest = async () =>
+      z
+        .object({
+          latest: z.object({
+            id: z.string(),
+            status: z.string(),
+            errors: z.array(z.string()),
+          }),
+        })
+        .parse(await call("/api/admin/backups")).latest;
+
+    const before = await latest();
+    expect(before.errors).toEqual([]);
+    await env.MAIL_STORAGE.delete(`signatures/${adminId}/${personalLogo}`);
+
+    const run = await hooks.fetchAndWait(
+      new Request(`${origin}/api/admin/backups/run`, {
+        method: "POST",
+        headers: { cookie, origin },
+      })
+    );
+
+    expect(run.status).toBe(202);
+    await run.json();
+    await hooks.scheduled({ scheduledTime: Date.now() });
+    const after = await latest();
+    expect(after.id).not.toBe(before.id);
+    expect(after.status).toBe("partial");
+    expect(after.errors.join(" ")).toContain("missing");
+    expect(
+      await env.BACKUP_STORAGE.head(`backups/${before.id}/complete.json`)
+    ).not.toBeNull();
+    const dir = mkdtempSync(join(tmpdir(), "ow-partial-backup-"));
+    await downloadBucket(dir);
+    const args = ["backup", join(dir, "backups", after.id), "--dry-run"];
+    const lines: string[] = [];
+    const deps = { log: (line: string) => lines.push(line) };
+    expect(await main(args, deps)).toBe(1);
+    expect(lines.join(" ")).toContain("missing");
+    expect(await main([...args, "--partial"], deps)).toBe(0);
   });
 });

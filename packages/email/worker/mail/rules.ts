@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+import {
+  ruleActionConflict,
+  ruleActionSchema,
+} from "../../shared/mail-rule-actions";
 import type { Email } from "../mailbox/schema";
 
 /**
@@ -37,18 +41,6 @@ export const ruleConditionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("hasAttachment") }),
 ]);
 
-export const ruleActionSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("moveToFolder"),
-    folderId: z.string().min(1).max(200),
-  }),
-  z.object({ type: z.literal("archive") }),
-  z.object({ type: z.literal("trash") }),
-  z.object({ type: z.literal("spam") }),
-  z.object({ type: z.literal("notSpam") }),
-  z.object({ type: z.literal("markRead") }),
-]);
-
 export const ruleInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   enabled: z.boolean().default(true),
@@ -58,11 +50,18 @@ export const ruleInputSchema = z.object({
     .array(ruleActionSchema)
     .min(1)
     .max(10)
-    .refine(
-      (actions) =>
-        new Set(actions.map((action) => action.type)).size === actions.length,
-      "Each action can appear once"
-    ),
+    .superRefine((actions, context) => {
+      actions.forEach((action, index) => {
+        const message = ruleActionConflict(
+          action.type,
+          actions.slice(0, index)
+        );
+
+        if (message) {
+          context.addIssue({ code: "custom", path: [index], message });
+        }
+      });
+    }),
   stopProcessing: z.boolean().default(false),
 });
 
@@ -73,7 +72,9 @@ export const ruleTestSchema = ruleInputSchema.pick({
 
 export type RuleCondition = z.infer<typeof ruleConditionSchema>;
 
-export type RuleAction = z.infer<typeof ruleActionSchema>;
+export { ruleActionSchema };
+
+export type { RuleAction } from "../../shared/mail-rule-actions";
 
 export type RuleInput = z.infer<typeof ruleInputSchema>;
 
@@ -175,12 +176,13 @@ export type RuleOutcome = {
 
 /**
  * Applies enabled rules in order. A later placement replaces an earlier
- * one; "stop processing" ends the run after its rule.
+ * one if its destination exists; "stop processing" ends the run after its rule.
  */
 export function evaluateRules(
   rules: (RuleInput & { id: string })[],
-  email: RuleSubject
-): RuleOutcome {
+  email: RuleSubject,
+  folderExists: (id: string) => boolean
+) {
   const outcome: RuleOutcome = {
     placement: null,
     notSpam: false,
@@ -195,7 +197,10 @@ export function evaluateRules(
     for (const action of rule.actions) {
       switch (action.type) {
         case "moveToFolder": {
-          outcome.placement = { type: "folder", folderId: action.folderId };
+          if (folderExists(action.folderId)) {
+            outcome.placement = { type: "folder", folderId: action.folderId };
+          }
+
           break;
         }
 

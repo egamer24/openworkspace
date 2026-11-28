@@ -2,6 +2,7 @@ import { mailboxStub } from "../mailbox";
 import { archiveMailboxNow } from "./archive";
 import { deleteRichImages } from "./rich-content";
 import { signatureImagePrefix } from "./signatures";
+import { mailboxPrefix } from "./storage-keys";
 
 /**
  * Deletes the mailbox's objects a page at a time, except raw copies the
@@ -12,7 +13,7 @@ async function deleteMailboxObjects(
   mailboxId: string,
   keep: Set<string>
 ) {
-  const prefix = `mailboxes/${mailboxId}/`;
+  const prefix = mailboxPrefix(mailboxId);
   let cursor: string | undefined;
 
   do {

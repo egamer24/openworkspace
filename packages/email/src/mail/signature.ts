@@ -8,7 +8,7 @@ export function signatureImageUrl(ownerId: string, contentId: string) {
 }
 
 /** A saved signature as editor content, its images shown from where they are stored. */
-export function signatureEditorHtml(
+function signatureEditorHtml(
   signature: { ownerId: string; html: string },
   html = signature.html
 ) {

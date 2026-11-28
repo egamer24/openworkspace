@@ -1,7 +1,7 @@
+import { readBounded } from "@open-workspace/core/module";
 import { z } from "zod";
 
 import type { BimiResult, BimiStatus } from "../../shared/mail-sender-intel";
-import { readCappedBody } from "./capped-body";
 import { isAbortError } from "./doh";
 import type { DnsResolver } from "./doh";
 import { assertProxyableRemoteUrl } from "./remote-proxy";
@@ -61,11 +61,9 @@ const FORBIDDEN_ELEMENTS =
  * Conservative SVG Tiny PS check. Rejects anything that could run code or load
  * another resource; returns the trimmed document, or a reason it was refused.
  */
-export function validateBimiSvg(
-  source: string
-): { svg: string } | { error: string } {
+export function validateBimiSvg(source: string) {
   if (new TextEncoder().encode(source).byteLength > MAX_BIMI_SVG_BYTES) {
-    return { error: "The logo is larger than 32 KB" };
+    return svgProblem("The logo is larger than 32 KB");
   }
 
   const svg = source.replace(/^﻿/u, "").trim();
@@ -76,51 +74,56 @@ export function validateBimiSvg(
     .trim();
 
   if (/<!DOCTYPE|<!ENTITY|<!\[CDATA\[/iu.test(body)) {
-    return { error: "The logo declares a DTD, entity or CDATA section" };
+    return svgProblem("The logo declares a DTD, entity or CDATA section");
   }
 
   if (!/^<svg[\s>]/iu.test(body) || !/<\/svg>\s*$/iu.test(body)) {
-    return { error: "The file is not an SVG document" };
+    return svgProblem("The file is not an SVG document");
   }
 
   if (!/xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/u.test(body)) {
-    return { error: "The SVG namespace is missing" };
+    return svgProblem("The SVG namespace is missing");
   }
 
   if (FORBIDDEN_ELEMENTS.test(body)) {
-    return { error: "The logo contains scripts, links, images or animation" };
+    return svgProblem("The logo contains scripts, links, images or animation");
   }
 
   if (/\son[a-z]+\s*=/iu.test(body)) {
-    return { error: "The logo contains event handlers" };
+    return svgProblem("The logo contains event handlers");
   }
 
   if (/javascript:|data:|@import/iu.test(body)) {
-    return { error: "The logo references executable or embedded content" };
+    return svgProblem("The logo references executable or embedded content");
   }
 
   for (const match of body.matchAll(
     /\b(?:xlink:)?href\s*=\s*["']([^"']*)["']/giu
   )) {
     if (!match[1].trim().startsWith("#")) {
-      return { error: "The logo references an external resource" };
+      return svgProblem("The logo references an external resource");
     }
   }
 
   for (const match of body.matchAll(/url\(\s*['"]?([^'")]*)/giu)) {
     if (!match[1].trim().startsWith("#")) {
-      return { error: "The logo references an external resource" };
+      return svgProblem("The logo references an external resource");
     }
   }
 
   return { svg };
 }
 
+/** Why an SVG isn't a usable logo, as `validateBimiSvg` gives it. */
+function svgProblem(error: string) {
+  return { error };
+}
+
 async function readCapped(response: Response, limit: number) {
   if (!response.body) return null;
-  const bytes = await readCappedBody(response.body, limit);
+  const { bytes, complete } = await readBounded(response.body, limit);
 
-  return bytes && new TextDecoder().decode(bytes);
+  return complete ? new TextDecoder().decode(bytes) : null;
 }
 
 type Lookup = { status: BimiStatus; reason: string | null; svg?: string };
@@ -130,24 +133,30 @@ async function lookup(input: {
   fetch: typeof fetch;
   domain: string;
   signal?: AbortSignal;
-}): Promise<Lookup> {
+}) {
   const answer = await input.resolve(`default._bimi.${input.domain}`, "TXT");
 
   if (answer.status === "timeout" || answer.status === "error") {
     return {
       status: "error",
       reason: "The BIMI record could not be looked up",
-    };
+    } satisfies Lookup;
   }
 
   const record = answer.records.map(parseBimiRecord).find(Boolean);
 
   if (!record) {
-    return { status: "none", reason: "The domain publishes no BIMI record" };
+    return {
+      status: "none",
+      reason: "The domain publishes no BIMI record",
+    } satisfies Lookup;
   }
 
   if (!record.location) {
-    return { status: "none", reason: "The domain declined to show a logo" };
+    return {
+      status: "none",
+      reason: "The domain declined to show a logo",
+    } satisfies Lookup;
   }
 
   let url: URL;
@@ -158,14 +167,14 @@ async function lookup(input: {
     return {
       status: "invalid",
       reason: "The BIMI logo location is not a valid public URL",
-    };
+    } satisfies Lookup;
   }
 
   if (url.protocol !== "https:") {
     return {
       status: "invalid",
       reason: "The BIMI logo is not served over HTTPS",
-    };
+    } satisfies Lookup;
   }
 
   try {
@@ -179,33 +188,41 @@ async function lookup(input: {
       return {
         status: "error",
         reason: `The logo server answered ${response.status}`,
-      };
+      } satisfies Lookup;
     }
 
     const declared = Number(response.headers.get("content-length") ?? 0);
 
     if (declared > MAX_BIMI_SVG_BYTES) {
-      return { status: "invalid", reason: "The logo is larger than 32 KB" };
+      return {
+        status: "invalid",
+        reason: "The logo is larger than 32 KB",
+      } satisfies Lookup;
     }
 
     const text = await readCapped(response, MAX_BIMI_SVG_BYTES);
 
     if (text === null) {
-      return { status: "invalid", reason: "The logo is larger than 32 KB" };
+      return {
+        status: "invalid",
+        reason: "The logo is larger than 32 KB",
+      } satisfies Lookup;
     }
 
     const checked = validateBimiSvg(text);
 
-    if ("error" in checked) return { status: "invalid", reason: checked.error };
+    if ("error" in checked) {
+      return { status: "invalid", reason: checked.error } satisfies Lookup;
+    }
 
-    return { status: "ok", reason: null, svg: checked.svg };
+    return { status: "ok", reason: null, svg: checked.svg } satisfies Lookup;
   } catch (error) {
     return {
       status: "error",
       reason: isAbortError(error)
         ? "The logo download timed out"
         : "The logo could not be downloaded",
-    };
+    } satisfies Lookup;
   }
 }
 
@@ -229,11 +246,7 @@ type BimiInput = {
 };
 
 /** One domain's logo: the cached outcome while fresh, else a new lookup that is cached. */
-async function domainBimi(
-  input: BimiInput,
-  domain: string,
-  now: number
-): Promise<BimiResult> {
+async function domainBimi(input: BimiInput, domain: string, now: number) {
   const key = bimiObjectKey(domain);
   const cached = await input.bucket.head(key).catch(() => null);
   const metadata = CachedBimiMetadata.safeParse(cached?.customMetadata);
@@ -243,7 +256,7 @@ async function domainBimi(
     const ttl = status === "error" ? BIMI_ERROR_TTL_MS : BIMI_CACHE_TTL_MS;
 
     if (now - checkedAt < ttl) {
-      return { domain, status, reason: reason || null };
+      return { domain, status, reason: reason || null } satisfies BimiResult;
     }
   }
 
@@ -265,14 +278,18 @@ async function domainBimi(
     })
     .catch(() => undefined);
 
-  return { domain, status: result.status, reason: result.reason };
+  return {
+    domain,
+    status: result.status,
+    reason: result.reason,
+  } satisfies BimiResult;
 }
 
 /**
  * Per-domain logo, cached in R2 for a day (an hour after a failure). The
  * From domain's record wins; the organizational domain is the fallback.
  */
-export async function resolveBimi(input: BimiInput): Promise<BimiResult> {
+export async function resolveBimi(input: BimiInput) {
   const now = input.now ?? Date.now();
 
   const [first, fallback] = [
@@ -288,7 +305,7 @@ export async function resolveBimi(input: BimiInput): Promise<BimiResult> {
       domain: input.fromDomain,
       status: "none",
       reason: "The domain publishes no BIMI record",
-    };
+    } satisfies BimiResult;
   }
 
   const primary = await domainBimi(input, first, now);

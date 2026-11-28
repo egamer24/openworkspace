@@ -1,8 +1,5 @@
-import {
-  createDb,
-  mailboxAddressSql,
-  mailboxes,
-} from "@open-workspace/core/module";
+import { createDb, mailboxAddressSql } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 
 import {
@@ -13,12 +10,8 @@ import {
 import type { ReplyActionMode } from "../../shared/mail";
 import { mailboxStub } from "../mailbox";
 import type { Email } from "../mailbox/schema";
-import {
-  hasNewRecipients,
-  shouldDetachOutboundReply,
-} from "./outbound-threading";
+import { shouldDetachOutboundReply } from "./outbound-threading";
 import { dedupeRecipientFields, recipientCount } from "./recipients";
-import type { RecipientFields } from "./recipients";
 import { buildReplyPlan, canReplyFrom, replyAlias } from "./reply-plan";
 
 type OutgoingContextCode = "BAD_REQUEST" | "NOT_FOUND" | "NOT_READY";
@@ -71,16 +64,8 @@ export async function resolveReplyContext(input: {
   sourceEmailId: string;
   mode: ReplyActionMode;
   cc?: string[];
-  bcc: string[];
-}): Promise<{
-  source: Email;
-  /** The alias the reply comes from, when the source came through one. */
-  from: { address: string; displayName: string } | null;
-  recipients: RecipientFields;
-  subject: string;
-  detached: boolean;
-  includeRelatedContext: boolean;
-}> {
+  bcc?: string[];
+}) {
   const stub = mailboxStub(input.env, input.mailboxId);
   const source = await stub.getEmail(input.sourceEmailId);
 
@@ -100,13 +85,10 @@ export async function resolveReplyContext(input: {
     );
   }
 
-  const aliases = await mailboxAliases(input.env.DB, input.mailboxId);
-  const from = replyAlias(source, aliases);
-  const ownAddress = from?.address ?? input.ownAddress;
-
-  // None of the mailbox's addresses is a recipient of its own reply.
-  const plan = buildReplyPlan(
-    [ownAddress, input.ownAddress, ...aliases.map((alias) => alias.address)],
+  const { plan, from, ownAddress } = await replySourceContext(
+    input.env.DB,
+    input.mailboxId,
+    input.ownAddress,
     source
   );
 
@@ -125,10 +107,20 @@ export async function resolveReplyContext(input: {
   const recipients = dedupeRecipientFields({
     to: action.to,
     cc: input.cc ?? action.cc,
-    bcc: input.bcc,
+    bcc: input.bcc ?? action.bcc ?? [],
   });
 
-  if (recipientCount(recipients) > MAX_MAIL_RECIPIENTS) {
+  const count = recipientCount(recipients);
+
+  if (!count) {
+    throw new OutgoingContextError(
+      400,
+      "BAD_REQUEST",
+      "Add at least one recipient in To, Cc, or Bcc"
+    );
+  }
+
+  if (count > MAX_MAIL_RECIPIENTS) {
     throw new OutgoingContextError(
       400,
       "BAD_REQUEST",
@@ -136,23 +128,35 @@ export async function resolveReplyContext(input: {
     );
   }
 
-  const history = await stub.getConversation(source.conversationId);
-
   return {
-    source,
     from,
+    detached: shouldDetachOutboundReply({ ownAddress, plan, ...recipients }),
+    source,
     recipients,
     subject: replySubject(source.subject),
-    detached: shouldDetachOutboundReply({
+    includeRelatedContext: await stub.hasNewConversationRecipients(
+      source.conversationId,
       ownAddress,
-      plan,
-      to: recipients.to,
-      cc: recipients.cc,
-    }),
-    includeRelatedContext: hasNewRecipients({
-      ownAddress,
-      history,
-      ...recipients,
-    }),
+      recipients
+    ),
   };
+}
+
+/** Computes the reply actions and sending identity from all of the mailbox's addresses. */
+export async function replySourceContext(
+  db: D1Database,
+  mailboxId: string,
+  mailboxAddress: string,
+  source: Email
+) {
+  const aliases = await mailboxAliases(db, mailboxId);
+  const from = replyAlias(source, mailboxAddress, aliases);
+  const ownAddress = from?.address ?? mailboxAddress;
+
+  const plan = buildReplyPlan(
+    [mailboxAddress, ...aliases.map((alias) => alias.address)],
+    source
+  );
+
+  return { from, ownAddress, plan };
 }

@@ -1,22 +1,14 @@
 import { format } from "date-fns";
 
+import { escapeHtml, quotedContextHtml } from "../../shared/mail-html";
+import type { MessageBodyContent } from "./message-body";
 import type { MessageDetail } from "./types";
-
-function escapeHtml(value: string) {
-  return value.replaceAll(
-    /[&<>"']/gu,
-    (character) => `&#${character.charCodeAt(0)};`
-  );
-}
 
 /**
  * Prints one message through a throwaway iframe: a plain header block, then the
- * rendered HTML body (copied from the reader's sanitized frame) or the text.
+ * same sanitized body or text the reader displays.
  */
-export function printMessage(
-  message: MessageDetail,
-  renderedHtml: string | null
-) {
+export function printMessage(message: MessageDetail, body: MessageBodyContent) {
   const rows = [
     [
       "From",
@@ -41,10 +33,6 @@ export function printMessage(
     </table>
     <hr style="border:0;border-top:1px solid #ddd;margin:0 0 16px">`;
 
-  const body =
-    renderedHtml ??
-    `<pre style="font:14px/1.6 system-ui,sans-serif;white-space:pre-wrap;margin:0">${escapeHtml(message.bodyText ?? message.preview ?? "")}</pre>`;
-
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText =
@@ -60,8 +48,34 @@ export function printMessage(
 
   document_.open();
   document_.write(
-    `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(message.subject)}</title></head><body style="margin:24px">${header}${body}</body></html>`
+    body.format === "document"
+      ? body.value
+      : "<!doctype html><html><head><meta charset=utf-8></head><body></body></html>"
   );
+
+  if (body.format === "html") {
+    document_.body.innerHTML =
+      body.value +
+      quotedContextHtml(
+        message.hasSeparateHtmlQuote ? message.quotedText : null
+      );
+  }
+
+  if (body.format === "text") {
+    const pre = document_.createElement("pre");
+    pre.style.cssText =
+      "font:14px/1.6 system-ui,sans-serif;white-space:pre-wrap;margin:0";
+    pre.textContent = message.quotedText
+      ? [message.bodyText && body.value, message.quotedText]
+          .filter(Boolean)
+          .join("\n\n")
+      : body.value;
+    document_.body.appendChild(pre);
+  }
+
+  document_.title = message.subject;
+  document_.body.style.margin = "24px";
+  document_.body.insertAdjacentHTML("afterbegin", header);
   document_.close();
   const cleanup = () => window.setTimeout(() => frame.remove(), 1000);
   frame.contentWindow?.addEventListener("afterprint", cleanup, { once: true });
@@ -70,23 +84,4 @@ export function printMessage(
     frame.contentWindow?.focus();
     frame.contentWindow?.print();
   }, 250);
-}
-
-/** The reader's sanitized HTML body for a message, if it rendered as HTML. */
-export function renderedMessageHtml(messageId: string) {
-  const frame = document.querySelector<HTMLIFrameElement>(
-    `[data-message-id="${CSS.escape(messageId)}"] iframe`
-  );
-
-  const document_ = frame?.contentDocument;
-
-  if (!document_?.body) return null;
-
-  // Keep the email's own stylesheets; the body's contents leave out its
-  // fit-to-pane scaling, which is on the body element itself.
-  const styles = [...document_.querySelectorAll("style")]
-    .map((style) => style.outerHTML)
-    .join("");
-
-  return styles + document_.body.innerHTML;
 }

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { MAX_IMPORT_MESSAGE_BYTES } from "../../shared/mail-import.ts";
 import { jsonValue, readJson } from "./json.ts";
 import type { JsonValue } from "./json.ts";
-import { bootstrapAdmin } from "./mail-flow-helpers.ts";
+import { bootstrapAdmin, drainInbound } from "./mail-flow-helpers.ts";
 import { env, hooks, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
 
 useFreshWorkspace();
@@ -82,7 +82,8 @@ type ImportOptions = {
   direction?: string;
 };
 
-function importRequest(
+/** An import request, for the Worker over HTTP or (hooks.fetchAndWait) from inside it. */
+function importMessageRequest(
   auth: { cookie?: string; token?: string },
   mailboxId: string,
   raw: BodyInit,
@@ -114,7 +115,16 @@ function importRequest(
 
   if (auth.token) headers.set("authorization", `Bearer ${auth.token}`);
 
-  return worker.fetch(new Request(url, { method: "POST", headers, body: raw }));
+  return new Request(url, { method: "POST", headers, body: raw });
+}
+
+function importRequest(
+  auth: { cookie?: string; token?: string },
+  mailboxId: string,
+  raw: BodyInit,
+  options: ImportOptions
+) {
+  return worker.fetch(importMessageRequest(auth, mailboxId, raw, options));
 }
 
 async function imported(
@@ -149,7 +159,7 @@ async function api<S extends z.ZodType>(
   path: string,
   schema: S,
   init: { method?: string; json?: JsonValue } = {}
-): Promise<z.output<S>> {
+) {
   const headers = new Headers({ cookie, origin });
 
   if (init.json !== undefined) headers.set("content-type", "application/json");
@@ -316,7 +326,7 @@ describe("mail import", () => {
       adminMailboxId,
       message({
         id: "sent-1",
-        from: "Admin <admin@example.test>",
+        from: "Sales <sales@example.test>",
         to: "rosa@fernhollow.example",
         subject: "Invoice",
       }),
@@ -519,15 +529,25 @@ describe("mail import", () => {
       id: created.id,
     });
 
-    // The same message from another source (IMAP after Takeout).
+    // IMAP supplies the direction, so this copy can be recognized before staging its MIME.
+    const rawKeys = async () =>
+      (
+        await env.MAIL_STORAGE.list({
+          prefix: `mailboxes/${adminMailboxId}/raw/`,
+        })
+      ).objects.map((object) => object.key);
+
+    const before = new Set(await rawKeys());
+
     const elsewhere = await importRequest(
       { cookie: adminCookie },
       adminMailboxId,
       raw,
-      { sourceId: "imap:once" }
+      { sourceId: "imap:once", direction: "incoming" }
     );
 
     expect(elsewhere.status).toBe(200);
+    expect((await rawKeys()).filter((key) => !before.has(key))).toEqual([]);
     expect(await elsewhere.json()).toMatchObject({
       duplicate: true,
       id: created.id,
@@ -542,14 +562,314 @@ describe("mail import", () => {
     expect(required(row, "count(*) gives a row").count).toBe(1);
   });
 
-  it("refuses oversized and empty messages", async () => {
-    const tooBig = await importRequest(
+  it("leaves a conversation that was here already where it is", async () => {
+    const raw = message({ id: "live-1", subject: "Live thread" });
+    const delivery = `delivery_${crypto.randomUUID()}`;
+    const rawObjectKey = `test/${delivery}.eml`;
+    await env.MAIL_STORAGE.put(rawObjectKey, raw);
+    await mailbox(adminMailboxId).enqueueInbound({
+      id: delivery,
+      mailboxId: adminMailboxId,
+      rawObjectKey,
+      envelopeFrom: "rosa@fernhollow.example",
+      envelopeTo: "admin@example.test",
+      receivedAt: Date.now(),
+    });
+    await drainInbound(adminMailboxId);
+
+    // Backfill overlaps live delivery; the CLI gives both messages a thread key.
+    const thread = "mid:live-1@fernhollow.example";
+
+    const first = await imported({ cookie: adminCookie }, adminMailboxId, raw, {
+      sourceId: "mbox:live-1",
+      thread,
+    });
+
+    expect(first.duplicate).toBe(true);
+
+    // An older copy of a reply, filed in Trash where it came from.
+    const reply = await imported(
       { cookie: adminCookie },
       adminMailboxId,
-      new Uint8Array(MAX_IMPORT_MESSAGE_BYTES + 1),
+      message({
+        id: "live-2",
+        subject: "Re: Live thread",
+        inReplyTo: "live-1",
+      }),
+      { sourceId: "imap:live-2", placement: "trash", thread }
+    );
+
+    expect(reply.conversationId).toBe(first.conversationId);
+
+    const [row] = await hooks.mailboxRows(
+      adminMailboxId,
+      z.object({ mailbox_state: z.string() }),
+      "SELECT mailbox_state FROM conversations WHERE id = ?",
+      first.conversationId
+    );
+
+    expect(row).toEqual({ mailbox_state: "active" });
+  });
+
+  it("files a thread you started where its replies were, whichever comes first", async () => {
+    const sent = await imported(
+      { cookie: adminCookie },
+      adminMailboxId,
+      message({
+        id: "started-1",
+        from: "admin@example.test",
+        to: "rosa@fernhollow.example",
+        subject: "Started here",
+      }),
+      { sourceId: "mbox:started-1", placement: "sent", thread: "gm:started" }
+    );
+
+    await imported(
+      { cookie: adminCookie },
+      adminMailboxId,
+      message({
+        id: "started-2",
+        subject: "Re: Started here",
+        inReplyTo: "started-1",
+      }),
       {
-        sourceId: "mbox:big",
+        sourceId: "mbox:started-2",
+        placement: "archive",
+        thread: "gm:started",
       }
+    );
+
+    const [row] = await hooks.mailboxRows(
+      adminMailboxId,
+      z.object({ mailbox_state: z.string() }),
+      "SELECT mailbox_state FROM conversations WHERE id = ?",
+      sent.conversationId
+    );
+
+    expect(row).toEqual({ mailbox_state: "archive" });
+  });
+
+  it("imports only into addresses that keep mail", async () => {
+    const teamId = idRow.parse(
+      await env.DB.prepare("SELECT team_id AS id FROM mailboxes WHERE id = ?")
+        .bind(teamMailboxId)
+        .first()
+    ).id;
+
+    const { mailboxId: listId } = await api(
+      adminCookie,
+      "/api/admin/mailboxes",
+      z.looseObject({ mailboxId: z.string() }),
+      {
+        method: "POST",
+        json: {
+          address: "everyone@example.test",
+          displayName: "Everyone",
+          ownerUserId: null,
+          teamId,
+          delivery: "list",
+          listPosting: "anyone",
+        },
+      }
+    );
+
+    // A list's own mail would be read by no one.
+    const response = await importRequest(
+      { cookie: adminCookie },
+      listId,
+      message({ id: "to-list" }),
+      { sourceId: "mbox:to-list" }
+    );
+
+    expect(response.status).toBe(403);
+    await response.body?.cancel();
+  });
+
+  it("keeps both copies of mail sent to yourself", async () => {
+    const raw = message({
+      id: "to-myself",
+      from: "admin@example.test",
+      to: "admin@example.test",
+      subject: "Note to self",
+    });
+
+    const sent = await imported({ cookie: adminCookie }, adminMailboxId, raw, {
+      sourceId: "imap:sent:to-myself",
+      placement: "sent",
+      direction: "outgoing",
+    });
+
+    const received = await imported(
+      { cookie: adminCookie },
+      adminMailboxId,
+      raw,
+      {
+        sourceId: "imap:inbox:to-myself",
+        placement: "inbox",
+        direction: "incoming",
+      }
+    );
+
+    expect([sent.duplicate, received.duplicate]).toEqual([false, false]);
+    expect(received.id).not.toBe(sent.id);
+  });
+
+  it("reads an imported sent reply with its quote quoted once", async () => {
+    const sent = await imported(
+      { cookie: adminCookie },
+      adminMailboxId,
+      message({
+        id: "sent-reply",
+        from: "admin@example.test",
+        to: "rosa@fernhollow.example",
+        subject: "Re: Kiln",
+        body: [
+          "Thursday works.",
+          "",
+          "On Mon, Rosa wrote:",
+          "> When can you fire the kiln?",
+          "> > Last week's batch cracked.",
+        ].join("\r\n"),
+      }),
+      { sourceId: "imap:sent:reply", placement: "sent", direction: "outgoing" }
+    );
+
+    const { accessToken } = await mcpAccessToken(adminCookie, {
+      scope: "mail.read",
+      resource: `${origin}/jmap`,
+    });
+
+    const response = await worker.fetch(
+      new Request(`${origin}/jmap/api`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+          methodCalls: [
+            [
+              "Email/get",
+              {
+                accountId: adminMailboxId,
+                ids: [sent.id],
+                properties: ["bodyValues"],
+                fetchTextBodyValues: true,
+              },
+              "g",
+            ],
+          ],
+        }),
+      })
+    );
+
+    const body = jsonValue.parse(await response.json());
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    expect(body).toMatchObject({
+      methodResponses: [
+        [
+          "Email/get",
+          {
+            list: [
+              {
+                bodyValues: {
+                  text: {
+                    value: [
+                      "Thursday works.",
+                      "",
+                      "> On Mon, Rosa wrote:",
+                      "> When can you fire the kiln?",
+                      "> > Last week's batch cracked.",
+                    ].join("\n"),
+                  },
+                },
+              },
+            ],
+          },
+          "g",
+        ],
+      ],
+    });
+  });
+
+  it("keeps nothing of a copy it didn't store", async () => {
+    const raw = [
+      "From: Rosa Quill <rosa@fernhollow.example>",
+      "To: admin@example.test",
+      "Subject: Rich copy",
+      "Message-ID: <rich-copy@fernhollow.example>",
+      'Content-Type: multipart/alternative; boundary="b"',
+      "",
+      "--b",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Plain.",
+      "--b",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      "<p>Rich.</p>",
+      "--b--",
+      "",
+    ].join("\r\n");
+
+    await imported({ cookie: adminCookie }, adminMailboxId, raw, {
+      sourceId: "takeout:rich-copy",
+    });
+
+    // The same message from another source: a copy.
+    const copy = await imported({ cookie: adminCookie }, adminMailboxId, raw, {
+      sourceId: "imap:rich-copy",
+    });
+
+    expect(copy.duplicate).toBe(true);
+
+    const stored = async () => {
+      const bodies = (
+        await env.MAIL_STORAGE.list({
+          prefix: `mailboxes/${adminMailboxId}/messages/`,
+        })
+      ).objects
+        .map((object) => object.key)
+        .filter((key) => key.endsWith("/body.html"))
+        .toSorted();
+
+      const kept = await hooks.mailboxRows(
+        adminMailboxId,
+        z.object({ key: z.string() }),
+        "SELECT body_html_r2_key AS key FROM emails WHERE body_html_r2_key IS NOT NULL"
+      );
+
+      return { bodies, kept: kept.map((row) => row.key).toSorted() };
+    };
+
+    // The copy's body is queued for deletion, which the alarm works through.
+    let files = await stored();
+
+    for (
+      let wake = 0;
+      wake < 10 && files.bodies.length > files.kept.length;
+      wake += 1
+    ) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one wake at a time
+      await hooks.runAlarm(adminMailboxId);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      files = await stored();
+    }
+
+    expect(files.bodies).toEqual(files.kept);
+  });
+
+  it("refuses oversized and empty messages", async () => {
+    // Sent from inside the Worker: over a socket, the 413 it answers from
+    // Content-Length races the upload of the body it never reads.
+    const tooBig = await hooks.fetchAndWait(
+      importMessageRequest(
+        { cookie: adminCookie },
+        adminMailboxId,
+        new Uint8Array(MAX_IMPORT_MESSAGE_BYTES + 1),
+        { sourceId: "mbox:big" }
+      )
     );
 
     expect(tooBig.status).toBe(413);

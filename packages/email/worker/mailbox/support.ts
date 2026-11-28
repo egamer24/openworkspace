@@ -1,4 +1,7 @@
 /** Types, constants and helpers shared by MailboxDO (index.ts) and its modules. */
+import type { AiModel } from "@open-workspace/core/module";
+import { eq, sql } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import { z } from "zod";
 
@@ -8,13 +11,11 @@ import type { SenderBlock } from "../../shared/mail-feedback";
 import { headerValues } from "../../shared/mail-headers";
 import type { ImportPlacement } from "../../shared/mail-import";
 import { rawHeaderText } from "../mail/inbound";
-import {
-  customFolderPredicate,
-  folderAggregateJoinPredicate,
-  systemFolderPredicate,
-} from "./folder-model";
+import { customFolderPredicate, systemFolderPredicate } from "./folder-model";
 import type { MailboxState, SystemFolderType } from "./folder-model";
 import type { MailboxDO } from "./index";
+import type { searchDrafts } from "./mailbox-drafts";
+import type { SpamVerdict } from "./placement";
 import {
   conversations,
   emailReadStates,
@@ -53,6 +54,9 @@ export type MailboxDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 /** The change counter whose inbox counts D1 has (see `syncInboxCounts`). */
 export const COUNTS_VERSION_KEY = "inboxCountsVersion";
+
+/** The version web clients were last told (see `announce`). */
+export const WEB_VERSION_KEY = "webVersion";
 export const INBOUND_ALARM_BATCH_SIZE = 1;
 export const OBJECT_DELETION_ALARM_BATCH_SIZE = 100;
 export const MAX_RETRY_DELAY_MS = 60 * 60 * 1000;
@@ -70,8 +74,8 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type AutoReplyInput = Omit<
   AutoReplySettings,
-  "id" | "updatedBy" | "updatedAt"
->;
+  "id" | "updatedBy" | "updatedAt" | "enabled"
+> & { enabled?: boolean };
 
 /** Bounds one emptying or retention pass, so a huge Trash can't hold the object. */
 export const RETENTION_BATCH_SIZE = 100;
@@ -118,9 +122,7 @@ export const socketAttachmentSchema = z.object({
 export type MailboxSocketAttachment = z.output<typeof socketAttachmentSchema>;
 
 /** A session socket's attachment; null for other sockets (JMAP streams carry none). */
-export function socketAttachment(
-  socket: WebSocket
-): MailboxSocketAttachment | null {
+export function socketAttachment(socket: WebSocket) {
   const attachment = socketAttachmentSchema.safeParse(
     socket.deserializeAttachment()
   );
@@ -139,19 +141,6 @@ export function retryDelay(attempts: number) {
   );
 }
 
-/**
- * The folder a conversation is listed in, as the app names it: its custom
- * folder or Inbox while active, else Archive, Spam or Trash.
- */
-export function conversationFolder(place: {
-  mailboxState: MailboxState;
-  folderId: string | null;
-}) {
-  if (place.mailboxState !== "active") return place.mailboxState;
-
-  return place.folderId ?? "inbox";
-}
-
 /** Whether a delivery has been retried for as long as it may be. */
 export function isPastRetryAge(job: PendingInbound, now: number) {
   return now - job.receivedAt.getTime() >= MAX_INBOUND_RETRY_AGE_MS;
@@ -161,13 +150,12 @@ export function stringListJson(values: string[]) {
   return JSON.stringify([...new Set(values)]);
 }
 
+/** Only an explicit JMAP follow-up removes a submitted JMAP draft. */
+export type SendingDraft = { id: string; version: number; keep?: boolean };
+
 export type DraftInput = Omit<Draft, "userId" | "version" | "updatedAt">;
 
-/** A mailbox's settings in a backup: `backupSettings()` less its drafts. */
-export type MailboxBackupSettings = Omit<
-  ReturnType<MailboxDO["backupSettings"]>,
-  "drafts"
->;
+export type MailboxBackupSettings = ReturnType<MailboxDO["backupSettings"]>;
 
 export type SaveDraftResult =
   | { status: "saved"; draft: Draft }
@@ -184,19 +172,48 @@ export type ConversationCursorPosition = {
   emailId: string;
 };
 
+export const listEmailColumns = {
+  id: emails.id,
+  conversationId: emails.conversationId,
+  direction: emails.direction,
+  fromJson: emails.fromJson,
+  replyToJson: emails.replyToJson,
+  toJson: emails.toJson,
+  ccJson: emails.ccJson,
+  bccJson: emails.bccJson,
+  subject: emails.subject,
+  preview: emails.preview,
+  transportState: emails.transportState,
+  transportError: emails.transportError,
+  deliveryStatusJson: emails.deliveryStatusJson,
+  timelineAt: emails.timelineAt,
+  senderIntelJson: emails.senderIntelJson,
+};
+
+export type ListEmail = Pick<Email, keyof typeof listEmailColumns>;
+
 export type ConversationListItem = {
-  email: Email;
+  email: ListEmail;
+  searchMatch: { id: string; snippet: string; quoted: boolean } | null;
   messageCount: number;
   unreadCount: number;
   hasIncoming: boolean;
+  hasOutgoing: boolean;
+  mailboxState: MailboxState;
+  folderId: string | null;
   /** The person has a reply draft in this conversation. */
   hasDraft: boolean;
+  /**
+   * The names the conversation's senders gave, by lowercase address: your
+   * own reply names them by address only.
+   */
+  senderNames: Record<string, string>;
 };
 
 /** A page of a folder's list: conversations, or in Drafts the person's drafts. */
 export type ConversationPage = {
   items: ConversationListItem[];
-  drafts: Draft[];
+  drafts: ReturnType<typeof searchDrafts>["drafts"];
   next: ConversationCursorPosition | null;
   version: number;
 };
@@ -204,6 +221,8 @@ export type ConversationPage = {
 export type SubmitOutgoingResult = {
   outcome: "inserted" | "existing" | "conflict";
   email: Email;
+  /** A reply from Spam says its senders are not spam, as Not spam does. */
+  verdicts?: SpamVerdict[];
 };
 
 export type InboundDeliveryInput = {
@@ -217,16 +236,27 @@ export type InboundDeliveryInput = {
   receivedAt: number;
 };
 
-/** A message's ids in the mailbox it was backed up from. */
-export type ImportOriginal = { emailId: string; conversationId: string };
+/** Original mailbox identifiers and delivery metadata kept in a snapshot. */
+export type ImportOriginal = Pick<
+  Email,
+  | "envelopeTo"
+  | "listId"
+  | "listPostAddress"
+  | "transportState"
+  | "transportError"
+  | "deliveryStatusJson"
+> & { emailId: string; conversationId: string };
 
 export type ImportMessageInput = {
+  linkedFiles?: import("./model").StoredAttachment[];
   /** The import's delivery id: the message is stored as `inboundMessageId(importId)`. */
   importId: string;
   /** Where the route stored the raw message. */
   rawObjectKey: string;
   /** The mailbox's own address, which tells sent mail from received. */
   mailboxAddress: string;
+  /** Configured aliases when the source leaves direction unspecified. */
+  aliases: string[];
   /** When the message was received; the Date header (then now) without one. */
   receivedAt: number | null;
   placement: ImportPlacement;
@@ -285,24 +315,6 @@ export type MailFolder =
       sortOrder: number;
     };
 
-export type ConversationRow = {
-  email_id: string;
-  timeline_at: number;
-  message_count: number;
-  unread_count: number;
-  has_incoming: number;
-};
-
-export type ConversationSnapshotCountRow = {
-  message_count: number;
-  unread_count: number;
-};
-
-export type FolderCountRow = {
-  total_count: number;
-  unread_count: number;
-};
-
 export type FolderListRow = {
   id: string;
   name: string;
@@ -319,26 +331,10 @@ export type FolderCounts = {
 };
 
 export function folderMembership(folder: MailFolder) {
-  if (folder.kind === "custom") {
-    return {
-      predicate: `
-        c.folder_id = ?
-        and ${customFolderPredicate("c")}
-      `,
-      bindings: [folder.id],
-    };
-  }
-
-  return {
-    predicate: systemFolderPredicate(folder.systemType, "c"),
-    bindings: [],
-  };
+  return folder.kind === "custom"
+    ? sql`${eq(conversations.folderId, folder.id)} and ${sql.raw(customFolderPredicate("conversations"))}`
+    : sql.raw(systemFolderPredicate(folder.systemType, "conversations"));
 }
-
-export const FOLDER_AGGREGATE_JOIN_PREDICATE = folderAggregateJoinPredicate(
-  "folder",
-  "conversation"
-);
 
 export type TransportUpdate = {
   state: Email["transportState"];
@@ -371,17 +367,11 @@ export const LIKE_ESCAPE = (value: string) =>
   value.replaceAll(/[\\%_]/gu, (char) => `\\${char}`);
 
 /** SQL predicate on a lowercased address expression for a block pattern. */
-export function blockPatternPredicate(expression: string, pattern: string) {
-  if (!pattern.startsWith("@")) {
-    return { sql: `${expression} = ?`, bindings: [pattern] };
-  }
-
+export function blockPatternPredicate(expression: SQL, pattern: string) {
+  if (!pattern.startsWith("@")) return eq(expression, pattern);
   const domain = LIKE_ESCAPE(pattern.slice(1));
 
-  return {
-    sql: `(${expression} like ? escape '\\' or ${expression} like ? escape '\\')`,
-    bindings: [`%@${domain}`, `%.${domain}`],
-  };
+  return sql`(${expression} like ${`%@${domain}`} escape '\\' or ${expression} like ${`%.${domain}`} escape '\\')`;
 }
 
 /**
@@ -392,13 +382,35 @@ export type MailboxContext = {
   db: MailboxDatabase;
   state: DurableObjectState;
   env: Env;
-  /** Tells open clients (realtime, JMAP) the mailbox changed. */
-  publishUpdate: () => void;
-  announceJmapState: (push?: boolean) => void;
+  /**
+   * The one way a change is announced. It always moves the JMAP state and
+   * tells JMAP streams; `web` (default) also moves the version web
+   * clients compare their data with, writes the inbox counts to D1 and
+   * tells open apps; `push` (default) also tells push subscribers.
+   * `delivered` says new mail arrived, which JMAP clients hear of as an
+   * EmailDelivery change. Settles once D1 has the counts (at once
+   * without `web`).
+   */
+  announce: (options?: {
+    web?: boolean;
+    push?: boolean;
+    delivered?: boolean;
+    /** False when only the D1 version needs advancing. */
+    inboxChanged?: boolean;
+  }) => Promise<void>;
   scheduleAlarm: (at: number) => Promise<void>;
   scheduleRetention: () => void;
   getEmail: (id: string) => Email | null;
   resolveParent: (inReplyTo: string[], references: string[]) => Email | null;
   /** Participant suggestions are read again after a change. */
   forgetParticipants: () => void;
+  getEmailByMessageId: (messageIdHeader: string) => Email | null;
+  /** The AI model that classifies incoming mail; tests replace it. */
+  classificationModel: () => Promise<AiModel | null>;
+  /** When an unfinished delivery is tried again; the alarm keeps it. */
+  noteAttemptAlarm: (at: number) => void;
+  /** The change counter web clients compare their data with: moved only by an announcement they hear. */
+  version: () => number;
+  /** Messages being handed to Email Sending now; one send each at a time. */
+  sending: Set<string>;
 };

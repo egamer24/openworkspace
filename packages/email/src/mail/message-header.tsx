@@ -73,7 +73,9 @@ export function SenderLine({
   own,
   onCollapse,
 }: {
-  message: MessageDetail;
+  /** A message, or the list row's sender while the message loads. */
+  message: Pick<MessageDetail, "fromAddress"> &
+    Partial<Pick<MessageDetail, "security" | "sender">>;
   sender: string;
   own: boolean;
   onCollapse?: () => void;

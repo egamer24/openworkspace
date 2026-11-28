@@ -58,41 +58,53 @@ export function spamhausErrorCode(code: string) {
     : null;
 }
 
-function interpret(
-  zone: "zen" | "dbl",
-  target: string,
-  answer: DnsAnswer
-): Omit<SpamhausCheck, "status"> & { status: SpamhausCheck["status"] } {
+function interpret(zone: "zen" | "dbl", target: string, answer: DnsAnswer) {
   if (answer.status === "nxdomain") {
-    return { status: "ok", listings: [], error: null };
+    return { status: "ok", listings: [], error: null } satisfies SpamhausCheck;
   }
 
   if (answer.status !== "ok") {
-    return { status: answer.status, listings: [], error: null };
+    return {
+      status: answer.status,
+      listings: [],
+      error: null,
+    } satisfies SpamhausCheck;
   }
 
   const error = answer.records.map(spamhausErrorCode).find(Boolean) ?? null;
 
-  if (error) return { status: "error", listings: [], error };
+  if (error) {
+    return { status: "error", listings: [], error } satisfies SpamhausCheck;
+  }
 
-  const listings = answer.records.flatMap((code): SpamhausListing[] => {
+  const listings = answer.records.flatMap<SpamhausListing>((code) => {
     if (zone === "zen") {
       const known = zenCodes.get(code);
 
-      return known ? [{ zone, target, code, ...known }] : [];
+      return known
+        ? [{ zone, target, code, ...known } satisfies SpamhausListing]
+        : [];
     }
 
     const list = dblCodes.get(code);
 
     return list
-      ? [{ zone, target, code, list: `DBL ${list}`, severity: "abuse" }]
+      ? [
+          {
+            zone,
+            target,
+            code,
+            list: `DBL ${list}`,
+            severity: "abuse",
+          } satisfies SpamhausListing,
+        ]
       : [];
   });
 
-  return { status: "ok", listings, error: null };
+  return { status: "ok", listings, error: null } satisfies SpamhausCheck;
 }
 
-function merge(checks: SpamhausCheck[]): SpamhausCheck {
+function merge(checks: SpamhausCheck[]) {
   const failed = checks.find((check) => check.status !== "ok");
 
   return {
@@ -104,7 +116,7 @@ function merge(checks: SpamhausCheck[]): SpamhausCheck {
           : "ok",
     listings: checks.flatMap((check) => check.listings),
     error: checks.map((check) => check.error).find(Boolean) ?? null,
-  };
+  } satisfies SpamhausCheck;
 }
 
 export async function checkSpamhaus(input: {
@@ -112,7 +124,7 @@ export async function checkSpamhaus(input: {
   key: string;
   ip: string | null;
   domains: string[];
-}): Promise<SpamhausResult> {
+}) {
   const { ip } = input;
 
   const zen = ip
@@ -140,5 +152,5 @@ export async function checkSpamhaus(input: {
   return {
     zen: zenResult,
     dbl: { ...merge(dblResults), domains: input.domains },
-  };
+  } satisfies SpamhausResult;
 }

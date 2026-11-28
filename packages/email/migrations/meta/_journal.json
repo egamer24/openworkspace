@@ -19,15 +19,8 @@
     {
       "idx": 2,
       "version": "6",
-      "when": 1794610158581,
-      "tag": "0002_signatures",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "6",
-      "when": 1794702289637,
-      "tag": "0003_mail_archive",
+      "when": 1795144622538,
+      "tag": "0002_after_0_4_2",
       "breakpoints": true
     }
   ]

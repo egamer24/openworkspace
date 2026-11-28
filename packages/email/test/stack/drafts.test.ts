@@ -1,13 +1,27 @@
 import { describe, expect, it } from "bun:test";
 
 import { required } from "@open-workspace/core/shared";
-import type { saveDraftSchema } from "@open-workspace/email/worker/mail/schemas.ts";
+import {
+  MCP_TEST_ORIGIN as origin,
+  mcpAccessToken,
+} from "@open-workspace/core/testing";
+import { inboundMessageId } from "@open-workspace/email/worker/mail/inbound.ts";
+import type {
+  saveDraftSchema,
+  composeSchema,
+  replySchema,
+} from "@open-workspace/email/worker/mail/schemas.ts";
 import { draftFileKey } from "@open-workspace/email/worker/mail/uploads.ts";
 import { z } from "zod";
 
-import { bootstrapAdmin, firstMailboxId } from "./mail-flow-helpers.ts";
+import { args, jmap } from "./jmap-helpers.ts";
+import {
+  bootstrapAdmin,
+  drainInbound,
+  firstMailboxId,
+} from "./mail-flow-helpers.ts";
 import { runAlarmUntil } from "./mailbox-helpers.ts";
-import { env, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
+import { env, hooks, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
 
 useFreshWorkspace();
 
@@ -107,6 +121,144 @@ const listBody = z.object({
 });
 
 describe("server-side drafts", () => {
+  it("places download links for large inline images only where their src is used", async () => {
+    const { cookie, mailboxId } = await signIn();
+    const body = "x".repeat(4 * 1024 * 1024);
+
+    const attachments = await Promise.all(
+      ["photo", "extra"].map(async (name) => ({
+        uploadId: await uploadFile(
+          cookie,
+          mailboxId,
+          `${name}.png`,
+          "image/png",
+          body
+        ),
+        disposition: "inline",
+        contentId: `${name}@example.net`,
+      }))
+    );
+
+    const response = await mailApi(cookie, "/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: crypto.randomUUID(),
+        mailboxId,
+        to: ["friend@example.net"],
+        subject: "Photos",
+        bodyText: "Photos",
+        bodyHtml:
+          '<p>Before<img src = cid:photo@example.net>After</p><img src="https://example.net/other.png" data-src="cid:extra@example.net">',
+        attachments,
+      }),
+    });
+
+    expect(response.status).toBe(201);
+
+    const { messageId } = z
+      .object({ messageId: z.string() })
+      .parse(await response.json());
+
+    const message = await mailbox(mailboxId).getEmail(messageId);
+
+    const key = required(
+      message?.bodyHtmlR2Key,
+      "the sent message has an HTML body"
+    );
+
+    const object = required(
+      await env.MAIL_STORAGE.get(key),
+      "the HTML is stored"
+    );
+
+    const html = await object.text();
+    expect(html).toMatch(/Before<a href="[^"]+">photo\.png<\/a>After/u);
+    expect(html).toContain('<img src="https://example.net/other.png"');
+    expect(html).toMatch(/<li><a href="[^"]+">extra\.png<\/a><\/li>/u);
+    expect(html.match(/>photo\.png<\/a>/gu)).toHaveLength(1);
+  });
+
+  it("shows the positioned file by name in the draft list, search and JMAP text", async () => {
+    const { cookie, mailboxId } = await signIn();
+    const draftId = `drf_${crypto.randomUUID()}`;
+
+    const uploadId = await uploadFile(
+      cookie,
+      mailboxId,
+      "agenda.pdf",
+      "application/pdf",
+      "PDF"
+    );
+
+    const saved = await mailApi(
+      cookie,
+      `/drafts/${draftId}?mailboxId=${mailboxId}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          expectedVersion: 0,
+          kind: "compose",
+          bodyText: `See [[openworkspace-attachment:${uploadId}]] before Friday`,
+          attachments: [
+            {
+              assetId: crypto.randomUUID(),
+              uploadId,
+              disposition: "attachment",
+            },
+          ],
+        }),
+      }
+    );
+
+    expect(saved.status).toBe(200);
+    const text = "See agenda.pdf before Friday";
+
+    const web = await mailApi(
+      cookie,
+      `/conversations?mailboxId=${mailboxId}&folder=drafts&search=agenda`
+    );
+
+    expect(await web.json()).toMatchObject({
+      conversations: [{ draftId, preview: text }],
+    });
+
+    const { accessToken } = await mcpAccessToken(cookie, {
+      resource: `${origin}/jmap`,
+      scope: "mail.read",
+    });
+
+    const [get, search] = await jmap(accessToken, [
+      [
+        "Email/get",
+        {
+          accountId: mailboxId,
+          ids: [draftId],
+          properties: ["bodyValues", "preview"],
+          fetchTextBodyValues: true,
+        },
+        "g",
+      ],
+      [
+        "Email/query",
+        {
+          accountId: mailboxId,
+          filter: { inMailbox: "drafts", text: "agenda" },
+        },
+        "q",
+      ],
+    ]);
+
+    expect(args(get).list).toMatchObject([
+      { preview: text, bodyValues: { text: { value: text } } },
+    ]);
+    expect(args(search).ids).toContain(draftId);
+    await mailApi(
+      cookie,
+      `/drafts/${draftId}?mailboxId=${mailboxId}&version=1`,
+      { method: "DELETE" }
+    );
+  });
+
   it("saves with version checks, and the message sent from it deletes it", async () => {
     const { cookie, mailboxId } = await signIn();
     const draftId = `drf_${crypto.randomUUID()}`;
@@ -147,10 +299,31 @@ describe("server-side drafts", () => {
     expect(created.status).toBe(200);
     expect(draftBody.parse(await created.json()).draft.version).toBe(1);
 
+    // An autosave tells only JMAP: the version web clients compare with
+    // stays, so the next read mark still looks like their own change.
+    const webVersion = async () =>
+      (await mailbox(mailboxId).setReadStates(await adminId(), [])).version;
+
+    const before = await webVersion();
     const updated = await save(1, "Second");
 
     expect(updated.status).toBe(200);
     expect(draftBody.parse(await updated.json()).draft.version).toBe(2);
+    expect(await webVersion()).toBe(before);
+
+    const readDraft = () =>
+      mailApi(cookie, `/drafts/${draftId}?mailboxId=${mailboxId}`);
+
+    expect(
+      draftBody.parse(await (await readDraft()).json()).draft
+    ).toMatchObject({
+      id: draftId,
+      subject: "Second",
+      version: 2,
+    });
+    const replay = await save(1, "Second");
+    expect(replay.status).toBe(200);
+    expect(draftBody.parse(await replay.json()).draft.version).toBe(2);
 
     // A window still at version 1 is told, with what is saved now.
     const stale = await save(1, "Stale");
@@ -171,24 +344,45 @@ describe("server-side drafts", () => {
     // Drafts are keyed by their author.
     expect(await mailbox(mailboxId).listDrafts("usr_someone_else")).toEqual([]);
 
-    const sent = await worker.fetch(
-      new Request("http://example.test/api/mail/messages", {
+    const requestId = crypto.randomUUID();
+
+    const send = (draftVersion?: number) =>
+      mailApi(cookie, "/messages", {
         method: "POST",
-        headers: { cookie, "content-type": "application/json" },
         body: JSON.stringify({
-          requestId: crypto.randomUUID(),
+          requestId,
           draftId,
+          draftVersion,
           mailboxId,
           to: ["friend@example.net"],
           subject: "Second",
           bodyText: "Half a thought",
         }),
-      })
-    );
+      });
 
+    expect((await send()).status).toBe(400);
+    expect((await send(1)).status).toBe(409);
+    expect(
+      (
+        await mailApi(
+          cookie,
+          `/drafts/${draftId}?mailboxId=${mailboxId}&version=1`,
+          { method: "DELETE" }
+        )
+      ).status
+    ).toBe(409);
+    expect(await list()).toEqual([
+      expect.objectContaining({ id: draftId, version: 2 }),
+    ]);
+
+    const sent = await send(2);
     expect(sent.status).toBe(201);
-    await sent.json();
+    const retry = await send(2);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual(await sent.json());
     expect(await list()).toEqual([]);
+
+    expect((await readDraft()).status).toBe(404);
 
     // A save still in flight from before the send can't bring it back.
     const late = await save(2, "Late");
@@ -212,6 +406,60 @@ describe("server-side drafts", () => {
     expect(discarded.status).toBe(200);
     await discarded.json();
     expect(await list()).toEqual([]);
+  });
+
+  it("submits a file-only message and a file-only reply", async () => {
+    const { cookie, mailboxId } = await signIn();
+
+    const send = (
+      path: string,
+      fields:
+        | Omit<z.input<typeof composeSchema>, "mailboxId" | "requestId">
+        | Omit<z.input<typeof replySchema>, "mailboxId" | "requestId">
+    ) =>
+      mailApi(cookie, path, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: crypto.randomUUID(),
+          mailboxId,
+          ...fields,
+        }),
+      });
+
+    const compose = {
+      to: ["friend@example.net"],
+      subject: "Files",
+      bodyText: "",
+    };
+
+    expect((await send("/messages", compose)).status).toBe(400);
+
+    const upload = () =>
+      uploadFile(cookie, mailboxId, "notes.txt", "text/plain", "my notes");
+
+    const sent = await send("/messages", {
+      ...compose,
+      attachments: [{ uploadId: await upload() }],
+    });
+
+    expect(sent.status).toBe(201);
+
+    const result = z.object({
+      messageId: z.string(),
+      transportState: z.literal("submitted"),
+    });
+
+    const { messageId } = result.parse(await sent.json());
+    const path = `/messages/${messageId}/replies`;
+    expect((await send(path, { mode: "continue" })).status).toBe(400);
+
+    const reply = await send(path, {
+      mode: "continue",
+      attachments: [{ uploadId: await upload() }],
+    });
+
+    expect(reply.status).toBe(201);
+    result.parse(await reply.json());
   });
 
   it("keeps attachments and inline images outside the expiring uploads until sent or discarded", async () => {
@@ -379,6 +627,7 @@ describe("server-side drafts", () => {
       body: JSON.stringify({
         requestId: crypto.randomUUID(),
         draftId,
+        draftVersion: 2,
         mailboxId,
         to: ["friend@example.net"],
         subject: "With files",
@@ -487,9 +736,24 @@ describe("server-side drafts", () => {
     const second = `drf_${crypto.randomUUID()}`;
     const compose = `drf_${crypto.randomUUID()}`;
 
+    expect((await reply(first, "Or Wednesday")).status).toBe(200);
+    const simultaneous = await reply(second, "Thursday works too");
+    expect(simultaneous.status).toBe(409);
+    expect(await simultaneous.json()).toMatchObject({
+      error: { code: "DRAFT_CHANGED" },
+      draft: { id: first, version: 1, bodyText: "Or Wednesday" },
+    });
+
+    // The editor can still replace a reply after an explicit discard.
+    const discardedFirst = await mailApi(
+      cookie,
+      `/drafts/${first}?mailboxId=${mailboxId}&version=1`,
+      { method: "DELETE" }
+    );
+
+    expect(discardedFirst.status).toBe(200);
+
     for (const response of [
-      await reply(first, "Or Wednesday"),
-      // Replying to the conversation again replaces the first reply draft.
       await reply(second, "Thursday works too"),
       await save(compose, {
         kind: "compose",
@@ -508,6 +772,24 @@ describe("server-side drafts", () => {
         (draft) => draft.id
       )
     ).toEqual([compose, second]);
+
+    const path = `/conversations/${sent.conversationId}?mailboxId=${mailboxId}`;
+    expect(await (await mailApi(cookie, path)).json()).toMatchObject({
+      replyDraft: { id: second, bodyText: "Thursday works too", version: 1 },
+    });
+
+    const { accessToken } = await mcpAccessToken(cookie, {
+      scope: "mail.read",
+    });
+
+    const readOnly = await worker.fetch(
+      new Request(`http://example.test/api/mail${path}`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+      })
+    );
+
+    expect(readOnly.status).toBe(200);
+    expect(await readOnly.json()).toMatchObject({ replyDraft: null });
 
     const { folders } = z
       .object({
@@ -557,6 +839,7 @@ describe("server-side drafts", () => {
       expect.objectContaining({
         conversationId: compose,
         draftId: compose,
+        draftVersion: 1,
         draft: true,
         subject: "Report",
         preview: "Numbers attached soon",
@@ -648,7 +931,10 @@ describe("server-side drafts", () => {
             bodyText: "Hi",
             bodyHtml: `<p>Hi</p><p><img src="cid:${logo}"></p>`,
             editorHtml,
-            storedImages: [{ ownerId: userId, contentId: logo }],
+            storedImages: [
+              { ownerId: userId, contentId: "removed@openworkspace.local" },
+              { ownerId: userId, contentId: logo },
+            ],
           }),
         }
       );
@@ -675,6 +961,8 @@ describe("server-side drafts", () => {
 
     const { uploadId } = required(copy, "the draft keeps the image");
 
+    expect(await save(0)).toEqual([copy]);
+
     // Saving again reuses the copy it holds.
     expect(await save(1)).toEqual([expect.objectContaining({ uploadId })]);
 
@@ -695,5 +983,266 @@ describe("server-side drafts", () => {
 
     expect(discarded.status).toBe(200);
     await discarded.json();
+  });
+
+  it("searches the whole draft but returns only its preview to the folder", async () => {
+    const { cookie, mailboxId } = await signIn();
+    const id = `drf_${crypto.randomUUID()}`;
+    const path = `/drafts/${id}?mailboxId=${mailboxId}`;
+    const bodyText = `${"A paragraph in a project update. ".repeat(375)}Отчёт`;
+
+    const save = await mailApi(cookie, path, {
+      method: "PUT",
+      body: JSON.stringify({
+        expectedVersion: 0,
+        kind: "compose",
+        subject: "Weekly update",
+        bcc: ["billing@acme.test"],
+        bodyText,
+        bodyHtml: `<p>${bodyText}</p>`,
+        editorHtml: `<p>${bodyText}</p>`,
+      }),
+    });
+
+    expect(save.status).toBe(200);
+
+    const page = await mailbox(mailboxId).listConversations(
+      await adminId(),
+      "drafts",
+      25,
+      null,
+      "ОТЧЁТ"
+    );
+
+    const byBcc = await mailApi(
+      cookie,
+      `/conversations?${new URLSearchParams({
+        mailboxId,
+        folder: "drafts",
+        search: "billing@acme.test",
+      })}`
+    );
+
+    expect(byBcc.status).toBe(200);
+    expect(await byBcc.json()).toMatchObject({
+      conversations: [{ id, conversationLabel: "billing@acme.test" }],
+    });
+
+    expect(page?.drafts).toHaveLength(1);
+    const row = page?.drafts[0];
+    expect(row).toMatchObject({
+      id,
+      version: 1,
+      preview: bodyText.slice(0, 200),
+    });
+
+    for (const key of ["bodyText", "bodyHtml", "editorHtml", "attachments"]) {
+      expect(row).not.toHaveProperty(key);
+    }
+
+    expect((await mailApi(cookie, path, { method: "DELETE" })).status).toBe(
+      200
+    );
+  });
+
+  it("pages matching drafts across equal timestamps and skipped rows", async () => {
+    const { cookie, mailboxId } = await signIn();
+    const userId = await adminId();
+    const ids = ["a", "b", "c", "d"].map((suffix) => `drf_invoice_${suffix}`);
+
+    await Promise.all(
+      ids.map((id) =>
+        hooks.mailboxSql(
+          mailboxId,
+          `insert into drafts (user_id, id, kind, to_json, cc_json, bcc_json,
+          subject, body_text, version, updated_at)
+       values (?, ?, 'compose', '["anna@example.test"]', '[]', '[]', ?, '', 1, 1000)`,
+          userId,
+          id,
+          id === ids[2] ? "Reminder" : "April invoice"
+        )
+      )
+    );
+
+    async function page(cursor?: string) {
+      const params = new URLSearchParams({
+        mailboxId,
+        folder: "drafts",
+        limit: "2",
+        search: "anna inv",
+      });
+
+      if (cursor) params.set("cursor", cursor);
+
+      const response = await mailApi(cookie, `/conversations?${params}`);
+      expect(response.status).toBe(200);
+
+      return z
+        .object({
+          conversations: z.array(z.object({ id: z.string() })),
+          nextCursor: z.string().nullable(),
+        })
+        .parse(await response.json());
+    }
+
+    const first = await page();
+
+    expect(first.conversations.map((draft) => draft.id)).toEqual([
+      ids[3],
+      ids[1],
+    ]);
+
+    const last = await page(
+      required(first.nextCursor, "one more invoice matches")
+    );
+
+    expect(last.conversations.map((draft) => draft.id)).toEqual([ids[0]]);
+    expect(last.nextCursor).toBeNull();
+    await hooks.mailboxSql(
+      mailboxId,
+      "delete from drafts where user_id = ? and id in (select value from json_each(?))",
+      userId,
+      JSON.stringify(ids)
+    );
+  });
+
+  it("keeps a saved reply editable after its original is permanently deleted", async () => {
+    const { cookie, mailboxId } = await signIn();
+    const box = mailbox(mailboxId);
+    const id = "msg_draft_original";
+    const conversationId = "conv_draft_original";
+    await box.insertEmail({
+      id,
+      conversationId,
+      direction: "incoming",
+      transportState: "received",
+      timelineAt: new Date(),
+      fromJson: [{ address: "rosa@example.net", name: null }],
+    });
+    const path = `/drafts/drf_${crypto.randomUUID()}?mailboxId=${mailboxId}`;
+
+    const content = {
+      to: ["rosa@example.net"],
+      subject: "Re: Schedule",
+      bodyText: "Friday works.",
+    };
+
+    const save = await mailApi(cookie, path, {
+      method: "PUT",
+      body: JSON.stringify({
+        ...content,
+        expectedVersion: 0,
+        kind: "reply",
+        sourceEmailId: id,
+        conversationId,
+        replyMode: "reply",
+      }),
+    });
+
+    expect(save.status).toBe(200);
+    await box.bulkUpdateConversations(
+      [conversationId],
+      "inbox",
+      { mailboxState: "trash" },
+      { userId: await adminId(), trustSenders: false }
+    );
+
+    const removed = await mailApi(
+      cookie,
+      `/conversations/bulk?mailboxId=${mailboxId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          type: "delete_permanently",
+          conversationIds: [conversationId],
+        }),
+      }
+    );
+
+    expect(await removed.json()).toMatchObject({ updatedCount: 1 });
+    expect(await (await mailApi(cookie, path)).json()).toMatchObject({
+      draft: {
+        ...content,
+        kind: "compose",
+        sourceEmailId: null,
+        conversationId: null,
+        replyMode: null,
+        version: 2,
+      },
+    });
+
+    const edited = await mailApi(cookie, path, {
+      method: "PUT",
+      body: JSON.stringify({
+        ...content,
+        kind: "compose",
+        expectedVersion: 2,
+        bodyText: "Monday also works.",
+      }),
+    });
+
+    expect(edited.status).toBe(200);
+  });
+
+  it("restores a reply draft onto the copy of its message already here", async () => {
+    const { mailboxId } = await signIn();
+    const delivery = `delivery_${crypto.randomUUID()}`;
+    await env.MAIL_STORAGE.put(
+      `test/${delivery}.eml`,
+      [
+        "From: Rosa Quill <rosa@fernhollow.example>",
+        "To: admin@example.test",
+        "Subject: Kiln schedule",
+        "Message-ID: <kiln-schedule@fernhollow.example>",
+        "",
+        "Friday?",
+        "",
+      ].join("\r\n")
+    );
+    await mailbox(mailboxId).enqueueInbound({
+      id: delivery,
+      mailboxId,
+      rawObjectKey: `test/${delivery}.eml`,
+      envelopeFrom: "rosa@fernhollow.example",
+      envelopeTo: "admin@example.test",
+      receivedAt: Date.now(),
+    });
+    await drainInbound(mailboxId);
+
+    const owner = await adminId();
+    const draftId = `drf_${crypto.randomUUID()}`;
+
+    // The backup's copy of the message was a duplicate (same Message-ID), so
+    // neither its old id nor a restored one is here.
+    await mailbox(mailboxId).restoreDraft(
+      owner,
+      {
+        id: draftId,
+        kind: "reply",
+        sourceEmailId: "msg_from_another_mailbox",
+        forwardedAttachmentIds: null,
+        conversationId: "conv_from_another_mailbox",
+        replyMode: "reply",
+        to: ["rosa@fernhollow.example"],
+        cc: [],
+        bcc: [],
+        replyTo: null,
+        subject: "Re: Kiln schedule",
+        bodyText: "Friday works.",
+        bodyHtml: null,
+        editorHtml: null,
+        attachments: [],
+      },
+      { id: null, messageId: "<kiln-schedule@fernhollow.example>" }
+    );
+
+    const restored = (await mailbox(mailboxId).listDrafts(owner)).find(
+      (draft) => draft.id === draftId
+    );
+
+    expect(restored).toMatchObject({
+      kind: "reply",
+      sourceEmailId: inboundMessageId(delivery),
+    });
   });
 });

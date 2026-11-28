@@ -16,7 +16,7 @@ useFreshWorkspace();
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function incoming(conversationId: string): NewEmail {
+function incoming(conversationId: string) {
   return {
     id: `msg_${conversationId}`,
     conversationId,
@@ -26,7 +26,7 @@ function incoming(conversationId: string): NewEmail {
     subject: `Subject ${conversationId}`,
     timelineAt: new Date(),
     transportState: "received",
-  };
+  } satisfies NewEmail;
 }
 
 /** A fresh mailbox holding one conversation per `[id, state]`. */
@@ -71,7 +71,12 @@ function move(
   from: string,
   state: MailboxState
 ) {
-  return mailbox.bulkUpdateConversations(ids, from, { mailboxState: state });
+  return mailbox.bulkUpdateConversations(
+    ids,
+    from,
+    { mailboxState: state },
+    { userId: "usr_mover", trustSenders: true }
+  );
 }
 
 describe("moving into Spam", () => {
@@ -111,10 +116,11 @@ describe("emptyFolder", () => {
   it("deletes Trash in batches of 100 and leaves Spam alone", async () => {
     const trash = Array.from(
       { length: 101 },
-      (_, index): [string, MailboxState] => [
-        `conv_trash_${String(index).padStart(3, "0")}`,
-        "trash",
-      ]
+      (_, index) =>
+        [`conv_trash_${String(index).padStart(3, "0")}`, "trash"] satisfies [
+          string,
+          MailboxState,
+        ]
     );
 
     const { mailboxId, mailbox } = await seeded([
@@ -123,18 +129,15 @@ describe("emptyFolder", () => {
       ["conv_inbox", "active"],
     ]);
 
-    expect(await mailbox.emptyFolder("trash")).toEqual({
-      deleted: 100,
-      remaining: 1,
-    });
-    expect(await mailbox.emptyFolder("trash")).toEqual({
-      deleted: 1,
-      remaining: 0,
-    });
+    const first = await mailbox.emptyFolder("trash");
+    const second = await mailbox.emptyFolder("trash");
+
+    expect([first.deletedIds.length, first.remaining]).toEqual([100, 1]);
+    expect([second.deletedIds.length, second.remaining]).toEqual([1, 0]);
     expect(await remainingIds(mailboxId)).toEqual(["conv_inbox", "conv_spam"]);
 
     expect(await mailbox.emptyFolder("spam")).toEqual({
-      deleted: 1,
+      deletedIds: ["conv_spam"],
       remaining: 0,
     });
     expect(await remainingIds(mailboxId)).toEqual(["conv_inbox"]);

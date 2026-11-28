@@ -143,13 +143,17 @@ describe("mailbox realtime", () => {
       ]
     );
 
+    await expect(
+      stub.pushDestination("msg_realtime_read", session.userId)
+    ).resolves.toEqual({
+      folder: "inbox",
+      conversationId: "conv_realtime_read",
+    });
+
     const { socket, version: openedAt } = await openRealtime(mailboxId, cookie);
     await expect(
-      stub.shouldSuppressPush("msg_realtime_read", session.userId)
-    ).resolves.toBe(true);
-    await expect(
-      stub.shouldSuppressPush("msg_realtime_read", session.userId)
-    ).resolves.toBe(true);
+      stub.pushDestination("msg_realtime_read", session.userId)
+    ).resolves.toBeNull();
 
     const nextEvent = new Promise<string>((resolve) => {
       socket.addEventListener(
@@ -219,8 +223,8 @@ describe("mailbox realtime", () => {
     socket.close(1000, "Test complete");
     await closed;
     await expect(
-      stub.shouldSuppressPush("msg_realtime_read", session.userId)
-    ).resolves.toBe(true);
+      stub.pushDestination("msg_realtime_read", session.userId)
+    ).resolves.toBeNull();
   });
 
   it("rejects a cross-origin WebSocket request", async () => {

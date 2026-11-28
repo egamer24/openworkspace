@@ -7,11 +7,14 @@ import { ConversationList } from "./conversation-list";
 import { FolderManager } from "./folder-manager";
 import { AppBar } from "./mail-app-bar";
 import { MobileDock } from "./mail-dock";
+import { CONVERSATION_LIST_ID } from "./mail-focus";
 import type { MailRoute } from "./mail-location";
 import { NavTree } from "./mail-nav";
 import { NavRail } from "./mail-nav-rail";
 import { PaneSplitter, useListWidth } from "./pane-splitter";
 import { ReaderPane } from "./reader-pane";
+import { ComposerLeaveChecks } from "./use-composer-navigation";
+import type { MailController } from "./use-mail-controller";
 import { useMailController } from "./use-mail-controller";
 
 const ComposeWindow = lazy(async () => {
@@ -27,16 +30,25 @@ const ComposeWindow = lazy(async () => {
  * it is one pane at a time with a bottom dock of every folder.
  */
 /** The list pane's width, as the CSS variable the layout reads. */
-function listWidthStyle(
-  width: number
-): CSSProperties & Record<"--mail-list-w", string> {
-  return {
+function listWidthStyle(width: number) {
+  const style: CSSProperties & Record<"--mail-list-w", string> = {
     "--mail-list-w": `clamp(20rem, ${width}px, calc(100% - 26.625rem))`,
   };
+
+  return style;
 }
 
 export function MailShell({ route }: { route: MailRoute }) {
-  const mail = useMailController(route, { listWithConversation: true });
+  const mail = useMailController(route);
+
+  return (
+    <ComposerLeaveChecks value={mail.registerComposerLeaveCheck}>
+      <MailLayout mail={mail} />
+    </ComposerLeaveChecks>
+  );
+}
+
+function MailLayout({ mail }: { mail: MailController }) {
   /** Folder settings opened from the phone's dock. */
   const [managingFolders, setManagingFolders] = useState(false);
   const reading = Boolean(mail.conversationId);
@@ -46,7 +58,9 @@ export function MailShell({ route }: { route: MailRoute }) {
   return (
     <div className="bg-background text-foreground flex h-dvh min-h-0 flex-col gap-1.5 overflow-hidden p-2 pt-1 text-[13px] lg:gap-2 lg:p-2.5 lg:pt-1.5">
       <AppBar mail={mail} />
-      {mail.mailbox ? <AutoReplyBanner mailbox={mail.mailbox} /> : null}
+      {mail.mailbox?.kind === "personal" && (
+        <AutoReplyBanner mailbox={mail.mailbox} />
+      )}
 
       <div className="flex min-h-0 flex-1 gap-2.5">
         <aside
@@ -68,9 +82,12 @@ export function MailShell({ route }: { route: MailRoute }) {
           className="flex min-w-0 flex-1"
         >
           <section
+            id={CONVERSATION_LIST_ID}
+            // Focus lands here when an action leaves no row to take it.
+            tabIndex={-1}
             aria-label="Conversation list"
             className={cn(
-              "mail-pane min-w-0 flex-col overflow-hidden lg:flex lg:w-(--mail-list-w) lg:shrink-0",
+              "mail-pane min-w-0 flex-col overflow-hidden outline-none lg:flex lg:w-(--mail-list-w) lg:shrink-0",
               reading ? "hidden" : "flex flex-1 lg:flex-none"
             )}
           >
@@ -114,7 +131,7 @@ export function MailShell({ route }: { route: MailRoute }) {
         />
       )}
 
-      {mail.composeOpen && mail.mailbox && mail.composer && (
+      {mail.mailbox && mail.composer && (
         <Suspense fallback={null}>
           <ComposeWindow
             key={mail.composer.draftId}
@@ -122,7 +139,7 @@ export function MailShell({ route }: { route: MailRoute }) {
             forwardedMessage={mail.composer.forwarded}
             draft={mail.composer.draft}
             draftId={mail.composer.draftId}
-            onSaved={mail.composerSaved}
+            discarded={mail.composerDiscarded}
             onClose={mail.closeComposer}
           />
         </Suspense>

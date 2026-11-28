@@ -14,7 +14,7 @@ import {
   hirelineHtml,
 } from "./demo-html";
 import type { EmailAiClassification, MailAddress } from "./model";
-import type { NewEmail, NewFolder } from "./schema";
+import type { NewEmail } from "./schema";
 
 type DemoInput = {
   id: string;
@@ -336,10 +336,7 @@ function demoRawMime(input: DemoInput, now: number) {
   ].join("\r\n");
 }
 
-function demoSenderIntel(
-  input: DemoInput,
-  checkedAt: number
-): SenderIntel | null {
+function demoSenderIntel(input: DemoInput, checkedAt: number) {
   const { checks } = input;
   const intel = checks?.intel;
 
@@ -403,7 +400,7 @@ function demoSenderIntel(
     bimi: intel.bimi
       ? { domain: fromDomain, status: "ok", reason: null }
       : null,
-  };
+  } satisfies SenderIntel;
 }
 
 /** The domain of a demo address; every one has one. */
@@ -411,7 +408,7 @@ function demoDomain(address: string) {
   return required(address.split("@")[1], `${address} has a domain`);
 }
 
-function email(input: DemoInput, now: number): NewEmail {
+function email(input: DemoInput, now: number) {
   const timelineAt = new Date(now - input.ageMs);
   const outgoing = input.direction === "outgoing";
 
@@ -476,9 +473,9 @@ function email(input: DemoInput, now: number): NewEmail {
 const sam = { address: "sam@demo.example", name: "Sam Brooks" };
 const support = { address: "support@demo.example", name: "Customer care" };
 
-function demoInputs(mailboxId: string): DemoInput[] {
+function demoInputs(mailboxId: string) {
   if (mailboxId === "mbx_demo_personal") {
-    return [
+    const personalInputs: DemoInput[] = [
       {
         id: "msg_demo_01",
         conversationId: "conv_demo_launch",
@@ -1030,10 +1027,12 @@ function demoInputs(mailboxId: string): DemoInput[] {
         },
       },
     ];
+
+    return personalInputs;
   }
 
   if (mailboxId === "mbx_demo_support") {
-    return [
+    const supportInputs: DemoInput[] = [
       {
         id: "msg_demo_08",
         conversationId: "conv_demo_customer1",
@@ -1198,6 +1197,8 @@ function demoInputs(mailboxId: string): DemoInput[] {
         },
       },
     ];
+
+    return supportInputs;
   }
 
   return [];
@@ -1253,10 +1254,7 @@ export function demoMailboxSenders(mailboxId: string, now = Date.now()) {
   return [];
 }
 
-export function demoMailboxEmails(
-  mailboxId: string,
-  now = Date.now()
-): NewEmail[] {
+export function demoMailboxEmails(mailboxId: string, now = Date.now()) {
   return demoInputs(mailboxId).map((input) => email(input, now));
 }
 
@@ -1298,7 +1296,7 @@ export function demoMailboxObjects(mailboxId: string, now = Date.now()) {
   ]);
 }
 
-export function demoMailboxFolders(mailboxId: string): NewFolder[] {
+export function demoMailboxFolders(mailboxId: string) {
   if (mailboxId !== "mbx_demo_personal") return [];
 
   return [

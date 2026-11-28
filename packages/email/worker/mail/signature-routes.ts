@@ -2,12 +2,12 @@ import {
   apiError,
   can,
   createDb,
-  mailboxes,
   oauthScope,
   requirePermission,
   zValidator,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";

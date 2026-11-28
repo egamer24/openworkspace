@@ -2,10 +2,10 @@ import {
   apiError,
   mayManageAddress,
   createDb,
-  mailboxes,
   requireAuth,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
+import { mailboxes } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";

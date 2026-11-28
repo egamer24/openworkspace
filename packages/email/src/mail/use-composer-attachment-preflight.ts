@@ -3,78 +3,40 @@ import { useDebouncedValue, responseJson } from "@open-workspace/core/ui";
 import { useEffect, useEffectEvent } from "react";
 
 import type { ReplyActionMode } from "../../shared/mail";
+import type { StoredImageRef } from "../../shared/rich-content";
 import { mailApi } from "../lib/mail-api";
 import type { ComposerAsset, ComposerSession } from "./composer-session";
 
-const textEncoder = new TextEncoder();
-
-export type PreflightContext =
+export type PreflightContext = {
+  mailboxId: string;
+  bodyText: string;
+  bodyHtml?: string;
+  storedImages: StoredImageRef[];
+} & (
   | {
       kind: "compose";
-      mailboxId: string;
       subject: string;
-      bodyText: string;
-      bodyHtml?: string;
     }
   | {
       kind: "forward";
-      mailboxId: string;
+      forwardedAttachmentIds?: string[];
       sourceEmailId: string;
-      bodyText: string;
-      bodyHtml?: string;
     }
   | {
       kind: "reply";
-      mailboxId: string;
       sourceEmailId: string;
       mode: ReplyActionMode;
       cc: string[];
       bcc: string[];
-      bodyText: string;
-      bodyHtml?: string;
-    };
-
-function byteLength(value: string | undefined) {
-  return value ? textEncoder.encode(value).byteLength : 0;
-}
-
-function preflightContextSignature(context: PreflightContext) {
-  const content = [
-    byteLength(context.bodyText),
-    byteLength(context.bodyText.trimEnd()),
-    byteLength(context.bodyHtml),
-  ];
-
-  if (context.kind === "compose") {
-    return [
-      "compose",
-      context.mailboxId,
-      byteLength(context.subject.trim()),
-      ...content,
-    ];
-  }
-
-  if (context.kind === "forward") {
-    return ["forward", context.mailboxId, context.sourceEmailId, ...content];
-  }
-
-  return [
-    "reply",
-    context.mailboxId,
-    context.sourceEmailId,
-    context.mode,
-    context.cc,
-    context.bcc,
-    ...content,
-  ];
-}
+    }
+);
 
 function composerPlanKey(
   context: PreflightContext,
   assets: readonly ComposerAsset[]
 ) {
   return JSON.stringify([
-    preflightContextSignature(context),
+    context,
     assets.map((asset) => [
       asset.id,
       asset.uploadId,
@@ -121,13 +83,8 @@ export async function resolveComposerAttachmentPlan(
   signal?: AbortSignal
 ) {
   const planKey = composerPlanKey(context, assets);
-  session.beginPlan(planKey);
 
-  if (!assets.length) {
-    session.resolvePlan(planKey, []);
-
-    return;
-  }
+  if (!session.beginPlan(planKey)) return;
 
   try {
     const result = await preflightComposerAttachments(context, assets, signal);
@@ -136,7 +93,8 @@ export async function resolveComposerAttachmentPlan(
       planKey,
       assets.flatMap((asset) =>
         asset.uploadId && linkedUploadIds.has(asset.uploadId) ? [asset.id] : []
-      )
+      ),
+      new Set(result.linkedForwardedIds)
     );
   } catch (error) {
     if (!signal?.aborted) session.failPlan(planKey);
@@ -154,12 +112,17 @@ export function useComposerAttachmentPreflight(
   assets: readonly ComposerAsset[],
   active = true
 ) {
-  const requestKey = composerPlanKey(context, assets);
+  const hasAttachments =
+    assets.length > 0 ||
+    (context.kind === "forward" &&
+      context.forwardedAttachmentIds?.length !== 0);
+
+  const requestKey = hasAttachments ? composerPlanKey(context, assets) : "";
   const debouncedRequestKey = useDebouncedValue(requestKey, 750);
 
   // Reads this render's context and assets, which requestKey names.
   const resolvePlan = useEffectEvent((signal: AbortSignal) => {
-    if (!assets.length || assets.some((asset) => !asset.uploadId)) return;
+    if (!hasAttachments || assets.some((asset) => !asset.uploadId)) return;
     void resolveComposerAttachmentPlan(session, context, assets, signal).catch(
       () => {
         // Background preflight is advisory. Final submission reports failures.
@@ -171,8 +134,8 @@ export function useComposerAttachmentPreflight(
     if (!active) return;
     session.beginPlan(requestKey);
 
-    if (!assets.length) session.resolvePlan(requestKey, []);
-  }, [active, assets.length, requestKey, session]);
+    if (!hasAttachments) session.resolvePlan(requestKey, [], new Set());
+  }, [active, hasAttachments, requestKey, session]);
 
   useEffect(() => {
     if (!active || requestKey !== debouncedRequestKey) return;
