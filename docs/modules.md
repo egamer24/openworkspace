@@ -64,13 +64,13 @@ events) goes in the module's `shared/` folder and imports only
 
 ```ts
 // modules/notes/alchemy.ts
-export function Notes(): WorkspaceModuleInfra {
+export function Notes() {
   return {
     name: NOTES_MODULE, // "notes", never changed
     server: { entry: join(import.meta.dirname, "index.ts") },
     migrations: join(import.meta.dirname, "migrations"),
     client: { entry: join(import.meta.dirname, "src", "client.tsx") },
-  };
+  } satisfies WorkspaceModuleInfra;
 }
 ```
 
@@ -80,21 +80,23 @@ Import core only through these entry points. Anything else in core can change
 in any release. Each entry file links to the types' doc comments, which are the
 reference.
 
-| Entry                                                                       | Where it runs | What's in it                                                                                                           |
-| --------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| [`@open-workspace/core/alchemy`](../packages/core/alchemy/index.ts)         | Deploy        | `OpenWorkspace`, `WorkspaceModuleInfra`, `OidcClient`, `SamlApp`, `Webhook`, and their types                           |
-| [`@open-workspace/core/module`](../packages/core/worker/module-api.ts)      | Worker        | `WorkspaceModule`, auth and permission middleware, the database and core's tables, MCP and webhook helpers, AI helpers |
-| [`@open-workspace/core/shared`](../packages/core/shared/index.ts)           | Both          | Permission and webhook event types, email address helpers, `invariant`, `required`                                     |
-| [`@open-workspace/core/ui`](../packages/core/src/ui.ts)                     | Browser       | `ClientModule`, UI components, admin panel layout, `AppSwitcher`, `useAuth`, the API client                            |
-| [`@open-workspace/core/dev`](../packages/core/dev/stack.ts)                 | Local         | `devWorkspaceStack`, `demoSeed`                                                                                        |
-| [`@open-workspace/core/testing`](../packages/core/testing/index.ts)         | `bun test`    | `testWorkspaceStack`, `deployTestStack`, `useFreshWorkspace`, MCP token helpers                                        |
-| [`@open-workspace/core/testing/worker`](../packages/core/testing/worker.ts) | Test Worker   | `testWorker` and test hooks                                                                                            |
-| [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`                                                                                          |
+| Entry                                                                       | Where it runs | What's in it                                                                                                                 |
+| --------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| [`@open-workspace/core/alchemy`](../packages/core/alchemy/index.ts)         | Deploy        | `OpenWorkspace`, `WorkspaceModuleInfra`, `OidcClient`, `SamlApp`, `Webhook`, and their types                                 |
+| [`@open-workspace/core/module`](../packages/core/worker/module-api.ts)      | Worker        | `WorkspaceModule`, auth and permission middleware, the database, MCP and webhook helpers, AI helpers                         |
+| [`@open-workspace/core/schema`](../packages/core/worker/db/schema.ts)       | Worker, tools | Core's tables (`users`, `teams`, `mailboxes`, `mailboxAccess`…), for a module's schema and queries; loads in drizzle-kit too |
+| [`@open-workspace/core/shared`](../packages/core/shared/index.ts)           | Both          | Permission and webhook event types, email address helpers, `invariant`, `required`                                           |
+| [`@open-workspace/core/ui`](../packages/core/src/ui.ts)                     | Browser       | `ClientModule`, UI components, admin panel layout, `AppSwitcher`, `useAuth`, the API client                                  |
+| [`@open-workspace/core/dev`](../packages/core/dev/stack.ts)                 | Local         | `devWorkspaceStack`, `demoSeed`                                                                                              |
+| [`@open-workspace/core/testing`](../packages/core/testing/index.ts)         | `bun test`    | `testWorkspaceStack`, `deployTestStack`, `useFreshWorkspace`, MCP token helpers                                              |
+| [`@open-workspace/core/testing/worker`](../packages/core/testing/worker.ts) | Test Worker   | `testWorker` and test hooks                                                                                                  |
+| [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`                                                                                                |
 
 ## Tables and migrations
 
 Your tables live in the workspace's D1 database, next to core's, and can
-reference core's tables such as `users.id`. Declare them with Drizzle and
+reference core's tables such as `users.id` (import them from
+`@open-workspace/core/schema`). Declare them with Drizzle and
 generate migrations with `drizzle-kit generate`. Read and write with
 `createDb(c.env.DB)`.
 
@@ -141,7 +143,8 @@ const ownNotes = new Hono<AppEnv>()
 - An address delivers as `inbox` (its own mailbox), `list` (a team's mailing
   list), `alias` (into the mailbox `aliasOf`) or `forward` (to the outside
   addresses `forwardTo`), and an inbox may be its domain's `catchAll`.
-  `hooks.mailboxSaved` runs after an address is created or changed, and
+  `hooks.mailboxSaved` runs after an address is created or changed (its
+  delivery, name, team or members, as the `mailbox.*` webhooks say), and
   `hooks.mailboxDeleted` after one is deleted. Deleting a mailbox deletes its
   aliases first, so both run for each of them.
 - Don't write `mailboxes` yourself. `createMailboxAddress` and
@@ -161,8 +164,7 @@ const ownNotes = new Hono<AppEnv>()
   disabled person keeps their rows in `mailboxAccess`) and remove what no
   longer holds. `mailboxAccess` lists only mailboxes: for an alias into a
   team's mailing list, check the person's `teamMembership` of its team
-  instead, or only make aliases into mailboxes. Pass the hook's `defer` to
-  `deleteMailboxAddress`.
+  instead, or only make aliases into mailboxes.
 - Register MCP tools through `tool(scope)`, and implement them by calling your
   own routes through `api`, so a token only sees what its scopes allow.
 - Declare webhook events once in `shared/`, on both the server and client
@@ -187,6 +189,9 @@ backup: {
     snapshot.writeLines("notes", page.map((note) => ({ id: note.id, title: note.title, body: note.body })));
     return page.length === 500 ? page.at(-1).id : null;
   },
+  // What the routes that write a line's data require: core skips the line
+  // for a sign-in without it.
+  restoreScopes: () => ["notes.write"],
   // One line back from `import backup`: add it unless it exists.
   async restore(c, { folder, line, object }) {
     const note = noteLineSchema.parse(line);
@@ -213,7 +218,12 @@ backup: {
 
 `import backup` restores core's data first, then sends each line of the
 module's part to `restore` in order, with the bytes of the object it names,
-in a request of an administrator. Add what is missing and leave what exists:
+in a request of an administrator, if it holds what `restoreScopes(item)`
+names (a permission's scope needs that permission, which an administrator's
+session holds; any other scope binds only an app's token). Name the scopes of
+the routes that write the same data, so a restore does no more than the
+module's own API would; a line refused is reported as skipped, and sent again
+by the next run. Add what is missing and leave what exists:
 a restore runs again after a failure, and into workspaces that still have
 most of their data.
 

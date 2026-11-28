@@ -20,7 +20,7 @@ const docFile = /^docs\/([^/]+)\.md$/u;
  * Where a link written in docs/*.md goes on the site, or `undefined` to keep
  * it as written (absolute URLs, same-page anchors, site paths).
  */
-export function siteHref(href: string, repoRoot: string): string | undefined {
+export function siteHref(href: string, repoRoot: string) {
   const kept =
     href === "" ||
     href.startsWith("#") ||
@@ -47,7 +47,7 @@ export function siteHref(href: string, repoRoot: string): string | undefined {
   return `${repository}/${kind}/${branch}/${target.replace(/\/$/u, "")}${hash}`;
 }
 
-export function docsMarkdown(repoRoot: string): HastPlugins {
+export function docsMarkdown(repoRoot: string) {
   return [
     {
       name: "docs-links",
@@ -106,5 +106,5 @@ export function docsMarkdown(repoRoot: string): HastPlugins {
         },
       };
     },
-  ];
+  ] satisfies HastPlugins;
 }

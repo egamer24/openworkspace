@@ -5,6 +5,7 @@ import sitemap from "@astrojs/sitemap";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "astro/config";
 
+import { agentPages } from "./src/integrations/agent-pages.ts";
 import { pagefind } from "./src/integrations/pagefind.ts";
 import { codeBlocks } from "./src/markdown/code-blocks.ts";
 import { codeThemes } from "./src/markdown/code-themes.ts";
@@ -19,6 +20,7 @@ export default defineConfig({
   // auto-trailing-slash handling serves without a trailing slash.
   build: { format: "file" },
   trailingSlash: "never",
+  prefetch: { prefetchAll: true, defaultStrategy: "hover" },
   // The landing page's markup is hand-wrapped, and some of its spacing lives
   // in the line breaks between inline elements. Astro 7's default `"jsx"`
   // whitespace rules would drop them.
@@ -28,9 +30,9 @@ export default defineConfig({
   integrations: [
     sitemap({
       filter: (page) => !page.endsWith("/404"),
-      lastmod: new Date(),
     }),
     pagefind(),
+    agentPages(),
   ],
   markdown: {
     processor: satteri({ hastPlugins: docsMarkdown(repoRoot) }),

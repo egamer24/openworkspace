@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { AstroIntegration } from "astro";
 import { close, createIndex } from "pagefind";
 
-export function pagefind(): AstroIntegration {
+export function pagefind() {
   return {
     name: "docs-pagefind",
     hooks: {
@@ -35,5 +35,5 @@ export function pagefind(): AstroIntegration {
         logger.info(`Indexed ${indexed.page_count} docs pages for search.`);
       },
     },
-  };
+  } satisfies AstroIntegration;
 }

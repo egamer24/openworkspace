@@ -42,6 +42,10 @@ with attachments, import existing messages (`Email/import`), and get push
 updates. A few things work differently from other servers:
 
 - Moving a message moves its whole conversation.
+- Folders work like labels inside the Inbox, as in the web app: a message in
+  a folder is in Inbox and that folder, and sent mail is in Sent and, when
+  its conversation is archived or in Spam, there too. Unread counts match
+  the web app's.
 - `Email/import` needs `mail.organize` and works only in your own mailboxes,
   like the [migration CLI](migration.md). A message imported before (same
   bytes or Message-ID) is `alreadyExists`.

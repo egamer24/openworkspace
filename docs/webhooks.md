@@ -8,14 +8,15 @@ workspace, such as a person joining or an email arriving.
 1. Open **Administration → Webhooks**. You need to be an administrator, or have
    the "Manage webhooks" permission.
 2. Enter the endpoint's URL and choose its events.
-3. For email events, choose which mailboxes to cover. You can pick only
-   mailboxes you can open yourself.
+3. For email events, select personal or shared inboxes you can access. For mail
+   routed through an alias, select the inbox that receives the message.
 4. Save, and copy the signing secret. It's shown only now, or when you rotate
    it.
 
 If the person who saved an endpoint loses access to one of its mailboxes, that
-mailbox's mail is skipped until someone who can open it saves the endpoint
-again.
+mailbox's mail is skipped. Someone with access to all its selected inboxes
+can open the endpoint and choose **Resume delivery with my access**. Future
+mail deliveries then use that person's access.
 
 Failed deliveries are retried up to five times.
 

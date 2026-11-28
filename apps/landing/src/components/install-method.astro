@@ -1,0 +1,57 @@
+---
+export const commands = {
+  sh: "curl -fsSL https://openworkspace.dev/install.sh | sh",
+  bun: "bun create @open-workspace",
+};
+
+type Props = { id: string };
+
+const { id } = Astro.props;
+---
+
+<div
+  class="install-method"
+  role="group"
+  aria-label="Installation method"
+  hidden
+>
+  {Object.entries(commands).map(([method, command]) => <label>
+    <input
+      type="radio"
+      name={`method-${id}`}
+      value={method}
+      data-command={command}
+      checked={method === "sh"}
+    />
+    <span>{method}</span>
+  </label>)}
+</div>
+
+<style>
+  .install-method:not([hidden]) {
+    display: inline-flex;
+    gap: 0.25rem;
+  }
+  label {
+    position: relative;
+    cursor: pointer;
+  }
+  input {
+    position: absolute;
+    opacity: 0;
+  }
+  span {
+    display: block;
+    padding: 0.15rem 0.55rem;
+    border-radius: 0.35rem;
+    font: 500 0.8125rem var(--mono);
+  }
+  input:checked + span {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px currentColor;
+  }
+  input:focus-visible + span {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+</style>

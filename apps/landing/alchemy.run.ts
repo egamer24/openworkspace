@@ -6,22 +6,28 @@ export default Alchemy.Stack(
   "OpenWorkspaceLanding",
   { providers: Cloudflare.providers(), state: Cloudflare.state() },
   Effect.gen(function* () {
-    // `astro build` writes the whole site, landing page and docs, to dist/,
-    // which deploys as an assets-only Worker served by Cloudflare's asset
-    // layer (404.html and _headers included). Alchemy's Astro resource would
-    // also deploy a Worker for server rendering; this site has none.
+    // Only page requests need format negotiation. The asset layer serves images, fonts and scripts directly.
     const site = yield* Cloudflare.Website.StaticSite("Landing", {
       command: "bun run build",
       outdir: "dist",
+      main: "./worker/index.ts",
       // The docs pages come from the repository's docs/, outside this
       // directory, so a docs change has to trigger a rebuild too.
       memo: { include: ["**/*", "../../docs/*.md"], lockfile: true },
       assets: {
+        runWorkerFirst: [
+          "/",
+          "/docs",
+          "/docs/*",
+          "/index.md",
+          "/docs.md",
+          "/404",
+          "/404.md",
+        ],
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "404-page",
       },
       domain: "openworkspace.dev",
-      dev: { command: "bun run dev" },
     });
 
     return { url: site.url };

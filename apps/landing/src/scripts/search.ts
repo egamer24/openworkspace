@@ -28,7 +28,7 @@ const maxSections = 3;
 
 let pagefind: Promise<Pagefind | undefined> | undefined;
 
-async function importPagefind(): Promise<Pagefind | undefined> {
+async function importPagefind() {
   try {
     // Pagefind's own module, which the build writes next to the pages.
     const module: Pagefind = await import(/* @vite-ignore */ indexUrl);
@@ -51,7 +51,7 @@ function pageUrl(url: string) {
 }
 
 /** An excerpt as nodes: its text, with Pagefind's <mark>s kept as marks. */
-function excerptNodes(html: string): Node[] {
+function excerptNodes(html: string) {
   const parsed = new DOMParser().parseFromString(html, "text/html");
 
   return [...parsed.body.childNodes].map((node) => {
@@ -67,7 +67,7 @@ function excerptNodes(html: string): Node[] {
   });
 }
 
-function flatten(data: PagefindData): (Result & { section: boolean })[] {
+function flatten(data: PagefindData) {
   const page = {
     url: pageUrl(data.url),
     title: data.meta.title ?? data.url,
@@ -94,7 +94,7 @@ function flatten(data: PagefindData): (Result & { section: boolean })[] {
   ];
 }
 
-function setUpSearch() {
+function setUpSearch(signal: AbortSignal) {
   const dialog = document.querySelector<HTMLDialogElement>("#search");
   const input = dialog?.querySelector<HTMLInputElement>("[data-search-input]");
   const list = dialog?.querySelector<HTMLUListElement>("[data-search-results]");
@@ -133,6 +133,7 @@ function setUpSearch() {
   };
 
   const render = (results: (Result & { section: boolean })[]) => {
+    list.inert = false;
     list.replaceChildren(
       ...results.map((result, index) => {
         const item = document.createElement("li");
@@ -180,7 +181,13 @@ function setUpSearch() {
       return;
     }
 
+    // Keep the previous results in place while the next query loads.
+    // They can be selected again once the results match the input.
+    list.inert = true;
+    input.removeAttribute("aria-activedescendant");
     const index = await loadPagefind();
+
+    if (input.value.trim() !== query) return;
 
     if (!index) {
       render([]);
@@ -198,6 +205,7 @@ function setUpSearch() {
       response.results.slice(0, maxPages).map((result) => result.data())
     );
 
+    if (input.value.trim() !== query) return;
     const results = pages.flatMap(flatten);
 
     render(results);
@@ -219,6 +227,8 @@ function setUpSearch() {
     void search();
   });
   input.addEventListener("keydown", (event) => {
+    if (list.inert) return;
+
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       setActive(active + (event.key === "ArrowDown" ? 1 : -1));
@@ -228,7 +238,7 @@ function setUpSearch() {
       if (current) {
         event.preventDefault();
         dialog.close();
-        location.assign(current.href);
+        current.click();
       }
     }
   });
@@ -242,24 +252,28 @@ function setUpSearch() {
     }
   });
 
-  document.addEventListener("keydown", (event) => {
-    const shortcut =
-      event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey);
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      const shortcut =
+        event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey);
 
-    const slash =
-      event.key === "/" &&
-      !(
-        event.target instanceof HTMLElement && event.target.isContentEditable
-      ) &&
-      !(event.target instanceof HTMLInputElement) &&
-      !(event.target instanceof HTMLTextAreaElement);
+      const slash =
+        event.key === "/" &&
+        !(
+          event.target instanceof HTMLElement && event.target.isContentEditable
+        ) &&
+        !(event.target instanceof HTMLInputElement) &&
+        !(event.target instanceof HTMLTextAreaElement);
 
-    if (!(shortcut || slash)) return;
-    event.preventDefault();
+      if (!(shortcut || slash)) return;
+      event.preventDefault();
 
-    if (dialog.open && shortcut) dialog.close();
-    else open();
-  });
+      if (dialog.open && shortcut) dialog.close();
+      else open();
+    },
+    { signal }
+  );
 
   // The shortcut as this platform writes it.
   if (/Mac|iPhone|iPad/u.test(navigator.platform)) {
@@ -269,6 +283,6 @@ function setUpSearch() {
   }
 }
 
-export function initSearch() {
-  setUpSearch();
+export function initSearch(signal: AbortSignal) {
+  setUpSearch(signal);
 }

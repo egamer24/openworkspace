@@ -64,8 +64,8 @@ export default Alchemy.Stack(
 - `retention`: how many days a conversation stays in Trash or Spam before it is
   deleted permanently, as `{ trash, spam }`. Spam defaults to 30 days. Trash,
   or a folder set to `null`, keeps mail until someone empties it. For example,
-  `Email({ retention: { trash: 30, spam: 14 } })`. Conversations already in
-  Trash or Spam when this ships count from the upgrade.
+  `Email({ retention: { trash: 30, spam: 14 } })`. Conversations put in Trash
+  or Spam before 0.5.0 stay until someone empties the folder.
 - `archive`: a write-once copy of every message the workspace receives and
   sends, locked for `{ years }` in a bucket of its own. Off by default. See
   [Mail archive](#mail-archive).
@@ -102,23 +102,21 @@ up where an interrupted run stopped. Each snapshot holds:
   webhooks and branding. Sessions, passkeys, tokens, client secrets and
   signing secrets are never in it, nor apps and webhooks declared in code.
 - `backups/<id>/email/<address>/*.jsonl`: one line per message with its place
-  (Inbox, Archive, Spam, Trash or Sent), custom folder, read state and
-  conversation; then a line for the address's settings (folders and their
-  order, rules, the auto-reply and whom it answered, AI sorting
-  instructions, blocked and trusted senders, the address's signature, and
-  each person's notification choice), one per draft, and one per image or
-  file a draft, the auto-reply or the signature holds.
+  (Inbox, Archive, Spam, Trash or Sent), custom folder, each person’s read state,
+  conversation and delivery status. Separate lines hold the mailbox settings
+  (folder order, rules, auto-reply and its recipients, AI sorting instructions,
+  blocked and trusted senders, signature and each person’s notification choice),
+  each draft, and the files used by drafts, auto-replies and signatures.
 - `backups/<id>/email/workspace/*.jsonl`: the workspace's blocked senders and
   each person's own signature, with its images. Other modules add folders of
   their own.
 - `backups/objects/<sha256>.<extension>`: each message (`.eml`), settings
   (`.json`) and file (`.bin`), stored once however many snapshots list it.
   Sent mail is the MIME kept when it was sent (see
-  [How sent mail is kept](#how-sent-mail-is-kept)), except that one which
-  sent large files as download links is rebuilt with those files attached,
-  so a restore still has them.
+  [How sent mail is kept](#how-sent-mail-is-kept)), with linked attachments stored separately in 8 MiB parts. Large draft files
+  use the same parts. Restore reassembles the original files in mail storage.
 - `backups/<id>/complete.json`: written last. A snapshot without it was still
-  being written, or failed, and may lack part of the data.
+  being written, or failed. The manifest records export errors and the affected items.
 
 Sessions, push subscriptions, delivery logs, unsubscribe attempts, spam
 reports and other state the workspace rebuilds or a device registers again
@@ -127,10 +125,10 @@ aren't kept.
 A mailbox remembers which messages are stored, so a snapshot reads and uploads
 only new mail: about 2,500 new messages an hour, and over 100,000 already
 stored ones. The first snapshot of a large workspace takes a while; later ones
-take minutes. The newest snapshot of each of the last `keepDays` days and of
-the last `keepWeeks` weeks is kept, and once a week objects no kept snapshot
-lists are deleted. A snapshot that hasn't finished a day and a half after it
-started is marked failed and deleted, so the next day's can start.
+take minutes. Each of the last `keepDays` days and `keepWeeks` weeks keeps
+its newest error-free snapshot, or its newest partial snapshot if all had
+errors. The latest snapshot and the last error-free one are always kept.
+Once a week objects no retained snapshot lists are deleted. If an unpublished snapshot makes no progress for 36 hours, it is marked failed so the next scheduled snapshot can start.
 
 **Administration → Backups** shows the latest snapshot, any problems, and
 **Run now**. Only administrators see it.
@@ -177,7 +175,14 @@ such a rule on the rest: an object written years ago is still in today's
 snapshot.
 
 A copy made while a snapshot is being written holds part of it; the next
-night completes it. Restore only snapshots with `complete.json`.
+night completes it. Restore checks the snapshot format (version 4) and refuses
+unfinished snapshots and snapshots with export errors by default. Before
+contacting the workspace, it checks the record count against the manifest and
+verifies that the referenced objects and attachment parts are present and match
+their hashes. Pass `--partial` to recover the
+available data. A record count mismatch gives a nonzero exit status. If a JSONL
+record is damaged, this mode reports its file and line number, continues with
+the remaining records, and exits with a nonzero status.
 
 ### Restore
 
@@ -189,14 +194,29 @@ bunx @open-workspace/create import backup backups/2026-03-10T041700.000Z \
   --workspace https://mail.acme.com
 ```
 
-It puts back what the workspace is missing and leaves what exists alone:
+Browser sign-in requests `admin.workspace`, `admin.people`, `admin.teams`,
+`admin.webhooks`, `admin.apps` and `admin.access`. When the destination
+has the Email module, the CLI also requests its mail restore scopes.
+The workspace checks the granted scopes and its administration rules for
+each part, including allowed mail domains and HTTPS webhook addresses.
+Mail asks what its own routes do: messages need `admin.import_mail`, as
+importing into any mailbox does; an address's folders, rules, auto-reply, AI
+instructions, sender choices and notification choices, and people's
+signatures, also `mail.organize`; drafts also `mail.send`; a team address's
+signature `admin.teams`; the workspace's blocked senders
+`admin.blocked_senders`. A line the sign-in can't restore is reported as
+skipped. It puts back what the workspace is missing and leaves what exists
+alone:
 
 1. The workspace: people, as invitations (passkeys can't be restored; send
-   each an invitation link from **Administration → People**), teams,
+   each an invitation link from **Administration → People**), each with
+   their primary address, or not at all when the workspace won't take it
+   (the run lists them), teams,
    addresses, single sign-on apps, webhooks, and the name and logo. Something
    that exists, by id or by its address, handle or entity id, is skipped.
-   Restored webhooks are off with a new secret, and restored OIDC apps have
-   no client secret: rotate them before turning them on.
+   Restored webhooks are off with a new secret. Restored confidential OIDC apps
+   are disabled. The CLI lists their names so you can rotate each client secret,
+   configure it in the application, and enable sign-in.
    Aliases come back with the inbox or list they point to, a catch-all
    unless its domain has one, and forwards with their destinations, which
    Cloudflare asks to confirm again if the account is new. A destination
@@ -208,10 +228,13 @@ It puts back what the workspace is missing and leaves what exists alone:
    same name), drafts, blocked senders (never the workspace's own mail
    domains) and signatures that aren't there, and
    an auto-reply, AI instructions or notification choice only where none is
-   set. People are matched by their primary address. A reply or forward draft
+   set. People are matched as the workspace part matches them: by id if
+   they are still here, else by their primary address. A reply or forward draft
    whose message isn't restored comes back as a new message.
 
-Run it again to retry what failed; what is there already is skipped.
+A team is restored once all its members are available. If the restore reports
+skipped records or failures, the command exits with code 1 and keeps its
+progress. Resolve the reported cause and rerun the same command to finish.
 Cloudflare also keeps 30 days of the database's history
 ([D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/))
 on the Workers Paid plan.
@@ -251,7 +274,9 @@ whoever asks, the Worker and API tokens included.
   `<year>/<month>/outgoing/<id>.eml`. Every message the workspace sends goes
   through the same step, auto-replies included: they aren't stored in the
   mailbox, so their copy is named `ar_<uuid>.eml` and keeps their
-  `Auto-Submitted` header.
+  `Auto-Submitted` header. Each resend has its own file. If the Worker stops
+  after Email Sending accepts an attempt but before its file is saved, the
+  journal reports the missing copy and retains the attempt for inspection.
 - An object is never overwritten, and carries its SHA-256 and the address's
   id in its metadata. Each message has a row in the `mail_archive_entries`
   table.

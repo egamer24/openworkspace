@@ -13,7 +13,7 @@ type ShikiTransformer = NonNullable<ShikiConfig["transformers"]>[number];
 const titleMeta = /(?:^|\s)title=(?:"([^"]*)"|'([^']*)'|(\S+))/u;
 
 /** The file name a fence's meta string gives, if any. */
-export function codeTitle(meta: string | undefined): string | undefined {
+export function codeTitle(meta: string | undefined) {
   const match = titleMeta.exec(meta ?? "");
   const title = match?.[1] ?? match?.[2] ?? match?.[3];
 

@@ -9,7 +9,7 @@ const storageKey = "openworkspace-theme";
 const system = matchMedia("(prefers-color-scheme: dark)");
 const schemeQuery = /\(prefers-color-scheme:\s*(light|dark)\)/gu;
 
-function stored(): Theme | undefined {
+function stored() {
   try {
     const value = localStorage.getItem(storageKey);
 
@@ -28,7 +28,7 @@ function store(theme: Theme | undefined) {
   }
 }
 
-function systemTheme(): Theme {
+function systemTheme() {
   return system.matches ? "dark" : "light";
 }
 
@@ -37,7 +37,7 @@ function syncPictures(theme: Theme, chosen: boolean) {
   const changed = new Set<HTMLPictureElement>();
 
   for (const source of document.querySelectorAll<HTMLSourceElement>(
-    "source[media*='prefers-color-scheme']"
+    "source[data-media], source[media*='prefers-color-scheme']"
   )) {
     source.dataset.media ??= source.media;
 
@@ -113,6 +113,7 @@ function onClick(event: MouseEvent) {
 /** Applies the theme and keeps it applied; layout.astro calls it once. */
 export function initTheme() {
   document.addEventListener("click", onClick);
+  document.addEventListener("astro:after-swap", apply);
   system.addEventListener("change", apply);
   // Another tab changed the theme.
   addEventListener("storage", (event) => {

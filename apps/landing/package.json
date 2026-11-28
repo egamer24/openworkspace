@@ -27,6 +27,8 @@
     "tailwindcss": "4.3.5"
   },
   "devDependencies": {
+    "node-html-markdown": "2.0.0",
+    "node-html-parser": "6.1.13",
     "typescript": "7.0.2"
   }
 }

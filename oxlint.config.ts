@@ -1,5 +1,6 @@
 import { defineConfig } from "oxlint";
 import core from "ultracite/oxlint/core";
+import landmines from "ultracite/oxlint/landmines";
 import playwright from "ultracite/oxlint/playwright";
 import react from "ultracite/oxlint/react";
 
@@ -24,9 +25,10 @@ const testFiles = [
 
 export default defineConfig({
   env: core.env,
-  extends: [core, react, playwright],
+  extends: [core, react, playwright, landmines],
   ignorePatterns: [...core.ignorePatterns, ...ignoredPaths],
   jsPlugins: [
+    ...landmines.jsPlugins,
     { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
     {
       name: "anti-slop-effect",
@@ -63,6 +65,12 @@ export default defineConfig({
     // left unoptimized.
 
     // ── Ultracite rules that don't fit this codebase ────────────────────
+    // Comments carry why the code is the way it is (JSDoc on every module
+    // and export); landmines would keep only SAFETY and WARNING lines.
+    "landmines-style/no-comments": "off",
+    // Tests live in each package's test/ (unit, stack, e2e), with their
+    // harnesses beside them, not next to the code they cover.
+    "landmines-structure/colocated-tests": "off",
     // Key order is meaningful: JSON and API output, UI field order, and
     // drizzle column order. Sorting would change behaviour.
     "eslint/sort-keys": "off",
@@ -224,6 +232,12 @@ export default defineConfig({
     "func-names": ["error", "always", { generators: "never" }],
   },
   overrides: [
+    {
+      // Playwright's suites are .spec.ts: bun test would pick up a .test.ts
+      // and run the browser tests itself.
+      files: ["**/test/e2e/**"],
+      rules: { "landmines-structure/test-file-names": "off" },
+    },
     {
       // The global Env is extended by declaration merging, one module at a
       // time, which only an (often empty) interface can do.

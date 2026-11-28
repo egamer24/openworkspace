@@ -40,7 +40,7 @@ const groups: readonly Group[] = [
         slug: "migration",
         label: "Migration",
         summary:
-          "Move people, teams and mail from Google Workspace, mbox files or IMAP, then switch your mail over.",
+          "Import people, teams and SSO apps from Entra ID, Okta, Keycloak, Google Workspace or CSV, and migrate mail with IMAP or mbox.",
       },
     ],
   },
@@ -108,7 +108,7 @@ export const editBase =
 const firstHeading = /^#\s+(.+)$/mu;
 
 /** The docs pages in sidebar order, grouped, from the files that exist. */
-export async function loadDocs(): Promise<readonly DocGroup[]> {
+export async function loadDocs() {
   const entries = await getCollection("docs");
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
 
@@ -148,6 +148,6 @@ export async function loadDocs(): Promise<readonly DocGroup[]> {
 }
 
 /** Every page in reading order, for prev/next links. */
-export function readingOrder(docGroups: readonly DocGroup[]): DocPage[] {
+export function readingOrder(docGroups: readonly DocGroup[]) {
   return docGroups.flatMap(({ pages }) => pages);
 }

@@ -108,6 +108,13 @@ or moving it to Inbox from the app or a mail app), it goes back into that
 conversation and the conversation returns to Inbox, unless that conversation
 is in Trash or Spam; then it stays on its own in Inbox.
 
+**Report spam** and blocking a sender (with existing mail) do the same: the
+reported or blocked messages go to Spam on their own, and your replies and
+other people's messages in the thread stay where they are. Moving a
+conversation into or out of Spam, in the app or a mail app, counts as
+reporting it or as **Not spam**: the classifier learns from it, here and in
+the rest of the workspace, and Not spam trusts the sender.
+
 ## Rules
 
 The **Rules** tab in **Folders & AI sorting** holds a mailbox's rules. You add,

@@ -4,7 +4,7 @@
 
 const wide = matchMedia("(min-width: 1024px)");
 
-function setUpDrawer() {
+function setUpDrawer(signal: AbortSignal) {
   const drawer = document.querySelector<HTMLDialogElement>("#docs-drawer");
   const openers = document.querySelectorAll<HTMLElement>("[data-drawer-open]");
 
@@ -36,9 +36,13 @@ function setUpDrawer() {
       drawer.close();
     }
   });
-  wide.addEventListener("change", () => {
-    if (wide.matches) drawer.close();
-  });
+  wide.addEventListener(
+    "change",
+    () => {
+      if (wide.matches) drawer.close();
+    },
+    { signal }
+  );
 }
 
 /**
@@ -46,7 +50,7 @@ function setUpDrawer() {
  * the page (below the sticky header), or the last one once the page is
  * scrolled to the bottom.
  */
-function setUpScrollSpy() {
+function setUpScrollSpy(signal: AbortSignal) {
   const links = [
     ...document.querySelectorAll<HTMLAnchorElement>("[data-toc-link]"),
   ];
@@ -100,8 +104,9 @@ function setUpScrollSpy() {
     if (frame === 0) frame = requestAnimationFrame(update);
   };
 
-  addEventListener("scroll", schedule, { passive: true });
-  addEventListener("resize", schedule);
+  addEventListener("scroll", schedule, { passive: true, signal });
+  addEventListener("resize", schedule, { signal });
+  signal.addEventListener("abort", () => cancelAnimationFrame(frame));
   update();
 }
 
@@ -137,8 +142,8 @@ function setUpCopyButtons() {
   }
 }
 
-export function initDocs() {
-  setUpDrawer();
-  setUpScrollSpy();
+export function initDocs(signal: AbortSignal) {
+  setUpDrawer(signal);
+  setUpScrollSpy(signal);
   setUpCopyButtons();
 }

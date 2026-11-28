@@ -45,6 +45,26 @@ const card =
   description={description}
   canonical={`https://openworkspace.dev${path}`}
 >
+  <Fragment slot="head"
+    >{slug && (
+      <script
+        is:inline
+        type="application/ld+json"
+        set:html={JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "TechArticle",
+          headline: title,
+          description,
+          url: new URL(path, Astro.site).href,
+          isPartOf: {
+            "@type": "WebSite",
+            name: "OpenWorkspace",
+            url: Astro.site?.href,
+          },
+        }).replaceAll("<", "\\u003c")}
+      />
+    )}</Fragment
+  >
   <a
     href="#main"
     class="bg-primary text-primary-foreground fixed top-2 left-2 z-50 -translate-y-20 rounded-md px-3 py-2 text-sm font-medium focus:translate-y-0"
@@ -182,10 +202,12 @@ const card =
 
   <script>
     import { initDocs } from "../scripts/docs.ts";
+    import { onPage } from "../scripts/page.ts";
     import { initSearch } from "../scripts/search.ts";
 
-    initDocs();
-
-    initSearch();
+    onPage((signal) => {
+      initDocs(signal);
+      initSearch(signal);
+    });
   </script>
 </Layout>

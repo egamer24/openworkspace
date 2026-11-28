@@ -1,9 +1,10 @@
 ---
+import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 // The page shell every page shares: the head, the theme, the font preload
 // and the icons. Each page imports its own stylesheet (site.css for the
 // landing page, docs.css for the docs) and adds its own meta tags in the
 // "head" slot.
-import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
+import { ClientRouter } from "astro:transitions";
 
 type Props = {
   title: string;
@@ -16,13 +17,21 @@ const { title, description, canonical, noindex = false } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" transition:animate="none">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <ClientRouter fallback="swap" />
     <title>{title}</title>
     {description && <meta name="description" content={description} />}
     {canonical && <link rel="canonical" href={canonical} />}
+    {canonical && (
+      <link
+        rel="alternate"
+        type="text/markdown"
+        href={`${canonical.endsWith("/") ? canonical + "index" : canonical}.md`}
+      />
+    )}
     {noindex && <meta name="robots" content="noindex" />}
     <meta name="color-scheme" content="light dark" />
     <meta
@@ -55,6 +64,30 @@ const { title, description, canonical, noindex = false } = Astro.props;
         document.documentElement.style.colorScheme = dark ? "dark" : "light";
       })();
     </script>
+    {canonical && (
+      <>
+        <meta
+          property="og:type"
+          content={
+            Astro.url.pathname.startsWith("/docs/") ? "article" : "website"
+          }
+        />
+        <meta property="og:site_name" content="OpenWorkspace" />
+        <meta property="og:title" content={title} />
+        {description && (
+          <meta property="og:description" content={description} />
+        )}
+        <meta property="og:url" content={canonical} />
+        <meta property="og:image" content="https://openworkspace.dev/og.png" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta
+          property="og:image:alt"
+          content="OpenWorkspace team email and single sign-on"
+        />
+        <meta name="twitter:card" content="summary_large_image" />
+      </>
+    )}
     <slot name="head" />
 
     <link rel="icon" href="/icons/app-icon.svg" type="image/svg+xml" />

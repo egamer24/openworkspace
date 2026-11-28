@@ -8,6 +8,8 @@ export const ignoredPaths = [
   // Drizzle output: SQL migrations, snapshots and the bundled `migrations.js`.
   "**/migrations",
   "packages/email/drizzle",
+  // Unicode confusables.txt as data, from packages/email/scripts/generate-confusables.ts.
+  "packages/email/worker/mail/confusables-data.ts",
   // Vendored static assets.
   "**/public/pdfjs",
   "**/public/fonts",

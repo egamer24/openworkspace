@@ -110,6 +110,13 @@ it by hand.
 
 ## Release
 
-Push a `v*` tag. The release workflow publishes core, email and create to npm
-with trusted publishing. The tag must match the version in every package. A
-version already on npm is skipped, so you can re-run a failed release.
+Collect admin-facing changes under `## Unreleased` in the root
+`CHANGELOG.md`. Before tagging, move those entries under a heading such as
+`## 1.2.3 — 2026-11-21`. Use `### Added`, `### Changed` and `### Fixed` as
+needed. Put any manual steps under `### Upgrade notes`.
+
+Push the matching tag (for example, `v1.2.3`). The workflow verifies the
+package versions and changelog section, publishes core, email and create to npm
+with trusted publishing, then creates a GitHub Release with that section as its
+notes. A retry skips packages and releases already published. Administration
+reads stable GitHub Releases to show what changed since the installed version.

@@ -5,12 +5,20 @@ project and deploys it.
 
 ## What you need
 
-- [Bun](https://bun.sh)
+- Bun, or a macOS or Linux shell to install it at the prompt
 - A Cloudflare account on the Workers Paid plan
 - Each mail domain added to that account as a zone. The hostname the app is
   served on must be in one of those zones too.
 
 ## Create and deploy
+
+On macOS or Linux, run the installer in your terminal. It uses your existing Bun installation, or shows the approximate download size and asks you before installing Bun.
+
+```sh
+curl -fsSL https://openworkspace.dev/install.sh | sh
+```
+
+With Bun installed, you can also start the same wizard directly.
 
 ```sh
 bun create @open-workspace
@@ -26,13 +34,14 @@ The command asks you a few things, then deploys:
 3. Which Cloudflare account to use, if your login reaches more than one.
 4. Your mail domains, picked from the account's zones. If you pick several, you
    also choose the primary one.
-5. The hostname for the app. It defaults to `mail.<primary domain>`.
+5. The hostname for the app. It defaults to `workspace.<primary domain>`.
 6. An AI provider: Cloudflare AI Gateway, OpenAI, Anthropic, or none. For
    OpenAI or Anthropic it asks for an API key, unless `OPENAI_API_KEY` or
    `ANTHROPIC_API_KEY` is already set.
 
-It then writes the project, makes a first git commit, and runs
-`bun run deploy`.
+It then writes the project, makes a first git commit, and offers to deploy.
+After deployment it prints the workspace URL and first sign-in steps. Choose a
+migration source to get preview and apply commands with your details filled in.
 
 The project has three files you'll work with:
 
@@ -40,7 +49,12 @@ The project has three files you'll work with:
 | ---------------- | ----------------------------------------------------------------------------- |
 | `alchemy.run.ts` | Your workspace's settings. See [Configuration](configuration.md).             |
 | `.env`           | API keys for outside services, uploaded as secrets on deploy. Git ignores it. |
-| `package.json`   | The `deploy`, `dev`, `destroy` and `logs` scripts.                            |
+| `package.json`   | The `deploy`, `plan`, `dev`, `destroy` and `logs` scripts.                    |
+
+The scripts fix the Alchemy stage to `production`, so whoever runs
+`bun run deploy`, on any machine or in CI, updates the same workspace. Run
+them rather than a bare `alchemy deploy`: that deploys Alchemy's default stage
+for your user, a second, empty workspace on the same domains.
 
 If you skip the deploy, or it fails, the project stays. Fix the problem and run:
 
@@ -64,12 +78,16 @@ passkey. You become the administrator. From there you can invite everyone else
 Each deploy connects your mail domains to Cloudflare Email Routing and Email
 Sending. Cloudflare adds the MX, SPF, DKIM and DMARC records for you.
 
-Before you deploy, remove any MX records from another mail provider. The deploy
-fails while they're there. `bun create @open-workspace` checks for them, shows
-them to you, and lets you check again once you've removed them.
+When the setup wizard finds another provider's MX records on a selected mail
+domain, it shows their targets and priorities. You can keep them and deploy
+later, remove them manually and recheck, or ask the CLI to remove them. If you
+choose CLI removal, it checks DNS again after you approve deployment and asks
+you to confirm the exact records. Removing them stops delivery to the previous
+provider. This requires permission to edit DNS in the affected zones.
+`--yes` and `--no-deploy` leave conflicting records in place.
 
-If you're moving from another provider, import people and mail first, then
-switch the MX records. See [Migration](migration.md#cutover-steps).
+Keep access to the old provider if you're bringing existing mail over.
+See [Migration](migration.md#cutover-steps).
 
 Only addresses you create in the workspace receive mail. Mail to any other
 address on your domains is rejected.
@@ -96,7 +114,7 @@ the original image is shown until the month ends.
 ## Update
 
 ```sh
-bun update @open-workspace/core @open-workspace/email
+bun update --latest @open-workspace/core @open-workspace/email
 bun run deploy
 ```
 
@@ -114,7 +132,7 @@ defaults below and stops when it needs a choice it can't make.
 
 ```sh
 bun create @open-workspace acme-workspace --yes \
-  --account "Acme" --mail-domains acme.com,acme.org --hostname mail.acme.com --ai cloudflare
+  --account "Acme" --mail-domains acme.com,acme.org --hostname workspace.acme.com --ai cloudflare
 ```
 
 | Flag                    | Default                                                               |
@@ -122,7 +140,7 @@ bun create @open-workspace acme-workspace --yes \
 | `--account <id\|name>`  | The only account; required when the login reaches several             |
 | `--profile <name>`      | `$ALCHEMY_PROFILE`, else `default`                                    |
 | `--mail-domains <list>` | The account's only zone; required when it has several                 |
-| `--hostname <host>`     | `mail.<primary domain>`                                               |
+| `--hostname <host>`     | `workspace.<primary domain>`                                          |
 | `--ai <provider>`       | `cloudflare`; also `openai`, `anthropic` (key from the env) or `none` |
 | `--no-deploy`           | Off: the project is deployed                                          |
 | `--no-git`              | Off: a git repository is created                                      |

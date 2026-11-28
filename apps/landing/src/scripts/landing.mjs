@@ -1,8 +1,10 @@
 // Copy buttons, and the setup console that plays once when it scrolls into view.
 
-const status = document.querySelector(".sr-status");
+import { onPage } from "./page.ts";
 
 function announce(message) {
+  const status = document.querySelector(".sr-status");
+
   if (status) status.textContent = message;
 }
 
@@ -12,7 +14,8 @@ async function copyCommand(button) {
     : null;
 
   const text = button.dataset.copyText ?? source?.textContent ?? "";
-  const label = button.textContent;
+  button.dataset.copyLabel ??= button.textContent;
+  const label = button.dataset.copyLabel;
 
   try {
     await navigator.clipboard.writeText(text);
@@ -37,28 +40,30 @@ document.addEventListener("click", (event) => {
   if (button instanceof HTMLElement) copyCommand(button);
 });
 
-const term = document.querySelector(".term");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-if (term && "IntersectionObserver" in window && !reducedMotion) {
-  term.classList.add("wait");
+function setupTerminal(signal) {
+  const term = document.querySelector(".term");
 
-  const observer = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      term.classList.add("play");
-      observer.disconnect();
-    },
-    { threshold: 0.35 }
-  );
+  if (term && "IntersectionObserver" in window && !reducedMotion) {
+    term.classList.add("wait");
 
-  observer.observe(term);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        term.classList.add("play");
+        observer.disconnect();
+      },
+      { threshold: 0.35 }
+    );
+
+    observer.observe(term);
+    signal.addEventListener("abort", () => observer.disconnect());
+  }
 }
 
 // Hero showcase: screens of the app as tabs. With motion allowed, the screens
 // advance on their own until someone picks one.
-
-const showcase = document.querySelector(".showcase");
 
 function loadDeferred(root) {
   for (const element of root.querySelectorAll("[data-srcset]")) {
@@ -67,7 +72,7 @@ function loadDeferred(root) {
   }
 }
 
-function setupShowcase(root) {
+function setupShowcase(root, signal) {
   const tablist = root.querySelector('[role="tablist"]');
   const tabs = [...root.querySelectorAll('[role="tab"]')];
 
@@ -173,7 +178,9 @@ function setupShowcase(root) {
   const idle =
     window.requestIdleCallback ?? ((callback) => setTimeout(callback, 1200));
 
-  idle(() => loadDeferred(root));
+  idle(() => {
+    if (!signal.aborted) loadDeferred(root);
+  });
   root.classList.add("is-ready");
 
   if (reducedMotion) return;
@@ -192,12 +199,15 @@ function setupShowcase(root) {
   });
 
   if ("IntersectionObserver" in window) {
-    new IntersectionObserver((entries) => {
+    const observer = new IntersectionObserver((entries) => {
       state.visible = entries.some((entry) => entry.isIntersecting);
-    }).observe(root);
+    });
+
+    observer.observe(root);
+    signal.addEventListener("abort", () => observer.disconnect());
   }
 
-  setInterval(() => {
+  const timer = setInterval(() => {
     if (state.chosen || state.paused || !state.visible || document.hidden) {
       return;
     }
@@ -209,6 +219,32 @@ function setupShowcase(root) {
     if (next && !next.complete) return;
     select(state.current + 1, false);
   }, 6000);
+
+  signal.addEventListener("abort", () => clearInterval(timer));
 }
 
-if (showcase) setupShowcase(showcase);
+onPage((signal) => {
+  const showcase = document.querySelector(".showcase");
+
+  if (!showcase) return;
+  setupShowcase(showcase, signal);
+  setupTerminal(signal);
+
+  for (const group of document.querySelectorAll(".install-method")) {
+    group.hidden = false;
+  }
+});
+
+document.addEventListener("change", (event) => {
+  const input = event.target;
+
+  if (!(input instanceof HTMLInputElement) || !input.dataset.command) return;
+
+  for (const other of document.querySelectorAll(".install-method input")) {
+    other.checked = other.value === input.value;
+  }
+
+  for (const code of document.querySelectorAll("[data-install-command]")) {
+    code.textContent = input.dataset.command;
+  }
+});
