@@ -5,7 +5,7 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
-## Unreleased
+## 0.5.2 — 2026-11-30
 
 ### Added
 
@@ -19,6 +19,13 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 - Administration shows a new release within an hour of it coming out,
   instead of up to six hours.
+- Alchemy 2.0.0-beta.87 and Effect 4.1.7.
+
+### Upgrade notes
+
+- A project needs the new Alchemy and Effect versions with this release.
+  `bunx @open-workspace/create@latest update` sets them, installs and
+  deploys.
 
 ## 0.5.1 — 2026-11-30
 
