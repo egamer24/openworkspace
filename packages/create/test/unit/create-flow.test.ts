@@ -639,6 +639,7 @@ describe("the generated project", () => {
       dev: "alchemy dev",
       destroy: "alchemy destroy --stage production",
       logs: "alchemy logs --tail --stage production",
+      update: "bunx @open-workspace/create@latest update",
     });
     expect(read(run.cwd, "README.md")).toContain(
       "The workspace is Alchemy stage `production`, fixed in the `deploy`, `plan`,"

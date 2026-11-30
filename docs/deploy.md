@@ -109,10 +109,19 @@ the month ends.
 
 ## Update
 
+In the project, run:
+
 ```sh
-bun update --latest @open-workspace/core @open-workspace/email
-bun run deploy
+bun run update
 ```
+
+It moves `@open-workspace/core` and `email` to the latest release, with the
+Alchemy and Effect versions that release needs, installs them and deploys.
+Read the release's upgrade notes first; **Administration** shows them when an
+update is available. Add `--no-deploy` to deploy later yourself.
+
+A project created before 0.5.2 has no `update` script yet. Run
+`bunx @open-workspace/create@latest update` once; it adds the script.
 
 ## Keep the Alchemy state
 

@@ -7,6 +7,14 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 ## Unreleased
 
+### Added
+
+- `bun run update` in a workspace's project moves it to the latest release,
+  with the Alchemy and Effect versions that release needs, and deploys it.
+  Administration's update notice points to it. A project created before this
+  release gets the script by running `bunx @open-workspace/create@latest
+  update` once.
+
 ### Changed
 
 - Administration shows a new release within an hour of it coming out,

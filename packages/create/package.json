@@ -17,6 +17,7 @@
     "create.ts",
     "templates.ts",
     "module.ts",
+    "update.ts",
     "setup",
     "module-templates.ts",
     "import",

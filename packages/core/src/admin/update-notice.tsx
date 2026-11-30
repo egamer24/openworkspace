@@ -85,9 +85,8 @@ export function UpdateNotice({
           <DialogTitle>Version {data.latest} is available</DialogTitle>
           <DialogDescription>
             This workspace runs {data.current}. After reviewing the upgrade
-            notes, set your installed <code>@open-workspace</code> packages to{" "}
-            {data.latest} and run{" "}
-            <code className="font-mono text-xs">bun run deploy</code>.{" "}
+            notes, run <code className="font-mono text-xs">bun run update</code>{" "}
+            in your workspace's project.{" "}
             <a href={UPDATE_DOCS_URL} target="_blank" rel="noreferrer">
               How to update
             </a>

@@ -31,6 +31,9 @@ export const versions = {
  */
 export const DEPLOY_STAGE = "production";
 
+/** The project's `update` script: the latest release, installed and deployed. */
+export const UPDATE_SCRIPT = "bunx @open-workspace/create@latest update";
+
 export function packageJson(answers: ProjectAnswers) {
   return `${JSON.stringify(
     {
@@ -44,6 +47,7 @@ export function packageJson(answers: ProjectAnswers) {
         dev: "alchemy dev",
         destroy: `alchemy destroy --stage ${DEPLOY_STAGE}`,
         logs: `alchemy logs --tail --stage ${DEPLOY_STAGE}`,
+        update: UPDATE_SCRIPT,
       },
       dependencies: {
         "@open-workspace/core": versions.openWorkspace,
@@ -255,10 +259,9 @@ passkey, as on the deployed app. Mail from outside doesn't reach it.
 
 ## Update
 
-\`\`\`sh
-bun update --latest @open-workspace/core @open-workspace/email
-bun run deploy
-\`\`\`
+\`bun run update\` moves OpenWorkspace to the latest release, with the Alchemy
+and Effect versions it needs, installs it and deploys. Read the release's
+upgrade notes first; Administration shows them when an update is available.
 `;
 }
 
