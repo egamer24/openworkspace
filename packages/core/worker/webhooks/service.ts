@@ -425,7 +425,8 @@ export function deferWebhookTask<Result>(
   waitUntil(queueWithRetries(task, createId("evt")));
 }
 
-async function userWebhookData(db: Database, userId: string) {
+/** A person as `user.*` events carry them; null for someone not there. */
+export async function userWebhookData(db: Database, userId: string) {
   const [user] = await db
     .select({
       id: users.id,
@@ -465,6 +466,23 @@ export async function queueUserWebhookEvent(
   await queueWebhookEvent(env, {
     eventId,
     eventType,
+    occurredAt: Date.now(),
+    source: { kind: "data", data: { user } },
+  });
+}
+
+/**
+ * `user.deleted` for a person who was erased, as `userWebhookData` read
+ * them before: their row is gone by the time it is sent.
+ */
+export async function queueUserDeletedEvent(
+  env: Env,
+  user: NonNullable<Awaited<ReturnType<typeof userWebhookData>>>,
+  eventId: string
+) {
+  await queueWebhookEvent(env, {
+    eventId,
+    eventType: "user.deleted",
     occurredAt: Date.now(),
     source: { kind: "data", data: { user } },
   });

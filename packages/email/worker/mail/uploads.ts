@@ -46,12 +46,17 @@ const uploadMetaSchema = z
   })
   .strict();
 
+/** Where one person's composer uploads in a mailbox are. */
+export function composerUploadsOf(mailboxId: string, userId: string) {
+  return `composer-uploads/${mailboxId}/${userId}/`;
+}
+
 function composerUploadPrefix(
   mailboxId: string,
   userId: string,
   uploadId: string
 ) {
-  return `composer-uploads/${mailboxId}/${userId}/${uploadId}`;
+  return `${composerUploadsOf(mailboxId, userId)}${uploadId}`;
 }
 
 export function composerUploadKey(

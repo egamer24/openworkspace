@@ -72,6 +72,7 @@ import {
   systemFolderOrder,
   senderFeedback,
   senders,
+  spamUndoReceipts,
   unsubscriptions,
 } from "./schema";
 import type { NewEmail, NewFolder } from "./schema";
@@ -693,6 +694,32 @@ export class MailboxDO extends DurableObject<Env> {
       )
       .limit(1)
       .get();
+  }
+
+  /**
+   * Drops what this mailbox keeps for a person who is being erased: their
+   * drafts (files queued for deletion), read states and spam undo
+   * receipts. Their spam reports and unsubscribes stay, without their id.
+   * Repeating it finds nothing more.
+   */
+  async forgetPerson(userId: string) {
+    await mailboxDrafts.discardAllDrafts(this.context, userId);
+    this.db.transaction((tx) => {
+      tx.delete(emailReadStates)
+        .where(eq(emailReadStates.userId, userId))
+        .run();
+      tx.delete(spamUndoReceipts)
+        .where(eq(spamUndoReceipts.userId, userId))
+        .run();
+      tx.update(senderFeedback)
+        .set({ userId: null })
+        .where(eq(senderFeedback.userId, userId))
+        .run();
+      tx.update(unsubscriptions)
+        .set({ userId: null })
+        .where(eq(unsubscriptions.userId, userId))
+        .run();
+    });
   }
 
   forgetDraftFiles(objectKeys: string[]) {

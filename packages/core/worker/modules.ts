@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { Context, Hono } from "hono";
 
 import { workspaceScopePattern } from "../shared/oidc";
+import { coreQueueRoles } from "../shared/queues";
 import {
   coreWebhookEvents,
   mergeWebhookEvents,
@@ -77,7 +78,7 @@ export type WorkspaceModule = {
   };
   /** Other routes, mounted at the Worker root (e.g. /api/downloads). */
   routes?: Hono<AppEnv>;
-  /** Incoming mail for an address in the workspace; at most one module handles it. */
+  /** Incoming mail for an address in the workspace; at most one module may handle it. */
   email?: (
     message: ForwardableEmailMessage,
     env: Env,
@@ -89,6 +90,11 @@ export type WorkspaceModule = {
    * queue's deployed name.
    */
   queues?: Record<string, QueueConsumer>;
+  /**
+   * Runs on core's hourly cron (`CORE_CRON`, "17 * * * *") and on the
+   * module's own schedules (`WorkspaceModuleInfra.crons`), never on another
+   * module's; `controller.cron` is the schedule that fired, as written.
+   */
   scheduled?: (
     controller: ScheduledController,
     env: Env,
@@ -136,6 +142,15 @@ export type WorkspaceModule = {
      * person keeps their rows there.
      */
     mailboxAccessChanged?: (env: Env) => Promise<void>;
+    /**
+     * An administrator is deleting a disabled person for good. Delete what
+     * the module keeps for them (rows, R2 objects, Durable Object state)
+     * outside their own addresses, which core deletes next through
+     * `mailboxDeleted`. Runs before core deletes anything: a failure stops
+     * the deletion and the person stays, so the administrator can try
+     * again. It may run again after a failure, so it must be idempotent.
+     */
+    personErased?: (env: Env, userId: string) => Promise<void>;
     /**
      * Some of a person's browser sessions ended: signed out, revoked,
      * replaced by a sign-in on the same browser, or pushed out by newer
@@ -301,6 +316,10 @@ export function installModules(modules: readonly WorkspaceModule[]) {
 
   const events = new Set(Object.keys(coreWebhookEvents));
   const sourceKinds = new Set(["data"]);
+  // A batch goes to the one consumer of its queue's role, and a message to
+  // the one mail handler: a second would never run.
+  const queueRoles = new Set<string>(Object.values(coreQueueRoles));
+  let mailHandler: string | undefined;
 
   for (const module of modules) {
     if (names.has(module.name)) {
@@ -328,6 +347,26 @@ export function installModules(modules: readonly WorkspaceModule[]) {
     }
 
     names.add(module.name);
+
+    if (module.email) {
+      if (mailHandler) {
+        throw new Error(
+          `Modules ${mailHandler} and ${module.name} both handle incoming mail`
+        );
+      }
+
+      mailHandler = module.name;
+    }
+
+    for (const role of Object.keys(module.queues ?? {})) {
+      if (queueRoles.has(role)) {
+        throw new Error(
+          `Queue role ${role} of module ${module.name} is already consumed`
+        );
+      }
+
+      queueRoles.add(role);
+    }
 
     for (const permission of module.permissions ?? []) {
       if (permissionIds.has(permission.id)) {
@@ -415,10 +454,16 @@ type StatementHook = {
     : never;
 }[keyof ModuleHooks];
 
-/** Runs every installed module's `hook`, in install order. */
+/**
+ * Runs every installed module's `hook`, in install order. A failing hook
+ * doesn't keep the later modules' from running: once all ran, the failures
+ * are thrown together as an AggregateError.
+ */
 export async function runModuleHooks<
   K extends Exclude<keyof ModuleHooks, StatementHook>,
 >(hook: K, ...args: Parameters<NonNullable<ModuleHooks[K]>>) {
+  const failures: unknown[] = [];
+
   for (const module of installed) {
     // SAFETY: `hooks[hook]` is the hook named K, whose parameters are `args`;
     // TypeScript cannot call a generic K's member without widening it.
@@ -426,8 +471,25 @@ export async function runModuleHooks<
       | ((...input: typeof args) => Promise<void>)
       | undefined;
 
-    // oxlint-disable-next-line eslint/no-await-in-loop -- hooks run in install order, and a failing one stops the rest as before
-    if (run) await run(...args);
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- hooks run in install order
+      if (run) await run(...args);
+    } catch (error) {
+      failures.push(
+        new Error(`Module ${module.name}'s ${hook} hook failed`, {
+          cause: error,
+        })
+      );
+    }
+  }
+
+  if (failures.length) {
+    throw new AggregateError(
+      failures,
+      failures.length === 1
+        ? `A module's ${hook} hook failed`
+        : `${failures.length} modules' ${hook} hooks failed`
+    );
   }
 }
 

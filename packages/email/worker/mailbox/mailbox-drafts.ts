@@ -376,6 +376,11 @@ export function discardDrafts(
   );
 }
 
+/** Discards every draft of the person in this mailbox; their files are queued for deletion. */
+export function discardAllDrafts(m: MailboxContext, userId: string) {
+  return discardMatchingDrafts(m, userId);
+}
+
 async function discardMatchingDrafts(
   m: MailboxContext,
   userId: string,

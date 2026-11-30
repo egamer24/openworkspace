@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
+import { CORE_CRON, isCronSchedule } from "../shared/crons.ts";
 import { coreWorkerFirst, workerFirstPatterns } from "../shared/paths.ts";
 import { coreQueueRoles } from "../shared/queues.ts";
 import { workspaceConfigSchema } from "../worker/config/schema.ts";
@@ -99,6 +100,14 @@ export type WorkspaceModuleInfra = {
   secrets?: string[];
   /** Queues the Worker consumes. */
   consumers?: WorkspaceQueueConsumer[];
+  /**
+   * Cron schedules of the module's own, e.g. `"0 3 * * *"`: five fields,
+   * single-spaced. Its `WorkspaceModule.scheduled` runs for each and for
+   * core's hourly one; `controller.cron` says which. They become Cron
+   * Triggers of the Worker, shared with core and other modules: Cloudflare
+   * allows few (`MAX_CRON_TRIGGERS`).
+   */
+  crons?: string[];
   /** Runs once the Worker exists: mail routing and so on. */
   afterWorker?: (input: {
     /** The deployed script's name, as Alchemy's resource output. */
@@ -390,21 +399,39 @@ const workspaceBindings = (
     const declaredWebhooks = secretList(props.webhooks ?? []);
 
     const moduleEnv: Cloudflare.WorkerBindingProps = {};
+    // Which module declared each binding, so a second one fails the deploy.
+    const bindingOwners = new Map<string, string>();
 
     for (const module of modules) {
       const declared =
         // oxlint-disable-next-line anti-slop/no-runtime-typeof -- picks the function form of a module's typed `env` option; nothing here is unparsed input
         typeof module.env === "function" ? module.env({ origin }) : module.env;
 
-      Object.assign(
-        moduleEnv,
-        Effect.isEffect(declared)
-          ? // SAFETY: a module's env Effect declares resources, which need
-            // only the Cloudflare providers this stack runs with, and fails
-            // only as a deploy does.
-            yield* declared as Effect.Effect<Cloudflare.WorkerBindingProps>
-          : declared
-      );
+      const bindings = Effect.isEffect(declared)
+        ? // SAFETY: a module's env Effect declares resources, which need
+          // only the Cloudflare providers this stack runs with, and fails
+          // only as a deploy does.
+          yield* declared as Effect.Effect<Cloudflare.WorkerBindingProps>
+        : declared;
+
+      for (const name of [
+        ...Object.keys(bindings ?? {}),
+        ...(module.secrets ?? []),
+      ]) {
+        const owner = bindingOwners.get(name);
+
+        if (owner !== undefined) {
+          return yield* Effect.die(
+            new Error(
+              `Module ${module.name} binds ${name}, which module ${owner} binds`
+            )
+          );
+        }
+
+        bindingOwners.set(name, module.name);
+      }
+
+      Object.assign(moduleEnv, bindings);
     }
 
     const settings = { batchSize: 10, maxRetries: 5, maxWaitTimeMs: 2000 };
@@ -488,6 +515,21 @@ const workspaceBindings = (
       QUEUE_NAMES: queueNamesJson,
     };
 
+    // A module's binding of a name core binds would replace core's, those
+    // core binds only in some workspaces included.
+    const optionalCoreBindings = new Set<string>([
+      "BACKUP_STORAGE",
+      "ALLOW_MOCK_AUTH",
+    ] satisfies (keyof BackupEnv | keyof OptionalVariables)[]);
+
+    for (const [name, owner] of bindingOwners) {
+      if (Object.hasOwn(env, name) || optionalCoreBindings.has(name)) {
+        return yield* Effect.die(
+          new Error(`Module ${owner} binds ${name}, which core binds`)
+        );
+      }
+    }
+
     return { env, moduleEnv, consumers, samlCertificate: saml.certificate };
   });
 
@@ -518,6 +560,52 @@ function workspaceConfig(props: OpenWorkspaceProps) {
 }
 
 /**
+ * Cron Triggers per account on Workers Free
+ * (https://developers.cloudflare.com/workers/platform/limits/; 1,000 on
+ * Paid). A Worker can't have more on every plan, so a deploy asking for
+ * more fails here rather than on some accounts only.
+ */
+export const MAX_CRON_TRIGGERS = 5;
+
+/**
+ * The Worker's Cron Triggers: core's hourly one, then each module's own
+ * (`WorkspaceModuleInfra.crons`), once each.
+ */
+function workerCrons(modules: WorkspaceModuleInfra[]) {
+  const crons = new Set([CORE_CRON]);
+
+  for (const module of modules) {
+    for (const cron of module.crons ?? []) {
+      if (!isCronSchedule(cron)) {
+        throw new Error(
+          `Cron schedule "${cron}" of module ${module.name} is not five single-spaced fields, e.g. "*/5 * * * *"`
+        );
+      }
+
+      if (!module.server) {
+        throw new Error(
+          `Module ${module.name} has cron schedules but no server to run them`
+        );
+      }
+
+      crons.add(cron);
+    }
+  }
+
+  if (crons.size > MAX_CRON_TRIGGERS) {
+    throw new Error(
+      `The Worker would have ${crons.size} Cron Triggers (core's hourly one and the modules' ${[
+        ...crons,
+      ]
+        .slice(1)
+        .join(", ")}); Cloudflare allows at most ${MAX_CRON_TRIGGERS}`
+    );
+  }
+
+  return [...crons];
+}
+
+/**
  * The Worker entry for these props, written under Alchemy's directory: it
  * calls `createWorkspace` with the workspace's configuration and each
  * module's server factory.
@@ -533,7 +621,15 @@ function workerEntry(
     workerEntrySource({
       config,
       modules: modules.flatMap((module) =>
-        module.server ? [{ name: module.name, server: module.server }] : []
+        module.server
+          ? [
+              {
+                name: module.name,
+                server: module.server,
+                crons: module.crons ?? [],
+              },
+            ]
+          : []
       ),
       wrap: props.wrap?.server,
     })
@@ -583,6 +679,7 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
     const modules = props.modules ?? [];
     const dir = yield* workDir;
     const { input, config } = yield* Effect.sync(() => workspaceConfig(props));
+    const crons = yield* Effect.sync(() => workerCrons(modules));
 
     const main = yield* Effect.sync(() =>
       workerEntry(dir, props, input, modules)
@@ -616,7 +713,7 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
     const workerProps: Cloudflare.WorkerProps<Cloudflare.WorkerBindingProps> = {
       main,
       compatibility: workerCompatibility,
-      crons: ["17 * * * *"],
+      crons,
       assets: {
         // No single-page-application fallback: with runWorkerFirst as a list,
         // Cloudflare would answer every missing file with index.html, even a

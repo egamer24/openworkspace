@@ -25,6 +25,7 @@ import {
 import { mailImportRoutes } from "./mail/import-routes";
 import { deleteMailboxStorage } from "./mail/mailbox-deletion";
 import { consumeOfficePreviews } from "./mail/office-preview-queue";
+import { erasePersonMail } from "./mail/person-erasure";
 import {
   consumePushNotifications,
   deleteEndedSessionPushSubscriptions,
@@ -99,6 +100,7 @@ export function email() {
         ]);
       },
       mailboxDeleted: deleteMailboxStorage,
+      personErased: erasePersonMail,
       sessionsEnded: deleteEndedSessionPushSubscriptions,
       sessionsRevoked: deleteUserPushSubscriptions,
       seedDemo: (env) => seedEmailDemo(env),

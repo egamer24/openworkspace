@@ -147,13 +147,29 @@ const ownNotes = new Hono<AppEnv>()
   against `mailboxAccess` (`canSend`) and `users.status` (a disabled person
   keeps their `mailboxAccess` rows). For a team's mailing list, which isn't in
   `mailboxAccess`, check `teamMembership`.
+- `hooks.personErased` runs when an administrator deletes a disabled person
+  for good, before core deletes anything of theirs. Delete what the module
+  keeps for them outside their own addresses (rows, R2 objects, Durable
+  Object state); their addresses follow through `mailboxDeleted`. A failure
+  stops the deletion and the administrator can try again, so make it
+  idempotent.
+- `scheduled` runs on core's hourly cron (`17 * * * *`). For a schedule of
+  its own, a module lists it in `crons` on `WorkspaceModuleInfra` (five
+  single-spaced fields, e.g. `0 3 * * *`); `scheduled` then also runs for
+  it, with `controller.cron` naming the one that fired, never for another
+  module's. The Worker gets one Cron Trigger per distinct schedule, and a
+  deploy asking for more than five fails (Cloudflare's limit on Workers
+  Free).
 - Register MCP tools through `tool(scope)`, and implement them by calling your
   own routes through `api`, so a token only sees what its scopes allow.
 - Declare webhook events once in `shared/`, on both the server and client
   parts, and send them with `queueWebhookEvent`.
 
 The Worker refuses to start if two modules use the same name, permission,
-scope, or webhook event.
+scope, webhook event or queue role, if two handle incoming mail, or if a
+module's server factory returns a module of another name than its
+`WorkspaceModuleInfra`. A deploy fails if a module binds a name core or
+another module binds.
 
 ## Backups
 

@@ -13,6 +13,8 @@ export const { stack, stackName } = testWorkspaceStack({
     {
       name: "probe",
       server: { entry: path.join(import.meta.dirname, "scope-probe.ts") },
+      // Its own schedule besides core's hourly one, for module-crons.test.ts.
+      crons: ["*/5 * * * *"],
     },
   ],
   // Its bucket, for the backup runs' tests.

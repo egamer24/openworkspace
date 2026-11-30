@@ -148,11 +148,68 @@ export type UserAddress = EditedAddress & {
   isPrimary: boolean;
 };
 
+/** URL segments of core's own sections under /settings and /admin. */
+const coreSectionIds = {
+  settings: ["profile", "appearance", "sessions", "mcp", "connected-apps"],
+  admin: [
+    "people",
+    "teams",
+    "sso-applications",
+    "webhooks",
+    "connected-apps",
+    "branding",
+    "backups",
+  ],
+} satisfies Record<"settings" | "admin", string[]>;
+
+let checkedModules: readonly ClientModule[] | undefined;
+
+/**
+ * The modules without a section whose id core or an earlier module already
+ * took: an id is the section's URL, so a second one would never open, or
+ * open as another. It is logged and left out rather than thrown: the list
+ * is only known in the browser, where a throw would leave the whole app,
+ * sign-in included, blank.
+ */
+function withUniqueSections(listed: readonly ClientModule[]) {
+  const taken = {
+    settings: new Set<string>(coreSectionIds.settings),
+    admin: new Set<string>(coreSectionIds.admin),
+  };
+
+  const unique = <Section extends { id: string }>(
+    area: keyof typeof taken,
+    module: ClientModule,
+    sections: Section[] | undefined
+  ) =>
+    sections?.filter(({ id }) => {
+      if (!taken[area].has(id)) {
+        taken[area].add(id);
+
+        return true;
+      }
+
+      console.error(
+        `Module ${module.name}'s ${area} section "${id}" is defined already; it is left out`
+      );
+
+      return false;
+    });
+
+  return listed.map((module) => ({
+    ...module,
+    settings: unique("settings", module, module.settings),
+    admin: unique("admin", module, module.admin),
+  }));
+}
+
 /** The modules built into this app, in the order they were listed. */
 export function clientModules() {
   // Read lazily: module entries import core's UI, so this binding may not
   // be initialized while modules load.
-  return modules;
+  checkedModules ??= withUniqueSections(modules);
+
+  return checkedModules;
 }
 
 let preloading: Promise<void> | undefined;

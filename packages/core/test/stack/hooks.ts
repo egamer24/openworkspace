@@ -20,6 +20,7 @@ import { createDb } from "../../worker/db/client.ts";
 import type { Database } from "../../worker/db/client.ts";
 import { mailboxes, scimConnections, users } from "../../worker/db/schema.ts";
 import { installModules, workspaceModules } from "../../worker/modules.ts";
+import type { WorkspaceModule } from "../../worker/modules.ts";
 import {
   BackchannelLogoutError,
   deliverBackchannelLogout,
@@ -35,6 +36,7 @@ import {
   recordFailure,
 } from "../../worker/webhooks/delivery.ts";
 import type { WebhookDispatchJob } from "../../worker/webhooks/service.ts";
+import { probeSchedules } from "./scope-probe.ts";
 
 /**
  * Core's named test hooks (`hooks.call(name, ...args)`), for what only code
@@ -369,10 +371,24 @@ const addressHookCalls: string[] = [];
 
 let installedBeforeRecording: ReturnType<typeof workspaceModules> | undefined;
 
+/** A module whose address and erasure hooks fail, installed before the recorder. */
+const failingHooks = {
+  name: "failing",
+  hooks: {
+    mailboxSaved: () => Promise.reject(new Error("The module failed")),
+    mailboxDeleted: () => Promise.reject(new Error("The module failed")),
+    personErased: () => Promise.reject(new Error("The module failed")),
+  },
+} satisfies WorkspaceModule;
+
 /** Mailbox hooks a module sees, and deletions with their webhook events. */
 const addressHooks = {
-  /** Installs a module that records `mailboxSaved`/`mailboxDeleted`; false removes it. */
-  "modules.recordAddressHooks": (_, on: boolean) => {
+  /**
+   * Installs a module that records `mailboxSaved`/`mailboxDeleted`/
+   * `personErased`, after one whose hooks fail with `failingFirst`; false
+   * removes them.
+   */
+  "modules.recordAddressHooks": (_, on: boolean, failingFirst = false) => {
     installedBeforeRecording ??= workspaceModules();
     addressHookCalls.length = 0;
 
@@ -380,6 +396,7 @@ const addressHooks = {
       on
         ? [
             ...installedBeforeRecording,
+            ...(failingFirst ? [failingHooks] : []),
             {
               name: "recorder",
               hooks: {
@@ -390,6 +407,11 @@ const addressHooks = {
                 },
                 mailboxDeleted: (_env, id) => {
                   addressHookCalls.push(`deleted ${id}`);
+
+                  return Promise.resolve();
+                },
+                personErased: (_env, userId) => {
+                  addressHookCalls.push(`erased ${userId}`);
 
                   return Promise.resolve();
                 },
@@ -469,7 +491,7 @@ const eventListener = {
         return Promise.resolve({ metadata: { metrics: noBacklog } });
       },
       sendBatch: (messages) => {
-        sent.push(...messages.map((message) => message.body));
+        sent.push(...Array.from(messages, (message) => message.body));
 
         return Promise.resolve({ metadata: { metrics: noBacklog } });
       },
@@ -502,6 +524,8 @@ const eventListener = {
 } satisfies Record<string, TestHook>;
 
 export const coreHooks = {
+  /** The schedules the probe module's `scheduled` ran for since the last read. */
+  "modules.probeSchedules": () => probeSchedules.splice(0),
   ...eventListener,
   ...identity,
   ...revocation,

@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { timing } from "hono/timing";
 import { z } from "zod";
 
+import { CORE_CRON } from "../shared/crons";
 import { CORE_PATHS } from "../shared/paths";
 import { coreQueueRoles } from "../shared/queues";
 import type { CoreQueueRole } from "../shared/queues";
@@ -46,6 +47,12 @@ import { logoRoutes, webManifest } from "./workspace-branding";
 export type WorkspaceOptions = WorkspaceConfigInput & {
   /** Modules such as `email()`, in the order their routes are tried. */
   modules?: WorkspaceModule[];
+  /**
+   * Each module's own cron schedules, by its name, as its
+   * `WorkspaceModuleInfra.crons` declares them (the generated entry passes
+   * them). A module's `scheduled` runs for core's hourly cron and these.
+   */
+  crons?: Record<string, string[]>;
 };
 
 /**
@@ -132,9 +139,18 @@ function queueRole(env: Env, queue: string) {
  * ```
  */
 export function createWorkspace(options: WorkspaceOptions) {
-  const { modules = [], ...config } = options;
+  const { modules = [], crons = {}, ...config } = options;
   configureWorkspace(config);
   installModules(modules);
+
+  for (const name of Object.keys(crons)) {
+    if (!modules.some((module) => module.name === name)) {
+      throw new Error(
+        `Cron schedules name module ${name}, which isn't installed`
+      );
+    }
+  }
+
   resetAccountApi();
 
   const app = new Hono<AppEnv>();
@@ -208,19 +224,27 @@ export function createWorkspace(options: WorkspaceOptions) {
       await mailHandler.email(message, env, ctx);
     },
     scheduled(controller, env, ctx) {
-      ctx.waitUntil(scheduledIdentitySync(env));
-      ctx.waitUntil(syncDeclaredSsoApps(env));
-      ctx.waitUntil(syncDeclaredWebhooks(env));
-      ctx.waitUntil(
-        cleanupExpiredOidcArtifacts(createDb(env.DB)).catch((cause: unknown) =>
-          console.error("OIDC cleanup failed", cause)
-        )
-      );
-      // Starts the day's backup, or continues one; nothing without `backups`.
-      ctx.waitUntil(runBackupTick(env, new Date(controller.scheduledTime)));
+      const hourly = controller.cron === CORE_CRON;
 
+      if (hourly) {
+        ctx.waitUntil(scheduledIdentitySync(env));
+        ctx.waitUntil(syncDeclaredSsoApps(env));
+        ctx.waitUntil(syncDeclaredWebhooks(env));
+        ctx.waitUntil(
+          cleanupExpiredOidcArtifacts(createDb(env.DB)).catch(
+            (cause: unknown) => console.error("OIDC cleanup failed", cause)
+          )
+        );
+        // Starts the day's backup, or continues one; nothing without `backups`.
+        ctx.waitUntil(runBackupTick(env, new Date(controller.scheduledTime)));
+      }
+
+      // Every module's on the hour, and a module's own schedule only its.
       for (const module of modules) {
-        if (module.scheduled) {
+        if (
+          module.scheduled &&
+          (hourly || crons[module.name]?.includes(controller.cron))
+        ) {
           ctx.waitUntil(module.scheduled(controller, env, ctx));
         }
       }

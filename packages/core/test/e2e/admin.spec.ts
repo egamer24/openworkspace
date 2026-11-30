@@ -150,6 +150,49 @@ test("demoting a person shows the grants left after promotion", async ({
   expect((await page.request.get(preview)).status()).toBe(404);
 });
 
+test("a disabled person can be deleted after a confirmation", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Hello, Sam Brooks" })
+  ).toBeVisible();
+
+  const invitation = await page.request.post("/api/admin/invitations", {
+    data: {
+      name: "Leaving soon",
+      email: `leaving-${crypto.randomUUID()}@demo.example`,
+    },
+  });
+
+  expect(invitation.status()).toBe(201);
+
+  const { accessLink } = z
+    .object({ accessLink: z.object({ userId: z.string() }) })
+    .parse(await invitation.json());
+
+  await page.goto(`/admin/people/${accessLink.userId}`);
+
+  const deletePerson = page.getByRole("button", { name: "Delete person" });
+  await expect(deletePerson).toBeHidden();
+
+  await page.getByRole("button", { name: "Revoke invitation" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Revoke invitation" })
+    .click();
+
+  await deletePerson.click();
+  const confirmation = page.getByRole("alertdialog");
+  await expect(confirmation).toContainText("can't be restored");
+  await confirmation.getByRole("button", { name: "Delete person" }).click();
+
+  await expect(page).toHaveURL(/\/admin\/people$/u);
+  await expect(page.getByText("Person deleted")).toBeVisible();
+  await expect(page.getByText("Leaving soon")).toBeHidden();
+});
+
 test("direct admin links select loaded SSO and team records", async ({
   page,
 }, testInfo) => {
@@ -293,7 +336,7 @@ test("webhooks offer only the events this workspace sends", async ({
   await page.goto("/admin/webhooks");
   await page.getByRole("button", { name: "Add endpoint" }).click();
   const events = page.getByRole("group", { name: "Events" });
-  await expect(events.getByRole("checkbox")).toHaveCount(5);
+  await expect(events.getByRole("checkbox")).toHaveCount(6);
   // Without the mail module there is no mail to report.
   await expect(events.getByText("Email received")).toHaveCount(0);
   await expect(events.getByRole("checkbox").first()).toBeChecked();

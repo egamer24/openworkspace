@@ -78,7 +78,8 @@ function call(local: string, server: WorkspaceServerEntry, ...first: string[]) {
 export function workerEntrySource(props: {
   /** `createWorkspace`'s settings, written into the entry as JSON. */
   config: WorkspaceConfigInput;
-  modules: { name: string; server: WorkspaceServerEntry }[];
+  /** Each module with a server: its name and own cron schedules, as its `WorkspaceModuleInfra` declares them. */
+  modules: { name: string; server: WorkspaceServerEntry; crons: string[] }[];
   wrap?: WorkspaceServerEntry;
 }) {
   const classes = new Map<string, WorkspaceServerEntry>();
@@ -110,9 +111,20 @@ export function workerEntrySource(props: {
     ]);
   }
 
+  const crons = Object.fromEntries(
+    props.modules.flatMap(({ name, crons: own }) =>
+      own.length ? [[name, own]] : []
+    )
+  );
+
+  // Each server factory's module must carry its infra's name: migrations,
+  // crons and the client part are found by it.
   const workspace = `createWorkspace({ ...config, modules: [${props.modules
-    .map(({ server }, index) => call(`module${index}`, server))
-    .join(", ")}] })`;
+    .map(
+      ({ name, server }, index) =>
+        `named(${JSON.stringify(name)}, ${call(`module${index}`, server)})`
+    )
+    .join(", ")}], crons: ${JSON.stringify(crons)} })`;
 
   return [
     "// The workspace's Worker entry, written by OpenWorkspace on every deploy",
@@ -134,6 +146,14 @@ export function workerEntrySource(props: {
     ),
     ...(bySource.size ? [""] : []),
     `const config = ${JSON.stringify(props.config, null, 2)};`,
+    "",
+    "function named<Module extends { name: string }>(name: string, module: Module) {",
+    "  if (module.name !== name) {",
+    '    throw new Error("Module " + name + "\'s server factory returns module " + module.name);',
+    "  }",
+    "",
+    "  return module;",
+    "}",
     "",
     `export default ${props.wrap ? call("wrap", props.wrap, workspace) : workspace};`,
     "",

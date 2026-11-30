@@ -1,4 +1,4 @@
-/** People: invitations, access links, and changing a person (name, role, permissions, status). */
+/** People: invitations, access links, changing a person (name, role, permissions, status), and deleting one. */
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 
@@ -34,6 +34,7 @@ import {
   takenAddress,
   announceAddressChanges,
 } from "./mailbox-routes";
+import { erasePerson } from "./person-erasure";
 import { anotherActiveAdministratorRemains } from "./records";
 import { createInvitationSchema, updateUserSchema } from "./schemas";
 
@@ -418,4 +419,54 @@ export const peopleAdminRoutes = new Hono<AppEnv>()
 
       return c.json({ ok: true as const });
     }
-  );
+  )
+  // Deleting is a second step after disabling: only a disabled person goes,
+  // with what they kept (person-erasure.ts).
+  .delete("/users/:id", changesAccess, async (c) => {
+    const userId = c.req.param("id");
+
+    if (userId === c.get("user").id) {
+      return apiError(
+        c,
+        400,
+        "BAD_REQUEST",
+        "You cannot delete your own account"
+      );
+    }
+
+    const result = await erasePerson(
+      c.env,
+      createDb(c.env.DB),
+      userId,
+      c.get("user").id
+    );
+
+    if (result === "not disabled") {
+      return apiError(
+        c,
+        409,
+        "CONFLICT",
+        "Disable the account before deleting the person"
+      );
+    }
+
+    if (result === "module failed") {
+      return apiError(
+        c,
+        502,
+        "BAD_GATEWAY",
+        "Some of the person's data could not be deleted; try again"
+      );
+    }
+
+    if (result === "changed") {
+      return apiError(
+        c,
+        409,
+        "CONFLICT",
+        "The person's addresses changed; try deleting them again"
+      );
+    }
+
+    return c.json({ ok: true as const, userId });
+  });

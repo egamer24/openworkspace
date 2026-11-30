@@ -30,6 +30,11 @@ export const coreWebhookEvents = {
     label: "User updated",
     description: "Name, role, or account status changed by an administrator.",
   },
+  "user.deleted": {
+    label: "User deleted",
+    description:
+      "A disabled person was permanently deleted by an administrator.",
+  },
   "mailbox.created": {
     label: "Mailbox created",
     description: "A personal or shared mailbox was provisioned.",

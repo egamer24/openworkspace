@@ -1,4 +1,4 @@
-import { and, eq, exists, ne } from "drizzle-orm";
+import { and, eq, exists, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { z } from "zod";
@@ -292,16 +292,51 @@ export async function announceMailboxSaved(env: Env, mailboxId: string) {
 /**
  * Deletes an address the way the admin API does: its aliases first, each
  * through this same path, then the row, its `mailbox.deleted` webhook and
- * every module's `mailboxDeleted` hook. Repeating it retries the hooks.
+ * every module's `mailboxDeleted` hook. Repeating it retries the hooks. A
+ * person's primary address stays ("primary"): it goes only with them.
  */
-export async function deleteMailboxAddress(
+export function deleteMailboxAddress(
   env: Env,
   db: Database,
   mailboxId: string
 ) {
+  return deleteAddress(env, db, mailboxId, false);
+}
+
+/**
+ * Deletes every address of a person who is being erased, their primary
+ * one included, as `deleteMailboxAddress` does: "deleted", or "changed"
+ * when one changed meanwhile and erasing should be tried again.
+ */
+export async function deletePersonalAddresses(
+  env: Env,
+  db: Database,
+  userId: string
+) {
+  // Aliases go with the address they deliver into.
+  const owned = await db
+    .select({ id: mailboxes.id })
+    .from(mailboxes)
+    .where(and(eq(mailboxes.ownerUserId, userId), isNull(mailboxes.aliasOf)));
+
+  const results = await Promise.all(
+    owned.map((mailbox) => deleteAddress(env, db, mailbox.id, true))
+  );
+
+  return results.every((result) => result === "deleted")
+    ? "deleted"
+    : "changed";
+}
+
+async function deleteAddress(
+  env: Env,
+  db: Database,
+  mailboxId: string,
+  primaryToo: boolean
+): Promise<"deleted" | "primary" | "changed"> {
   const webhookMailbox = await mailboxWebhookData(db, mailboxId);
 
-  if (webhookMailbox?.isPrimary) return "primary";
+  if (webhookMailbox?.isPrimary && !primaryToo) return "primary";
 
   const aliases = await db
     .select({ id: mailboxes.id })
@@ -310,7 +345,7 @@ export async function deleteMailboxAddress(
 
   // An alias has no aliases of its own, so this goes one level deep.
   const aliasResults = await Promise.all(
-    aliases.map((alias) => deleteMailboxAddress(env, db, alias.id))
+    aliases.map((alias) => deleteAddress(env, db, alias.id, false))
   );
 
   if (aliasResults.some((result) => result !== "deleted")) return "changed";
@@ -321,7 +356,12 @@ export async function deleteMailboxAddress(
     // An alias added meanwhile fails this on its foreign key: try again.
     const deleted = await db
       .delete(mailboxes)
-      .where(and(eq(mailboxes.id, mailboxId), eq(mailboxes.isPrimary, false)))
+      .where(
+        and(
+          eq(mailboxes.id, mailboxId),
+          primaryToo ? undefined : eq(mailboxes.isPrimary, false)
+        )
+      )
       .returning({ id: mailboxes.id })
       .then(
         (rows) => rows[0],

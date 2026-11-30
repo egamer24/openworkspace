@@ -85,25 +85,8 @@ function adminGroups() {
     ),
   ];
 
-  // A section's id is its URL segment, so only the first section with an id gets it.
-  const seen = new Set<string>();
-
-  return groups.map((group) => ({
-    ...group,
-    sections: group.sections.filter(({ id }) => {
-      if (!seen.has(id)) {
-        seen.add(id);
-
-        return true;
-      }
-
-      console.error(
-        `Administration section "${id}" is defined twice; the later one is left out`
-      );
-
-      return false;
-    }),
-  }));
+  // Section ids are unique: `clientModules` leaves out a taken one.
+  return groups;
 }
 
 /** The groups and sections the signed-in user may open, in navigation order. */

@@ -1,6 +1,7 @@
 import { env as workerEnv } from "cloudflare:workers";
 import { z } from "zod";
 
+import { CORE_CRON } from "../shared/crons.ts";
 import { required } from "../shared/invariant.ts";
 import type { Decoded } from "./codec.ts";
 import { decode, encode } from "./codec.ts";
@@ -455,7 +456,7 @@ function testHooks(workspace: Handlers, options: TestHookOptions) {
       }
 
       case "scheduled": {
-        const { cron = "17 * * * *", scheduledTime = Date.now() } =
+        const { cron = CORE_CRON, scheduledTime = Date.now() } =
           scheduledCall.parse(input) ?? {};
 
         const controller: ScheduledController = {

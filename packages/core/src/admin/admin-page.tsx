@@ -270,6 +270,17 @@ function AdminSectionPage({
     onError: (error) => toast.error(error.message),
   });
 
+  const deleteUser = useMutation({
+    mutationFn: async (id: string) =>
+      responseJson(await api.api.admin.users[":id"].$delete({ param: { id } })),
+    onSuccess: async () => {
+      toast.success("Person deleted");
+      go("people");
+      await invalidateAdminData(client);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
   function saveSelectedUser(input: UpdateUserInput, onSaved?: () => void) {
     if (selectedUser) {
       updateUser.mutate({ id: selectedUser.id, input }, { onSuccess: onSaved });
@@ -402,9 +413,11 @@ function AdminSectionPage({
                 user={selectedUser}
                 pending={updateUser.isPending}
                 accessLinkPending={createAccessLink.isPending}
+                deletePending={deleteUser.isPending}
                 onCreateAccessLink={() =>
                   createAccessLink.mutate(selectedUser.id)
                 }
+                onDelete={() => deleteUser.mutate(selectedUser.id)}
                 onSubmit={saveSelectedUser}
               />
               <UserMailboxes

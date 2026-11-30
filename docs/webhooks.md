@@ -25,6 +25,7 @@ Failed deliveries are retried up to five times.
 | ----------------- | -------------------------------------------------------- |
 | `user.joined`     | An invited person finishes registering                   |
 | `user.updated`    | An administrator changes a person's name, role or status |
+| `user.deleted`    | An administrator deletes a disabled person               |
 | `mailbox.created` | A personal or shared mailbox is added                    |
 | `mailbox.updated` | A mailbox's display name or members change               |
 | `mailbox.deleted` | A mailbox is permanently removed                         |

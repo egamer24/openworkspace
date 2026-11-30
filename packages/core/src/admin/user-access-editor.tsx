@@ -6,6 +6,7 @@ import {
   LoaderCircle,
   Save,
   ShieldCheck,
+  Trash2,
   UsersRound,
 } from "lucide-react";
 import { Controller, useController, useForm, useWatch } from "react-hook-form";
@@ -48,14 +49,19 @@ export function UserAccessEditor({
   user,
   pending,
   accessLinkPending,
+  deletePending,
   onSubmit,
   onCreateAccessLink,
+  onDelete,
 }: {
   user: AdminUser;
   pending: boolean;
   accessLinkPending: boolean;
+  deletePending: boolean;
   onSubmit: SaveUser;
   onCreateAccessLink: () => void;
+  /** Deletes the person for good; offered once they are disabled. */
+  onDelete: () => void;
 }) {
   const { confirm, dialog } = useConfirm();
   const saved = { name: user.name, active: user.status === "active" };
@@ -173,9 +179,34 @@ export function UserAccessEditor({
             <Link2Off /> Revoke invitation
           </Button>
         )}
+        {user.status === "disabled" && (
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={pending || accessLinkPending || deletePending}
+            onClick={async () => {
+              const confirmed = await confirm({
+                title: `Delete ${user.name} for good?`,
+                description:
+                  "Their mailboxes with all their mail, their drafts, signature, passkeys and app sign-ins are deleted, and can't be restored. Teams, team addresses and apps they set up stay.",
+                action: "Delete person",
+                destructive: true,
+              });
+
+              if (confirmed) onDelete();
+            }}
+          >
+            {deletePending ? (
+              <LoaderCircle className="animate-spin" />
+            ) : (
+              <Trash2 />
+            )}
+            Delete person
+          </Button>
+        )}
         <Button
           type="submit"
-          disabled={pending || accessLinkPending || !isDirty}
+          disabled={pending || accessLinkPending || deletePending || !isDirty}
         >
           {pending ? <LoaderCircle className="animate-spin" /> : <Save />}
           Save changes
