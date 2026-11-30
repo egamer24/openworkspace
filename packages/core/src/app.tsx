@@ -193,6 +193,10 @@ export function App() {
               path="appearance"
               element={<coreSettingsScreens.appearance.Component />}
             />
+            <Route
+              path="notifications"
+              element={<coreSettingsScreens.notifications.Component />}
+            />
             {modules
               .flatMap((module) => module.settings ?? [])
               .map(({ id, Component }) => (

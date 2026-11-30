@@ -405,3 +405,36 @@ test("auto-reply reports a failed mailbox list load", async ({ page }) => {
     0
   );
 });
+
+test("Mail → Notifications keeps a mailbox turned off, and points to this device's switch", async ({
+  page,
+}) => {
+  await openDemo(page);
+  await page.goto("/settings/mail-notifications");
+
+  const mailbox = page.getByRole("switch").first();
+  await expect(mailbox).toBeChecked();
+
+  const saved = (enabled: boolean) =>
+    page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/notifications/preferences/") &&
+        response.request().method() === "PUT" &&
+        response.request().postDataJSON().enabled === enabled
+    );
+
+  const off = saved(false);
+  await mailbox.click();
+  expect((await off).ok()).toBe(true);
+  await page.reload();
+  await expect(mailbox).not.toBeChecked();
+
+  // Back on, as the demo had it.
+  const on = saved(true);
+  await mailbox.click();
+  expect((await on).ok()).toBe(true);
+
+  await page.getByRole("link", { name: "Account → Notifications" }).click();
+  await expect(page).toHaveURL(/\/settings\/notifications$/u);
+  await expect(page.getByText("This device", { exact: true })).toBeVisible();
+});

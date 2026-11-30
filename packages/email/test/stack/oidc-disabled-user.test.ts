@@ -138,15 +138,15 @@ describe("OIDC user lifecycle", () => {
       .bind(userId)
       .first<{ id: string }>();
 
-    expect(userSession).toBeTruthy();
     const pushSubscriptionId = `push_${crypto.randomUUID()}`;
     await env.DB.prepare(`
-      INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO web_push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth)
+      VALUES (?, ?, ?, ?, ?, ?)
     `)
       .bind(
         pushSubscriptionId,
         userId,
+        required(userSession, "the user has a session").id,
         `https://push.example.test/${crypto.randomUUID()}`,
         "test-p256dh",
         "test-auth"
@@ -257,7 +257,7 @@ describe("OIDC user lifecycle", () => {
     await expect(socketClosed).resolves.toBe(1008);
 
     const remainingPushSubscriptions = await env.DB.prepare(
-      "SELECT count(*) AS count FROM push_subscriptions WHERE id = ?"
+      "SELECT count(*) AS count FROM web_push_subscriptions WHERE id = ?"
     )
       .bind(pushSubscriptionId)
       .first<{ count: number }>();

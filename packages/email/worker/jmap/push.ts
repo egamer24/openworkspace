@@ -3,12 +3,17 @@ import {
   sendPushNotification,
   topicFromString,
 } from "@mmmike/web-push/send";
-import { inJsonList, createDb, createId } from "@open-workspace/core/module";
+import {
+  inJsonList,
+  createDb,
+  createId,
+  isPublicPushEndpoint,
+} from "@open-workspace/core/module";
+import type { VapidConfiguration } from "@open-workspace/core/module";
 import { mailboxAccess, mailboxes, users } from "@open-workspace/core/schema";
 import { and, eq, gt, isNotNull, lte } from "drizzle-orm";
 
 import { jmapPushSubscriptions } from "../db/schema";
-import { isPublicPushEndpoint } from "../mail/push-endpoint";
 import { stateChange, wantsMailChanges } from "./push-types";
 import type { JmapStateMessage, StateChange } from "./push-types";
 
@@ -19,12 +24,6 @@ const MAX_SUBSCRIPTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** State changes are worth little once a client resyncs anyway. */
 const STATE_CHANGE_TTL_SECONDS = 24 * 60 * 60;
-
-export type PushVapid = {
-  publicKey: string;
-  privateKey: string;
-  subject: string;
-};
 
 type Subscription = typeof jmapPushSubscriptions.$inferSelect;
 
@@ -56,7 +55,7 @@ export function subscriptionExpiry(
 export async function postToSubscription(
   subscription: Pick<Subscription, "url" | "p256dh" | "auth">,
   body: StateChange | PushVerification,
-  vapid: PushVapid | null,
+  vapid: VapidConfiguration | null,
   options: { ttl: number; topic?: string }
 ) {
   // Registered before the rule: gone, as a push service would say.
@@ -111,7 +110,7 @@ export function newVerificationCode() {
 /** Sends the PushVerification object a new subscription is confirmed with. */
 export async function sendVerification(
   subscription: Subscription,
-  vapid: PushVapid | null
+  vapid: VapidConfiguration | null
 ) {
   await postToSubscription(
     subscription,
@@ -132,7 +131,7 @@ export async function sendVerification(
 export async function deliverJmapStateChange(
   env: Env,
   input: { mailboxId: string } & JmapStateMessage,
-  vapid: PushVapid
+  vapid: VapidConfiguration
 ) {
   const db = createDb(env.DB);
   const now = new Date();

@@ -75,6 +75,9 @@ export function devWorkspaceStack(props: {
         hostname: `${process.env.DEV_HOST ?? "localhost"}:${port}`,
         modules: props.modules ?? [],
         backups: props.backups,
+        // Push services take only a mailto: or https: contact, and the
+        // local app is served over http.
+        pushContact: "mailto:admin@demo.example",
         mockAuth,
         // Seed files only for the mock-auth demo; OpenWorkspace skips an absent seed.
         seed: mockAuth ? renderSeeds(props.seed, mailDomains[0]) : undefined,

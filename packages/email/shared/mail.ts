@@ -112,9 +112,10 @@ export type MailboxPushJob =
   | (MailboxPushJobBase &
       (
         | { type: "dispatch" }
+        /** One person's notification, sent to their devices with `sendPush`. */
         | {
-            type: "deliver";
-            targetSubscriptionId: string;
+            type: "notify";
+            userId: string;
             mailboxDisplayName: string;
           }
       ))

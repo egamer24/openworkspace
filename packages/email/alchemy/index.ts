@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { VapidKeys } from "@open-workspace/core/alchemy";
 import type { WorkspaceModuleInfra } from "@open-workspace/core/alchemy";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { Random } from "alchemy/Random";
@@ -56,8 +55,6 @@ const deliveryEvents = [
 ];
 
 export type EmailInfraProps = {
-  /** Contact for push services (mailto: or https:); defaults to the app's URL. */
-  pushContact?: string;
   /**
    * Days a conversation stays in Trash or Spam before it is deleted
    * permanently. Spam defaults to 30; Trash, or a folder set to null, keeps
@@ -154,9 +151,6 @@ const emailRoutingToken = () =>
     };
   });
 
-/** The contact push services see, bound only when configured. */
-type PushSubjectEnv = { VAPID_SUBJECT?: string };
-
 /** `Email({ retention })` in days, bound only for folders that delete mail. */
 type RetentionEnv = {
   TRASH_RETENTION_DAYS?: string;
@@ -241,15 +235,9 @@ const emailEnv = (
   Effect.gen(function* () {
     const alchemy = yield* Effect.serviceOption(AlchemyContext);
     const dev = Option.isSome(alchemy) && alchemy.value.dev;
-    const vapid = yield* VapidKeys("VapidKeys", {});
     // Signs the remote image proxy's tokens; minted once, kept in state.
     const remoteKey = yield* Random("MailRemoteKey", { bytes: 32 });
     const bucket = mailStorage(origin, dev);
-    // Push services see the configured contact; without one the Worker
-    // falls back to the app's URL, so the binding is left out.
-    const pushSubject: PushSubjectEnv = {};
-
-    if (props.pushContact) pushSubject.VAPID_SUBJECT = props.pushContact;
 
     const emailRouting: Partial<
       Effect.Success<ReturnType<typeof emailRoutingToken>>
@@ -262,10 +250,6 @@ const emailEnv = (
        * deployed, the local S3 endpoint under `alchemy dev`.
        */
       MAIL_S3: Cloudflare.R2.S3Credentials(bucket, { access: "read-write" }),
-      /** Web Push keys Alchemy mints, and the contact push services see. */
-      VAPID_PUBLIC_KEY: vapid.publicKey,
-      VAPID_PRIVATE_KEY: vapid.privateKey,
-      ...pushSubject,
       ...retentionEnv(props.retention),
       ...emailRouting,
       ...archiveEnv(props.archive, dev),

@@ -1,4 +1,11 @@
-import { KeyRound, Palette, Plug, ShieldCheck, UserRound } from "lucide-react";
+import {
+  Bell,
+  KeyRound,
+  Palette,
+  Plug,
+  ShieldCheck,
+  UserRound,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Fragment } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
@@ -32,6 +39,12 @@ const coreSections: SettingsSection[] = [
     label: "Appearance",
     description: "Light, dark, or match the system.",
     Icon: Palette,
+  },
+  {
+    id: "notifications",
+    label: "Notifications",
+    description: "Alerts on this device.",
+    Icon: Bell,
   },
   {
     id: "sessions",

@@ -45,6 +45,7 @@ export const configured = Alchemy.Stack(
         },
       },
     },
-    modules: [Email({ pushContact: "mailto:it@example.com" })],
+    pushContact: "mailto:it@example.com",
+    modules: [Email()],
   })
 );

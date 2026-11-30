@@ -1,10 +1,9 @@
-import { readBounded } from "@open-workspace/core/module";
+import { assertPublicUrl, readBounded } from "@open-workspace/core/module";
 import { z } from "zod";
 
 import type { BimiResult, BimiStatus } from "../../shared/mail-sender-intel";
 import { isAbortError } from "./doh";
 import type { DnsResolver } from "./doh";
-import { assertProxyableRemoteUrl } from "./remote-proxy";
 
 /**
  * BIMI logo lookup without VMC/CMC validation: we show the domain's own logo
@@ -162,7 +161,7 @@ async function lookup(input: {
   let url: URL;
 
   try {
-    url = assertProxyableRemoteUrl(record.location);
+    url = assertPublicUrl(record.location);
   } catch {
     return {
       status: "invalid",

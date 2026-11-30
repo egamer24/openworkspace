@@ -4,12 +4,11 @@ import {
   hashToken,
   issueProperties,
 } from "@open-workspace/core/module";
-import type { Issue } from "@open-workspace/core/module";
+import type { Issue, VapidConfiguration } from "@open-workspace/core/module";
 import { z } from "zod";
 
 import { MAIL_ORGANIZE_SCOPE, MAIL_SEND_SCOPE } from "../../shared/permissions";
 import type { composeSchema } from "../mail/schemas";
-import type { PushVapid } from "./push";
 
 export const CORE = "urn:ietf:params:jmap:core";
 export const MAX_OBJECTS = 500;
@@ -49,7 +48,7 @@ export type JmapContext = {
   /** The token's mail scopes; each method needs its own (`scopes` of its definition). */
   scopes: readonly string[];
   /** Signs pushes to Web Push services; null when push is not configured. */
-  vapid: PushVapid | null;
+  vapid: VapidConfiguration | null;
   accounts: JmapAccount[];
   requestUrl: string;
 };

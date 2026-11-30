@@ -6,7 +6,7 @@ import { parseMailboxRealtimeUpdate } from "@open-workspace/email/shared/mail.ts
 import { z } from "zod";
 
 import { readJson } from "./json.ts";
-import { env, hooks, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
+import { env, mailbox, useFreshWorkspace, worker } from "./workspace.ts";
 
 useFreshWorkspace();
 
@@ -329,121 +329,6 @@ describe("mailbox realtime", () => {
 });
 
 describe("notification preferences", () => {
-  it("binds a push registration to the current account", async () => {
-    const { VAPID_PUBLIC_KEY } = await hooks.env("VAPID_PUBLIC_KEY");
-    const endpoint = `https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`;
-
-    const create = await worker.fetch(
-      new Request("http://example.test/api/notifications/subscriptions", {
-        method: "PUT",
-        headers: { cookie: session.cookie, "content-type": "application/json" },
-        body: JSON.stringify({
-          endpoint,
-          keys: {
-            p256dh: VAPID_PUBLIC_KEY,
-            auth: "AAAAAAAAAAAAAAAAAAAAAA",
-          },
-        }),
-      })
-    );
-
-    expect(create.status).toBe(200);
-    await expect(
-      env.DB.prepare(
-        "SELECT user_id AS userId FROM push_subscriptions WHERE endpoint = ?"
-      )
-        .bind(endpoint)
-        .first<{ userId: string }>()
-    ).resolves.toMatchObject({ userId: session.userId });
-
-    const remove = await worker.fetch(
-      new Request("http://example.test/api/notifications/subscriptions", {
-        method: "DELETE",
-        headers: { cookie: session.cookie, "content-type": "application/json" },
-        body: JSON.stringify({ endpoint }),
-      })
-    );
-
-    expect(remove.status).toBe(200);
-    await expect(
-      env.DB.prepare("SELECT id FROM push_subscriptions WHERE endpoint = ?")
-        .bind(endpoint)
-        .first()
-    ).resolves.toBeNull();
-  });
-
-  it("rejects malformed browser push keys", async () => {
-    const create = await worker.fetch(
-      new Request("http://example.test/api/notifications/subscriptions", {
-        method: "PUT",
-        headers: { cookie: session.cookie, "content-type": "application/json" },
-        body: JSON.stringify({
-          endpoint: `https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`,
-          keys: { p256dh: "not-a-p256-key", auth: "too-short" },
-        }),
-      })
-    );
-
-    expect(create.status).toBe(400);
-  });
-
-  it("keeps account push when an unrelated session expires", async () => {
-    const { VAPID_PUBLIC_KEY } = await hooks.env("VAPID_PUBLIC_KEY");
-    const expiredTokenHash = `expired_${crypto.randomUUID()}`;
-    const expiredSessionId = `ses_${crypto.randomUUID()}`;
-    const pushSubscriptionId = `push_${crypto.randomUUID()}`;
-    const endpoint = `https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`;
-    const now = Date.now();
-    await env.DB.prepare(`
-      INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `)
-      .bind(
-        expiredSessionId,
-        session.userId,
-        expiredTokenHash,
-        now - 1,
-        now - 60_000
-      )
-      .run();
-    await env.DB.prepare(`
-      INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth)
-      VALUES (?, ?, ?, ?, ?)
-    `)
-      .bind(
-        pushSubscriptionId,
-        session.userId,
-        endpoint,
-        VAPID_PUBLIC_KEY,
-        "AAAAAAAAAAAAAAAAAAAAAA"
-      )
-      .run();
-
-    const login = await worker.fetch(
-      new Request("http://example.test/api/auth/mock/login", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId: session.userId }),
-      })
-    );
-
-    expect(login.status).toBe(200);
-    expect(
-      await env.DB.prepare(
-        "SELECT COUNT(*) AS count FROM sessions WHERE token_hash = ?"
-      )
-        .bind(expiredTokenHash)
-        .first<{ count: number }>()
-    ).toMatchObject({ count: 1 });
-    expect(
-      await env.DB.prepare(
-        "SELECT COUNT(*) AS count FROM push_subscriptions WHERE id = ?"
-      )
-        .bind(pushSubscriptionId)
-        .first<{ count: number }>()
-    ).toMatchObject({ count: 1 });
-  });
-
   it("defaults each accessible mailbox to enabled and stores a personal override", async () => {
     const { cookie, mailboxId } = session;
 

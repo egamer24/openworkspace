@@ -3,7 +3,7 @@ import type { SQL } from "drizzle-orm";
 
 import type { Database } from "../db/client";
 import { sessions } from "../db/schema";
-import { moduleHookStatements } from "../modules";
+import { endedSessionPushDeletion } from "../push/delivery";
 
 export async function sessionsForUser(
   db: Database,
@@ -31,8 +31,8 @@ export async function sessionsForUser(
 
 /**
  * The way a person's sessions end: deleting those `where` picks, and in
- * the same D1 batch what the modules keep for them (`sessionsEnded`).
- * The first statement returns the ids deleted.
+ * the same D1 batch the push subscriptions of their devices. The first
+ * statement returns the ids deleted.
  */
 export function endSessions(db: Database, userId: string, where?: SQL) {
   return [
@@ -40,7 +40,7 @@ export function endSessions(db: Database, userId: string, where?: SQL) {
       .delete(sessions)
       .where(and(eq(sessions.userId, userId), where))
       .returning({ id: sessions.id }),
-    ...moduleHookStatements("sessionsEnded", db, userId),
+    endedSessionPushDeletion(db, userId),
   ] as const;
 }
 

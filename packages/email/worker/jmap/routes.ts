@@ -8,6 +8,7 @@ import {
   jmapProtectedResourceMetadataUrl,
   jmapResourceUri,
   oidcIssuer,
+  vapidConfiguration,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
 import { mailboxAccess, mailboxes } from "@open-workspace/core/schema";
@@ -24,7 +25,6 @@ import {
   MAIL_SEND_SCOPE,
   mailScopes,
 } from "../../shared/permissions";
-import { vapidConfiguration } from "../mail/push-notifications";
 import {
   createComposerUploadIntent,
   finalizeComposerUpload,

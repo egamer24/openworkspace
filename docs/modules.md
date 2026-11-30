@@ -164,12 +164,45 @@ const ownNotes = new Hono<AppEnv>()
   own routes through `api`, so a token only sees what its scopes allow.
 - Declare webhook events once in `shared/`, on both the server and client
   parts, and send them with `queueWebhookEvent`.
+- Send a push notification with `sendPush(env, userId, { title, body, url, tag })`
+  (see [Push notifications](#push-notifications)).
 
 The Worker refuses to start if two modules use the same name, permission,
 scope, webhook event or queue role, if two handle incoming mail, or if a
 module's server factory returns a module of another name than its
 `WorkspaceModuleInfra`. A deploy fails if a module binds a name core or
 another module binds.
+
+## Push notifications
+
+Core keeps each person's devices: they turn notifications on for a browser
+under **Settings → Notifications**, and that one subscription serves every
+module (a browser has a single one for the app). A module only decides who
+hears about what:
+
+```ts
+import { sendPush } from "@open-workspace/core/module";
+
+await sendPush(env, event.userId, {
+  title: "Standup in 5 minutes",
+  body: "Room 2 · until 10:30",
+  url: `/calendar/${event.id}`, // a path in the app; opened when it's clicked
+  tag: `event-${event.id}`, // a newer push with the same tag replaces it
+});
+```
+
+`sendPush` queues one delivery per device of the person, if they're active,
+and resolves once queued. A delivery is retried on its own when the push
+service is down and dropped after 15 minutes; a device the push service says
+is gone is forgotten. Without Web Push configured it does nothing. To let
+people choose what notifies them (mail does it per mailbox), keep the
+preference in the module's tables and its own Settings section, and check it
+before calling `sendPush`.
+
+`OpenWorkspace({ pushContact })` sets the contact push services see. A module
+that speaks a push protocol of its own (mail's JMAP push) gets the server's
+VAPID keys from `vapidConfiguration(env)`, and checks a URL it is given with
+`isPublicPushEndpoint`.
 
 ## Backups
 

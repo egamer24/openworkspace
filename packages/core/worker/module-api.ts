@@ -108,6 +108,19 @@ export { sendInBatches } from "./lib/queue";
 // A fetched response's body, read no further than a limit.
 export { readBounded } from "./lib/stream";
 
+// Where the Worker may send a request a user named: public hosts only.
+export { assertPublicUrl } from "./lib/public-url";
+
+// Push notifications to a person's devices, and the VAPID identity behind
+// them for a module's own push (JMAP's).
+export { sendPush, type PushNotification } from "./push/delivery";
+
+export {
+  isPublicPushEndpoint,
+  vapidConfiguration,
+  type VapidConfiguration,
+} from "./push/vapid";
+
 export {
   createId,
   emailDomain,

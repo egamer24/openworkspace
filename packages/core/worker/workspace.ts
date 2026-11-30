@@ -38,6 +38,8 @@ import {
   wellKnownRoutes,
 } from "./oidc/routes";
 import { cleanupExpiredOidcArtifacts } from "./oidc/service";
+import { consumeWebPush } from "./push/delivery";
+import { pushRoutes } from "./push/routes";
 import { samlLoginRoutes, samlRoutes } from "./saml/routes";
 import { syncDeclaredSsoApps } from "./sso/declared-apps";
 import { syncDeclaredWebhooks } from "./webhooks/declared";
@@ -94,6 +96,7 @@ export const coreApp = new Hono<AppEnv>()
   .route("/api/bootstrap", bootstrapRoutes)
   .route("/api/workspace-logo", logoRoutes)
   .route("/api/avatars", avatarRoutes)
+  .route("/api/push", pushRoutes)
   .get(CORE_PATHS.webManifest, webManifest)
   .route("/api/auth", authRoutes)
   .route("/api/auth/mock", mockAuthRoutes)
@@ -116,6 +119,7 @@ const coreQueues = new Map<string, QueueConsumer>([
     coreQueueRoles.identitySync,
     (batch, env) => consumeIdentitySync(batch, env),
   ],
+  [coreQueueRoles.webPush, (batch, env) => consumeWebPush(batch, env)],
 ] satisfies [CoreQueueRole, QueueConsumer][]);
 
 /** `QUEUE_NAMES`: each queue role's deployed queue name. */

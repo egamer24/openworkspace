@@ -9,7 +9,6 @@ import {
   deleteMailboxAddress,
 } from "../../worker/admin/mailbox-routes.ts";
 import { revokeUserAccess } from "../../worker/auth/revocation.ts";
-import { revokeUserSession } from "../../worker/auth/session-records.ts";
 import {
   consumeChallenge,
   deleteExpiredChallenges,
@@ -25,6 +24,8 @@ import {
   BackchannelLogoutError,
   deliverBackchannelLogout,
 } from "../../worker/oidc/backchannel-logout.ts";
+import { sendPush } from "../../worker/push/delivery.ts";
+import type { PushNotification } from "../../worker/push/delivery.ts";
 import {
   syncScimConnection,
   testScimConnection,
@@ -90,8 +91,9 @@ function failingStatements(db: Database, userId: string) {
 }
 
 /**
- * Runs `revoke` with a module installed whose session hooks contribute a
- * failing statement, then puts the workspace's own modules back.
+ * Runs `revoke` with a module installed whose `sessionsRevoked` hook
+ * contributes a failing statement, then puts the workspace's own modules
+ * back.
  */
 async function withFailingModule<T>(revoke: () => Promise<T>) {
   const modules = workspaceModules();
@@ -101,7 +103,6 @@ async function withFailingModule<T>(revoke: () => Promise<T>) {
     {
       name: "failing",
       hooks: {
-        sessionsEnded: failingStatements,
         sessionsRevoked: failingStatements,
       },
     },
@@ -114,16 +115,8 @@ async function withFailingModule<T>(revoke: () => Promise<T>) {
   }
 }
 
-/** Session revocations whose module statement fails, to show they are one batch. */
+/** A revocation whose module statement fails, to show it is one batch. */
 const revocation = {
-  "revocation.revokeSessionWithFailingModule": (
-    { env },
-    userId: string,
-    sessionId: string
-  ) =>
-    withFailingModule(() =>
-      revokeUserSession(createDb(env.DB), userId, sessionId)
-    ),
   "revocation.revokeAccessWithFailingModule": ({ env }, userId: string) =>
     withFailingModule(() => revokeUserAccess(env, createDb(env.DB), userId)),
 } satisfies Record<string, TestHook>;
@@ -523,7 +516,45 @@ const eventListener = {
   },
 } satisfies Record<string, TestHook>;
 
+/**
+ * `sendPush` with the push queue's producer replaced by a recorder, and
+ * optionally other VAPID keys: the jobs it queued.
+ */
+async function sendPushRecorded(
+  env: Env,
+  userId: string,
+  notification: PushNotification,
+  vapid: Partial<Pick<Env, "VAPID_PUBLIC_KEY" | "VAPID_PRIVATE_KEY">> = {}
+) {
+  const sent: unknown[] = [];
+  const noBacklog = { backlogCount: 0, backlogBytes: 0 };
+
+  const webPush: Env["WEB_PUSH"] = {
+    metrics: () => Promise.resolve(noBacklog),
+    send: (body) => {
+      sent.push(body);
+
+      return Promise.resolve({ metadata: { metrics: noBacklog } });
+    },
+    sendBatch: (messages) => {
+      sent.push(...Array.from(messages, (message) => message.body));
+
+      return Promise.resolve({ metadata: { metrics: noBacklog } });
+    },
+  };
+
+  await sendPush({ ...env, ...vapid, WEB_PUSH: webPush }, userId, notification);
+
+  return sent;
+}
+
 export const coreHooks = {
+  "push.send": (
+    { env },
+    userId: string,
+    notification: PushNotification,
+    vapid?: Partial<Pick<Env, "VAPID_PUBLIC_KEY" | "VAPID_PRIVATE_KEY">>
+  ) => sendPushRecorded(env, userId, notification, vapid),
   /** The schedules the probe module's `scheduled` ran for since the last read. */
   "modules.probeSchedules": () => probeSchedules.splice(0),
   ...eventListener,

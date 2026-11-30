@@ -395,19 +395,6 @@ describe("public OIDC clients", () => {
       .first<SessionRow>();
 
     expect(originalSession).toBeTruthy();
-    const pushSubscriptionId = `push_${crypto.randomUUID()}`;
-    await env.DB.prepare(`
-      INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth)
-      VALUES (?, ?, ?, ?, ?)
-    `)
-      .bind(
-        pushSubscriptionId,
-        userId,
-        `https://push.example.test/${crypto.randomUUID()}`,
-        "test-p256dh",
-        "test-auth"
-      )
-      .run();
 
     const reauthenticated = await worker.fetch(
       new Request(`${issuer}/api/auth/mock/login`, {
@@ -445,14 +432,6 @@ describe("public OIDC clients", () => {
     expect(after.id).not.toBe(before.id);
     expect(after.token_hash).not.toBe(before.token_hash);
     expect(after.created_at).toBeGreaterThanOrEqual(before.created_at);
-
-    const retainedPush = await env.DB.prepare(
-      "SELECT user_id FROM push_subscriptions WHERE id = ?"
-    )
-      .bind(pushSubscriptionId)
-      .first<{ user_id: string }>();
-
-    expect(retainedPush?.user_id).toBe(userId);
 
     const staleSessionState = await worker.fetch(
       new Request(`${issuer}/api/bootstrap`, {

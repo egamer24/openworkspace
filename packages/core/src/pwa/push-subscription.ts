@@ -1,7 +1,6 @@
 import type { PushSubscriptionData } from "@mmmike/web-push/client";
-import { responseJson } from "@open-workspace/core/ui";
 
-import { mailApi } from "../lib/mail-api";
+import { api, responseJson } from "../lib/api";
 import { pushKeyMatches } from "./push-key";
 
 const SERVICE_WORKER_READY_TIMEOUT_MS = 10_000;
@@ -50,13 +49,13 @@ async function serializedSubscription(subscription: PushSubscription) {
 
 async function bindPushSubscription(subscription: PushSubscriptionData) {
   await responseJson(
-    await mailApi.api.notifications.subscriptions.$put({ json: subscription })
+    await api.api.push.subscriptions.$put({ json: subscription })
   );
 }
 
 async function removeServerPushSubscription(endpoint: string) {
   await responseJson(
-    await mailApi.api.notifications.subscriptions.$delete({
+    await api.api.push.subscriptions.$delete({
       json: { endpoint },
     })
   );
@@ -130,9 +129,7 @@ export async function syncCurrentPushSubscription() {
 
   if (Notification.permission !== "granted") return;
 
-  const config = await responseJson(
-    await mailApi.api.notifications.config.$get()
-  );
+  const config = await responseJson(await api.api.push.config.$get());
 
   if (!config.publicKey) return;
 

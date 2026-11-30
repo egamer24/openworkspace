@@ -9,13 +9,6 @@ import { mailApi } from "../lib/mail-api";
  * client.tsx). Kept free of UI imports so the app's entry stays small.
  */
 
-export const pushConfigQuery = queryOptions({
-  queryKey: ["push-config"],
-  queryFn: async () =>
-    responseJson(await mailApi.api.notifications.config.$get()),
-  staleTime: 60_000,
-});
-
 export const notificationPreferencesQuery = queryOptions({
   queryKey: ["notification-preferences"],
   queryFn: async () =>

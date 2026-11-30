@@ -103,8 +103,9 @@ export type ClientModule = {
   /** Runs after sign-in (and on reconnect); retried on failure. */
   afterSignIn?: () => Promise<void>;
   /**
-   * Runs before sign-out, while the session still works, e.g. to drop this
-   * device's push subscription. Sign-out goes ahead even if it fails.
+   * Runs before sign-out, while the session still works, e.g. to forget
+   * what the module stored for this device. Sign-out goes ahead even if it
+   * fails.
    */
   beforeSignOut?: () => Promise<void>;
 };
@@ -150,7 +151,14 @@ export type UserAddress = EditedAddress & {
 
 /** URL segments of core's own sections under /settings and /admin. */
 const coreSectionIds = {
-  settings: ["profile", "appearance", "sessions", "mcp", "connected-apps"],
+  settings: [
+    "profile",
+    "appearance",
+    "notifications",
+    "sessions",
+    "mcp",
+    "connected-apps",
+  ],
   admin: [
     "people",
     "teams",
@@ -270,10 +278,36 @@ export function seedModules(
   }
 }
 
-/** Lets every module clean up before sign-out; failures do not stop it. */
+/**
+ * Core's own part of signing in and out: this device's push subscription,
+ * which every module's notifications share. It follows the session, so it
+ * is claimed after sign-in and dropped before sign-out.
+ */
+const corePushDevice: ClientModule = {
+  name: "core",
+  afterSignIn: async () => {
+    const { syncCurrentPushSubscription } =
+      await import("./pwa/push-subscription");
+
+    await syncCurrentPushSubscription();
+  },
+  beforeSignOut: async () => {
+    const { removePushSubscriptionForSignOut } =
+      await import("./pwa/push-subscription");
+
+    await removePushSubscriptionForSignOut();
+  },
+};
+
+/** What runs after sign-in and before sign-out: core's part, then each module's. */
+export function signInParts() {
+  return [corePushDevice, ...clientModules()];
+}
+
+/** Lets core and every module clean up before sign-out; failures do not stop it. */
 export async function beforeSignOut() {
   await Promise.all(
-    clientModules().map(async (module) => {
+    signInParts().map(async (module) => {
       try {
         await module.beforeSignOut?.();
       } catch (error) {

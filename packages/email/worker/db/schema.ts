@@ -75,42 +75,6 @@ export const signatures = sqliteTable(
 );
 
 /**
- * Browsers that get new-mail notifications, one row per device, bound to
- * the session that last registered it. Rows from before sessions were
- * recorded have none and are removed only with all of a person's sessions.
- */
-export const pushSubscriptions = sqliteTable(
-  "push_subscriptions",
-  {
-    id: text("id").primaryKey(),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    /**
-     * Not a foreign key: expiry must not take the device's notifications
-     * with them. Re-registering moves the row to the new session; a session
-     * that ends otherwise (signed out, revoked, pushed out) removes it (the
-     * `sessionsEnded` hook).
-     */
-    sessionId: text("session_id"),
-    endpoint: text("endpoint").notNull(),
-    p256dh: text("p256dh").notNull(),
-    auth: text("auth").notNull(),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
-      .notNull()
-      .default(sql`(unixepoch() * 1000)`),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
-      .notNull()
-      .default(sql`(unixepoch() * 1000)`),
-  },
-  (table) => [
-    uniqueIndex("push_subscriptions_endpoint_unique").on(table.endpoint),
-    index("push_subscriptions_user_idx").on(table.userId),
-    index("push_subscriptions_session_idx").on(table.sessionId),
-  ]
-);
-
-/**
  * What people said about a sender in each mailbox (one row per message), so
  * every mailbox's classifier hears about spam reported elsewhere.
  * Per mailbox and address the latest stance wins: "not spam" replaces reports.

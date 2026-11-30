@@ -1,6 +1,7 @@
 import type { AppEnv } from "@open-workspace/core/module";
 import {
   apiError,
+  assertPublicUrl,
   rateLimitedResponse,
   withinRateLimit,
   timed,
@@ -9,7 +10,6 @@ import {
 import { Hono } from "hono";
 
 import { proxiedRemoteImage } from "./edge-cache";
-import { assertProxyableRemoteUrl } from "./remote-proxy";
 import { verifyRemoteToken } from "./remote-token";
 import { remoteProxyQuerySchema } from "./schemas";
 
@@ -40,7 +40,7 @@ export const mailRemoteRoutes = new Hono<AppEnv>().get(
     }
 
     try {
-      assertProxyableRemoteUrl(url);
+      assertPublicUrl(url);
     } catch (error) {
       return apiError(
         c,

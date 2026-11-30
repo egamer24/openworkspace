@@ -14,6 +14,7 @@ import { clientModules } from "./modules";
 import {
   accountSessionsQuery,
   connectedAppsQuery,
+  pushConfigQuery,
 } from "./settings/settings-queries";
 
 /**
@@ -35,6 +36,14 @@ export const coreSettingsScreens = {
       (module) => module.AppearanceSettings
     )
   ),
+  notifications: {
+    ...preloadable(() =>
+      import("./settings/notifications-page").then(
+        (module) => module.NotificationsSettings
+      )
+    ),
+    prefetch: (queryClient) => void queryClient.prefetchQuery(pushConfigQuery),
+  },
   sessions: {
     ...preloadable(() =>
       import("./settings/sessions-page").then(

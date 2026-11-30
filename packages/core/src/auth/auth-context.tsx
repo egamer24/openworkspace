@@ -8,9 +8,9 @@ import { api, responseJson } from "../lib/api";
 import type { SuccessfulResponse } from "../lib/api";
 import {
   beforeSignOut,
-  clientModules,
   prefetchModules,
   seedModules,
+  signInParts,
 } from "../modules";
 import type { ClientModule } from "../modules";
 import { prefetchScreen } from "../screens";
@@ -208,7 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (syncing) return;
       syncing = true;
       void Promise.all(
-        clientModules()
+        signInParts()
           .filter((module) => module.afterSignIn)
           .map((module) => runAfterSignIn(module, () => active))
       ).finally(() => {

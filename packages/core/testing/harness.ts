@@ -58,6 +58,9 @@ export function testWorkspaceStack(props: {
         hostname: "example.test",
         modules: props.modules ?? [],
         backups: props.backups,
+        // Push services take only a mailto: or https: contact, and the
+        // stack is served over http.
+        pushContact: "mailto:test@example.test",
         wrap: { server: props.wrap },
         mockAuth: true,
         env: {

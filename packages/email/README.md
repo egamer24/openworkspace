@@ -18,8 +18,7 @@ OpenWorkspace({
 so a zone with another provider's MX records must have them removed first, or
 the deploy fails.
 
-It takes three options. `pushContact` is the `mailto:` or `https:` contact push
-services see; without it they see the app's URL. `retention` is how many days
+It takes two options. `retention` is how many days
 a conversation stays in Trash or Spam before it is deleted, as
 `{ trash, spam }`: Spam defaults to 30, and Trash (or a folder set to `null`)
 keeps mail until someone empties it. `archive: { years }` keeps a write-once

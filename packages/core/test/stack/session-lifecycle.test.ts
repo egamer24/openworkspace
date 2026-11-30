@@ -1,14 +1,19 @@
 import { describe, expect, it } from "bun:test";
 
-import { hashToken } from "@open-workspace/core/module";
-import { required } from "@open-workspace/core/shared";
 import { z } from "zod";
 
-import { sessionCookie } from "./cookies.ts";
-import { readJson } from "./json.ts";
-import { env, hooks, useFreshWorkspace, worker } from "./workspace.ts";
+import { required } from "../../shared/invariant.ts";
+import { env, hooks, useFreshWorkspace, worker } from "../../testing/client.ts";
+import { hashToken } from "../../worker/lib/crypto.ts";
 
 useFreshWorkspace();
+
+/** The session cookie a sign-in sets, as a Cookie header sends it back. */
+const sessionCookie = (response: Response) =>
+  required(
+    response.headers.get("set-cookie")?.split(";", 1)[0],
+    "signing in sets a session cookie"
+  );
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -76,7 +81,7 @@ async function bindPush(cookie: string, endpoint: string) {
   const { VAPID_PUBLIC_KEY } = await hooks.env("VAPID_PUBLIC_KEY");
 
   const response = await worker.fetch(
-    new Request("http://example.test/api/notifications/subscriptions", {
+    new Request("http://example.test/api/push/subscriptions", {
       method: "PUT",
       headers: { cookie, "content-type": "application/json" },
       body: JSON.stringify({
@@ -146,7 +151,7 @@ describe("session and push ownership", () => {
           headers: { cookie: firstCookie },
         })
       )
-      .then((response) => readJson(response, authState));
+      .then(async (response) => authState.parse(await response.json()));
 
     const newState = await worker
       .fetch(
@@ -154,7 +159,7 @@ describe("session and push ownership", () => {
           headers: { cookie: secondCookie },
         })
       )
-      .then((response) => readJson(response, authState));
+      .then(async (response) => authState.parse(await response.json()));
 
     expect(oldState.authenticated).toBe(false);
     expect(newState.authenticated).toBe(true);
@@ -185,7 +190,7 @@ describe("session and push ownership", () => {
     await bindPush(await login(secondUserId), endpoint);
 
     const owner = await env.DB.prepare(
-      "SELECT user_id AS userId FROM push_subscriptions WHERE endpoint = ?"
+      "SELECT user_id AS userId FROM web_push_subscriptions WHERE endpoint = ?"
     )
       .bind(endpoint)
       .first<{ userId: string }>();
@@ -209,7 +214,7 @@ describe("session and push ownership", () => {
     const statuses = await Promise.all(
       endpoints.map(async (endpoint) => {
         const response = await worker.fetch(
-          new Request("http://example.test/api/notifications/subscriptions", {
+          new Request("http://example.test/api/push/subscriptions", {
             method: "PUT",
             headers: { cookie, "content-type": "application/json" },
             body: JSON.stringify({
@@ -229,7 +234,7 @@ describe("session and push ownership", () => {
     expect(statuses).toEqual(endpoints.map(() => 400));
     expect(
       await env.DB.prepare(
-        "SELECT COUNT(*) AS count FROM push_subscriptions WHERE endpoint IN (?, ?, ?, ?, ?, ?)"
+        "SELECT COUNT(*) AS count FROM web_push_subscriptions WHERE endpoint IN (?, ?, ?, ?, ?, ?)"
       )
         .bind(...endpoints)
         .first()
@@ -279,7 +284,7 @@ describe("session and push ownership", () => {
 
     expect(
       await env.DB.prepare(
-        "SELECT session_id AS sessionId FROM push_subscriptions WHERE endpoint = ?"
+        "SELECT session_id AS sessionId FROM web_push_subscriptions WHERE endpoint = ?"
       )
         .bind(laptop.endpoint)
         .first()
@@ -304,7 +309,7 @@ describe("session and push ownership", () => {
     expect(adminRevoke.status).toBe(200);
 
     const remaining = await env.DB.prepare(
-      "SELECT endpoint FROM push_subscriptions WHERE user_id = ?"
+      "SELECT endpoint FROM web_push_subscriptions WHERE user_id = ?"
     )
       .bind(userId)
       .all();
@@ -330,7 +335,7 @@ describe("session and push ownership", () => {
     // Expired, the session still names the device: its push stays.
     expect(
       await env.DB.prepare(
-        "SELECT session_id AS sessionId FROM push_subscriptions WHERE endpoint = ?"
+        "SELECT session_id AS sessionId FROM web_push_subscriptions WHERE endpoint = ?"
       )
         .bind(endpoint)
         .first()
@@ -346,7 +351,7 @@ describe("session and push ownership", () => {
     );
 
     const subscription = env.DB.prepare(
-      "SELECT session_id AS sessionId FROM push_subscriptions WHERE endpoint = ?"
+      "SELECT session_id AS sessionId FROM web_push_subscriptions WHERE endpoint = ?"
     ).bind(endpoint);
 
     expect(await subscription.first()).toBeNull();
@@ -367,20 +372,13 @@ describe("session and push ownership", () => {
     expect(await subscription.first()).toBeNull();
   });
 
-  it("revokes around a push without a session and one now another person's", async () => {
+  it("revokes around a push that is now another person's", async () => {
     const userId = await createUser("Shared Device User");
     const otherUserId = await createUser("Next Device User");
     const cookie = await login(userId);
     const keptCookie = await login(userId);
     const movedEndpoint = `https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`;
-    const legacyEndpoint = `https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`;
     await bindPush(cookie, movedEndpoint);
-    // Registered before sessions were recorded: no session of its own.
-    await env.DB.prepare(
-      "INSERT INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth) VALUES (?, ?, NULL, ?, 'p256dh', 'auth')"
-    )
-      .bind(`psb_${crypto.randomUUID()}`, userId, legacyEndpoint)
-      .run();
 
     const session = required(
       await sessionForCookie(cookie),
@@ -399,17 +397,12 @@ describe("session and push ownership", () => {
 
     expect(revoke.status).toBe(200);
     expect(
-      (
-        await env.DB.prepare(
-          "SELECT endpoint, user_id AS userId FROM push_subscriptions WHERE endpoint IN (?, ?) ORDER BY user_id = ?"
-        )
-          .bind(movedEndpoint, legacyEndpoint, otherUserId)
-          .all()
-      ).results
-    ).toEqual([
-      { endpoint: legacyEndpoint, userId },
-      { endpoint: movedEndpoint, userId: otherUserId },
-    ]);
+      await env.DB.prepare(
+        "SELECT user_id AS userId FROM web_push_subscriptions WHERE endpoint = ?"
+      )
+        .bind(movedEndpoint)
+        .first()
+    ).toEqual({ userId: otherUserId });
   });
 
   it("drops a session's push when it signs out of an app (OIDC logout)", async () => {
@@ -430,7 +423,7 @@ describe("session and push ownership", () => {
     expect(await sessionForCookie(cookie)).toBeNull();
     expect(
       await env.DB.prepare(
-        "SELECT id FROM push_subscriptions WHERE endpoint = ?"
+        "SELECT id FROM web_push_subscriptions WHERE endpoint = ?"
       )
         .bind(endpoint)
         .first()
@@ -453,7 +446,7 @@ describe("session and push ownership", () => {
     expect(logout.status).toBe(200);
     expect(
       await env.DB.prepare(
-        "SELECT id FROM push_subscriptions WHERE endpoint = ?"
+        "SELECT id FROM web_push_subscriptions WHERE endpoint = ?"
       )
         .bind(endpoint)
         .first()

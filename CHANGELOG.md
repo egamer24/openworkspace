@@ -5,6 +5,29 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Changed
+
+- Push notifications belong to the workspace, not to mail: a device is turned
+  on under **Settings → Notifications**, and every app's notifications reach
+  it. Which mailboxes notify you is under **Settings → Mail → Notifications**.
+- Modules can send push notifications with `sendPush` from
+  `@open-workspace/core/module` (see
+  [Modules → Push notifications](https://openworkspace.dev/docs/modules#push-notifications)).
+- The contact push services see is set with `OpenWorkspace({ pushContact })`
+  instead of `Email({ pushContact })`.
+- Modules no longer get a `sessionsEnded` hook; core drops a device's
+  notifications with its session itself.
+
+### Upgrade notes
+
+- Move `pushContact`, if you set it, from `Email({ … })` to
+  `OpenWorkspace({ … })`.
+- Devices stop getting notifications until they're turned on again: each
+  person opens **Settings → Notifications** on each browser or installed app
+  and chooses **Enable**. Mailbox choices are kept.
+
 ## 0.5.2 — 2026-11-30
 
 ### Added

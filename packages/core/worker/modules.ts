@@ -152,15 +152,6 @@ export type WorkspaceModule = {
      */
     personErased?: (env: Env, userId: string) => Promise<void>;
     /**
-     * Some of a person's browser sessions ended: signed out, revoked,
-     * replaced by a sign-in on the same browser, or pushed out by newer
-     * ones. Returns the statements that drop what the module keeps for
-     * their sessions that no longer exist; they run after the deletions in
-     * the same D1 batch, so both land or neither does. Expiry deletes
-     * nothing: a device whose session expired signs in again.
-     */
-    sessionsEnded?: (db: Database, userId: string) => BatchStatement[];
-    /**
      * Every session of a person was revoked: they were disabled, or
      * recovered their account. Returns the statements that drop what the
      * module keeps per device, run in the revocations' D1 batch.

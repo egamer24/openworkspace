@@ -299,6 +299,43 @@ export const sessions = sqliteTable(
   ]
 );
 
+/**
+ * Browsers that get the person's push notifications (`sendPush`), one row
+ * per device: a browser has one subscription for the app, which every
+ * module's notifications share.
+ */
+export const webPushSubscriptions = sqliteTable(
+  "web_push_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /**
+     * The session that last registered the device. Not a foreign key:
+     * expiry must not take the device's notifications with it, and the app
+     * registers again on every start, which moves the row to the new
+     * session. A session that ends otherwise (signed out, revoked, pushed
+     * out) removes it.
+     */
+    sessionId: text("session_id").notNull(),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    uniqueIndex("web_push_subscriptions_endpoint_unique").on(table.endpoint),
+    index("web_push_subscriptions_user_idx").on(table.userId),
+    index("web_push_subscriptions_session_idx").on(table.sessionId),
+  ]
+);
+
 export const webhookEndpoints = sqliteTable(
   "webhook_endpoints",
   {

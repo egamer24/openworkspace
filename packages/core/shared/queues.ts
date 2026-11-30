@@ -6,6 +6,7 @@
 export const coreQueueRoles = {
   webhooks: "webhooks",
   identitySync: "identity-sync",
+  webPush: "web-push",
 } as const;
 
 export type CoreQueueRole =

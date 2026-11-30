@@ -28,9 +28,8 @@ import { consumeOfficePreviews } from "./mail/office-preview-queue";
 import { erasePersonMail } from "./mail/person-erasure";
 import {
   consumePushNotifications,
-  deleteEndedSessionPushSubscriptions,
-  deleteUserPushSubscriptions,
-  pushNotificationRoutes,
+  deleteUserJmapPushSubscriptions,
+  notificationPreferenceRoutes,
 } from "./mail/push-notifications";
 import { receiveEmail } from "./mail/receive";
 import { mailRemoteRoutes } from "./mail/remote-routes";
@@ -53,7 +52,7 @@ const mailPublicRoutes = new Hono<AppEnv>()
   .route("/", jmapRoutes)
   .route("/api/downloads", mailDownloadRoutes)
   .route("/api/demo", demoRoutes)
-  .route("/api/notifications", pushNotificationRoutes);
+  .route("/api/notifications", notificationPreferenceRoutes);
 
 /** The routes this module adds, for the browser's typed client. */
 export const mailBrowserApi = new Hono<AppEnv>()
@@ -101,8 +100,7 @@ export function email() {
       },
       mailboxDeleted: deleteMailboxStorage,
       personErased: erasePersonMail,
-      sessionsEnded: deleteEndedSessionPushSubscriptions,
-      sessionsRevoked: deleteUserPushSubscriptions,
+      sessionsRevoked: deleteUserJmapPushSubscriptions,
       seedDemo: (env) => seedEmailDemo(env),
     },
   } satisfies WorkspaceModule;

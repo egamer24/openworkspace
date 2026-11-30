@@ -53,14 +53,13 @@ export default Alchemy.Stack(
 | `modules`     | The apps in the workspace, such as `Email()`.                                                                                                                    |
 | `apps`        | Single sign-on apps declared in code. See [Single sign-on](sso.md#declare-apps-in-code).                                                                         |
 | `webhooks`    | Webhook endpoints declared in code. See [Webhooks](webhooks.md#declare-endpoints-in-code).                                                                       |
+| `pushContact` | The `mailto:` or `https:` contact push services see for the workspace's notifications, instead of the app's URL.                                                 |
 | `env`         | Extra Worker bindings or variables.                                                                                                                              |
 | `mockAuth`    | Local development and tests only: a demo sign-in that works only on `localhost`.                                                                                 |
 | `seed`, `dev` | Local development only: SQL files to load into the database, and the host and port for `alchemy dev`.                                                            |
 
-`Email()` takes three options:
+`Email()` takes two options:
 
-- `pushContact`: the `mailto:` or `https:` contact push services see, instead
-  of the app's URL.
 - `retention`: how many days a conversation stays in Trash or Spam before it is
   deleted permanently, as `{ trash, spam }`. Spam defaults to 30 days. Trash,
   or a folder set to `null`, keeps mail until someone empties it. For example,

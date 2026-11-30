@@ -28,7 +28,6 @@ import {
   autoReplyMailboxesQuery,
   mailArchiveQuery,
   notificationPreferencesQuery,
-  pushConfigQuery,
   signatureQuery,
 } from "./settings/settings-queries";
 
@@ -86,17 +85,16 @@ const mail: ClientModule = {
   routes: [{ path: MAIL_ROUTE, Component: MailboxRoute }],
   settings: [
     {
-      id: "notifications",
+      id: "mail-notifications",
       label: "Notifications",
-      description: "New mail alerts for this device and your mailboxes.",
+      description: "Which mailboxes alert you to new mail.",
       Icon: Bell,
       ...preloadable(() =>
         import("./settings/notifications-page").then(
-          (module) => module.NotificationsSettings
+          (module) => module.MailNotificationsSettings
         )
       ),
       prefetch: (queryClient) => {
-        void queryClient.prefetchQuery(pushConfigQuery);
         void queryClient.prefetchQuery(notificationPreferencesQuery);
       },
     },
@@ -196,18 +194,6 @@ const mail: ClientModule = {
   },
   seed: seedMail,
   prefetch: prefetchMail,
-  afterSignIn: async () => {
-    const { syncCurrentPushSubscription } =
-      await import("./pwa/push-subscription");
-
-    await syncCurrentPushSubscription();
-  },
-  beforeSignOut: async () => {
-    const { removePushSubscriptionForSignOut } =
-      await import("./pwa/push-subscription");
-
-    await removePushSubscriptionForSignOut();
-  },
 };
 
 export default mail;

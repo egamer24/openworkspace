@@ -30,7 +30,12 @@ import { buildClient } from "./client.ts";
 import type { WorkspaceModuleClient } from "./client.ts";
 import { workerEntrySource, writeWorkerEntry } from "./entry.ts";
 import type { WorkspaceServerEntry } from "./entry.ts";
-import { keyProviders, OidcSigningKey, SigningCertificate } from "./keys.ts";
+import {
+  keyProviders,
+  OidcSigningKey,
+  SigningCertificate,
+  VapidKeys,
+} from "./keys.ts";
 import { workspaceOrigin } from "./origin.ts";
 import { ssoProviders, workspaceEndpoints } from "./sso.ts";
 import { webhookProviders } from "./webhooks.ts";
@@ -164,6 +169,11 @@ export type OpenWorkspaceProps = {
   apps?: DeclaredResource[];
   /** Webhook endpoints (`Webhook` resources); read-only in the admin UI. */
   webhooks?: DeclaredResource[];
+  /**
+   * The contact push services see for the workspace's push notifications,
+   * `mailto:` or `https:`; the app's URL when left out.
+   */
+  pushContact?: string;
   /** Extra Worker bindings or variables. */
   env?: Cloudflare.WorkerBindingProps;
   /**
@@ -346,6 +356,8 @@ const localEndpointsFirst = Effect.map(isDev, (dev) =>
 /** Plain-text variables only some workspaces set. */
 type OptionalVariables = {
   ALLOW_MOCK_AUTH?: string;
+  /** `pushContact`; without it the Worker gives push services the app's URL. */
+  VAPID_SUBJECT?: string;
 };
 
 /** The backup bucket, bound only with `backups`. */
@@ -364,7 +376,13 @@ const workerCompatibility = { date: "2026-07-21", flags: ["nodejs_compat"] };
 const workspaceBindings = (
   props: Pick<
     OpenWorkspaceProps,
-    "hostname" | "apps" | "webhooks" | "seed" | "mockAuth" | "backups"
+    | "hostname"
+    | "apps"
+    | "webhooks"
+    | "seed"
+    | "mockAuth"
+    | "backups"
+    | "pushContact"
   >,
   origin: string,
   dir: string,
@@ -387,8 +405,10 @@ const workspaceBindings = (
 
     const webhooks = Cloudflare.Queues.Queue("Webhooks", {});
     const identitySync = Cloudflare.Queues.Queue("IdentitySync", {});
+    const webPush = Cloudflare.Queues.Queue("WebPush", {});
 
     const oidcKey = yield* OidcSigningKey("OidcSigningKey", {});
+    const vapid = yield* VapidKeys("VapidKeys", {});
 
     const saml = yield* SigningCertificate("SamlSigningCertificate", {
       commonName: new URL(origin).hostname,
@@ -449,6 +469,12 @@ const workspaceBindings = (
         queue: identitySync,
         settings,
       },
+      {
+        id: "WebPushConsumer",
+        role: coreQueueRoles.webPush,
+        queue: webPush,
+        settings,
+      },
       ...modules.flatMap((module) => module.consumers ?? []),
     ];
 
@@ -476,6 +502,8 @@ const workspaceBindings = (
 
     // The demo sign-in, for localhost only (auth/mock.ts).
     if (props.mockAuth) variables.ALLOW_MOCK_AUTH = "true";
+
+    if (props.pushContact) variables.VAPID_SUBJECT = props.pushContact;
     // A bucket of its own, so a mistake in another can't take the backups with it.
     const backup: BackupEnv = {};
 
@@ -496,6 +524,8 @@ const workspaceBindings = (
       IMAGES: Cloudflare.Images.Images("IMAGES"),
       WEBHOOKS: webhooks,
       IDENTITY_SYNC: identitySync,
+      // Push notifications to people's devices, one job per device (`sendPush`).
+      WEB_PUSH: webPush,
       // Throttles, one binding per limit, shared by core and modules.
       ...rateLimitEnv(),
       /** The app's origin: what OIDC and SAML sign for, and the passkeys' relying party. */
@@ -504,6 +534,9 @@ const workspaceBindings = (
       OIDC_SIGNING_PRIVATE_JWK: oidcKey.privateJwk,
       SAML_SIGNING_PRIVATE_KEY: saml.privateKey,
       SAML_SIGNING_CERTIFICATE: saml.certificate,
+      /** Web Push keys that identify the Worker to push services. */
+      VAPID_PUBLIC_KEY: vapid.publicKey,
+      VAPID_PRIVATE_KEY: vapid.privateKey,
       /** Single sign-on apps declared in alchemy.run.ts, as JSON (shared/sso-declarations.ts). */
       SSO_APPS: ssoApps,
       /** Webhook endpoints declared in alchemy.run.ts, with their secrets, as JSON. */
@@ -520,6 +553,7 @@ const workspaceBindings = (
     const optionalCoreBindings = new Set<string>([
       "BACKUP_STORAGE",
       "ALLOW_MOCK_AUTH",
+      "VAPID_SUBJECT",
     ] satisfies (keyof BackupEnv | keyof OptionalVariables)[]);
 
     for (const [name, owner] of bindingOwners) {

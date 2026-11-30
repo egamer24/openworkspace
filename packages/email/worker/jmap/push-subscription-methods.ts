@@ -1,11 +1,14 @@
 /** PushSubscription/get and /set (RFC 8620 §7.2). */
-import { inJsonList, createDb } from "@open-workspace/core/module";
+import {
+  inJsonList,
+  createDb,
+  isPublicPushEndpoint,
+} from "@open-workspace/core/module";
 import { waitUntil } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { jmapPushSubscriptions } from "../db/schema";
-import { isPublicPushEndpoint } from "../mail/push-endpoint";
 import type { JsonObject, RequestState } from "./method-core";
 import {
   MethodError,

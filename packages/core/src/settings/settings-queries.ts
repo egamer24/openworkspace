@@ -14,6 +14,12 @@ export const accountSessionsQuery = queryOptions({
   queryFn: async () => responseJson(await api.api.auth.sessions.$get()),
 });
 
+export const pushConfigQuery = queryOptions({
+  queryKey: ["push-config"],
+  queryFn: async () => responseJson(await api.api.push.config.$get()),
+  staleTime: 60_000,
+});
+
 export const connectedAppsQuery = queryOptions({
   queryKey: ["connected-apps"],
   queryFn: async () =>
