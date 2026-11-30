@@ -229,7 +229,7 @@ export function googleAccessToken(options: GoogleCredentialsOptions) {
 
   return Promise.reject(
     new Error(
-      "The Google credentials are neither a service account key nor a Desktop app OAuth client (see https://openworkspace.dev/docs/migration)"
+      "The Google credentials are neither a service account key nor a Desktop app OAuth client (see https://openworkspace.dev/docs/migration-google)"
     )
   );
 }

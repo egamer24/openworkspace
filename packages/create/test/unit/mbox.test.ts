@@ -104,9 +104,9 @@ describe("mbox reader", () => {
     expect(fromLineDate("From 1810@xxx Tue Mar 03 09:15:00 +0100 2026")).toBe(
       Date.UTC(2026, 2, 3, 8, 15)
     );
-    expect(fromLineDate("From MAILER-DAEMON Mon Mar  2 10:00:00 2026")).toBe(
-      Date.UTC(2026, 2, 2, 10)
-    );
+    expect(
+      fromLineDate("From MAILER-DAEMON Mon Mar  2 10:00:00 2026")
+    ).toBeUndefined();
     expect(fromLineDate("From someone")).toBeUndefined();
   });
 });

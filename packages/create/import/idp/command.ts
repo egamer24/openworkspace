@@ -19,6 +19,10 @@ const HELP = `bunx @open-workspace/create import idp <source> --workspace <url> 
   csv      --file <directory.csv> (header: type,name,email,groups)
   saml     --file <service provider metadata XML>
 
+  --groups <list|inbox>     What groups with an address become (default list)
+  --include-suspended      Also import suspended or disabled users
+  --invites <file.csv>     Where invitation links go (default openworkspace-invitations.csv)
+
 Invites people, creates teams and imports supported SSO apps disabled. Existing apps are skipped.
 See https://openworkspace.dev/docs/migration for source permissions and the SSO cutover.`;
 
@@ -40,6 +44,8 @@ export async function idpCommand(args: string[], deps: CliDeps) {
       tenant: { type: "string" },
       "client-id": { type: "string" },
       invites: { type: "string" },
+      groups: { type: "string" },
+      "include-suspended": { type: "boolean" },
     },
   });
 

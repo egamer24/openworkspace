@@ -92,7 +92,9 @@ export async function readOkta(org: string, token: string, fetchImpl: Fetch) {
       person(
         u.profile.email,
         [u.profile.firstName, u.profile.lastName].filter(Boolean).join(" "),
-        u.status !== "ACTIVE"
+        // Locked out, a password expired or being recovered: still people
+        // who work here.
+        ["SUSPENDED", "DEPROVISIONED"].includes(u.status)
       )
     );
   }

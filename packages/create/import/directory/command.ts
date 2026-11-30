@@ -190,7 +190,16 @@ async function applyAction(action: Action, context: ApplyContext) {
         // The invitation may be saved with its answer lost (the request
         // tried again then finds the address taken): someone here under
         // the address, still invited, gets a new link in its place.
-        const saved = await savedInvitationLink(workspace, action.email);
+        // A failed lookup clears the marker too, or every later invitation
+        // in this run would find it; a rerun asks again.
+        let saved: Awaited<ReturnType<typeof savedInvitationLink>>;
+
+        try {
+          saved = await savedInvitationLink(workspace, action.email);
+        } catch (lookupError) {
+          invites.clear();
+          throw lookupError;
+        }
 
         if (!saved) {
           invites.clear();

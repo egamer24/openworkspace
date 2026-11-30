@@ -163,7 +163,8 @@ const MONTHS = [
 /**
  * The date on an mbox "From " line, in ms: Gmail's Takeout writes when the
  * message arrived there ("From 1781…@xxx Tue Mar 03 10:00:00 +0000 2026").
- * Classic ctime dates without a zone are read as UTC.
+ * A classic ctime date has no zone and, from Thunderbird, is when the
+ * message was copied there: undefined, so the Date header counts instead.
  */
 export function fromLineDate(fromLine: string) {
   const match =
@@ -171,7 +172,7 @@ export function fromLineDate(fromLine: string) {
       fromLine
     );
 
-  if (!match) return undefined;
+  if (!match?.[6]) return undefined;
   const [, monthName = ""] = match;
   const month = MONTHS.indexOf(monthName.toLowerCase());
 
@@ -188,11 +189,10 @@ export function fromLineDate(fromLine: string) {
 
   const zone = match[6];
 
-  const offset = zone
-    ? (zone[0] === "-" ? -1 : 1) *
-      (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(3, 5))) *
-      60_000
-    : 0;
+  const offset =
+    (zone[0] === "-" ? -1 : 1) *
+    (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(3, 5))) *
+    60_000;
 
   return utc - offset;
 }
