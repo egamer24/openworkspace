@@ -136,7 +136,8 @@ export const webhookAdminRoutes = new Hono<AppEnv>()
   .post("/:id/rotate-secret", async (c) => {
     const result = await rotateWebhookSecret(
       createDb(c.env.DB),
-      c.req.param("id")
+      c.req.param("id"),
+      c.get("user").id
     );
 
     if (!result) {

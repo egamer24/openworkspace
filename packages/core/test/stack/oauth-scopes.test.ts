@@ -154,4 +154,31 @@ describe("an app's OAuth token", () => {
       )
     ).toEqual(["probe.write", "probe.write"]);
   });
+
+  it("acts on another administrator only with admin.access", async () => {
+    await env.DB.prepare(
+      "INSERT INTO users (id, name, role, status) VALUES ('usr_other_admin', 'Other admin', 'admin', 'active')"
+    ).run();
+
+    const [people, access] = await Promise.all(
+      ["admin.people", "admin.people admin.access"].map(tokenFor)
+    );
+
+    const disable = async (token: string) =>
+      missingScope(
+        await worker.fetch(
+          new Request(`${origin}/api/admin/users/usr_other_admin`, {
+            method: "PATCH",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ status: "disabled" }),
+          })
+        )
+      );
+
+    expect(await disable(required(people, "a token"))).toBe("admin.access");
+    expect(await disable(required(access, "a token"))).toBe("status 200");
+  });
 });

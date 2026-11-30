@@ -181,3 +181,41 @@ export function clientRules(client: {
     },
   };
 }
+
+const loopbackHosts = new Set(["127.0.0.1", "[::1]"]);
+
+/**
+ * Whether the app registered `redirectUri`. A native app's loopback IP
+ * redirect may use any port (RFC 8252 §7.3), since it listens on whichever
+ * is free; everything else must match exactly.
+ */
+export function registersRedirect(
+  registered: readonly string[],
+  redirectUri: string
+) {
+  if (registered.includes(redirectUri)) return true;
+
+  if (!URL.canParse(redirectUri)) return false;
+
+  const asked = new URL(redirectUri);
+
+  if (asked.protocol !== "http:" || !loopbackHosts.has(asked.hostname)) {
+    return false;
+  }
+
+  asked.port = "";
+
+  return registered.some((uri) => {
+    if (!URL.canParse(uri)) return false;
+
+    const known = new URL(uri);
+
+    if (known.protocol !== "http:" || !loopbackHosts.has(known.hostname)) {
+      return false;
+    }
+
+    known.port = "";
+
+    return known.href === asked.href;
+  });
+}

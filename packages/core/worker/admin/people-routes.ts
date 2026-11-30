@@ -12,7 +12,12 @@ import { mailDomainAllowed, mailDomainRefusal } from "../config/mail-domains";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
 import { uniqueConflict } from "../db/errors";
-import { accessLinks, mailboxes, users } from "../db/schema";
+import {
+  accessLinks,
+  mailboxes,
+  passkeyCredentials,
+  users,
+} from "../db/schema";
 import type { AppEnv } from "../env";
 import type { BatchStatement } from "../lib/batch";
 import { randomToken, hashToken } from "../lib/crypto";
@@ -291,8 +296,22 @@ export const peopleAdminRoutes = new Hono<AppEnv>()
       const nameChanged =
         input.name !== undefined && input.name !== target.name;
 
-      const statusChanged =
-        input.status !== undefined && input.status !== target.status;
+      // Someone who never joined has no passkey: turning them on gives back
+      // their invitation (a revoked one, or one still open), never an active
+      // account nobody can sign in to.
+      const [passkey] =
+        input.status === "active"
+          ? await db
+              .select({ id: passkeyCredentials.credentialId })
+              .from(passkeyCredentials)
+              .where(eq(passkeyCredentials.userId, userId))
+              .limit(1)
+          : [];
+
+      const status =
+        input.status === "active" && !passkey ? "invited" : input.status;
+
+      const statusChanged = status !== undefined && status !== target.status;
 
       // A status change changes who is a member of the mailboxes they open:
       // the Everyone team counts only active people, so its mailboxes are
@@ -314,7 +333,7 @@ export const peopleAdminRoutes = new Hono<AppEnv>()
           name: input.name,
           role: input.role,
           permissions: input.permissions,
-          status: input.status,
+          status,
           updatedAt: now,
         })
         .where(
@@ -360,8 +379,7 @@ export const peopleAdminRoutes = new Hono<AppEnv>()
               )
           : null;
 
-      const disabled =
-        input.status === "disabled" && target.status !== "disabled";
+      const disabled = status === "disabled" && target.status !== "disabled";
 
       if (disabled) {
         await revokeUserAccess(c.env, db, userId, {

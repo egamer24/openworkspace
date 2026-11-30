@@ -339,10 +339,13 @@ function TeamEditor({
 
   const { confirm, dialog: confirmDialog } = useConfirm();
   const deleteHintId = useId();
+  const formId = useId();
 
   return (
     <div className={adminPanelClass}>
-      <form onSubmit={submit} inert={!team && save.isPending}>
+      {/* The addresses save on their own, so they sit outside the form,
+          between its fields and its footer; Save names the form. */}
+      <form id={formId} onSubmit={submit} inert={!team && save.isPending}>
         <div className="border-border/70 bg-surface-sunken/60 border-b px-5 py-4">
           <p className="text-muted-foreground font-mono text-[11px] tracking-[0.06em]">
             {team ? team.id : "New team"}
@@ -445,54 +448,55 @@ function TeamEditor({
             )}
           </fieldset>
         </AdminPanelBody>
-
-        <AdminPanelFooter className={team ? "justify-between" : undefined}>
-          {team && (
-            <div className="flex min-w-0 items-center gap-3">
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={remove.isPending || mailboxes.length > 0}
-                aria-describedby={
-                  mailboxes.length > 0 ? deleteHintId : undefined
-                }
-                onClick={async () => {
-                  const confirmed = await confirm({
-                    title: `Delete ${team.name}?`,
-                    description:
-                      "The team is removed for everyone. Its members keep their accounts.",
-                    action: "Delete team",
-                    destructive: true,
-                  });
-
-                  if (confirmed) remove.mutate();
-                }}
-              >
-                <Trash2 /> Delete
-              </Button>
-              {mailboxes.length > 0 ? (
-                <p id={deleteHintId} className="text-muted-foreground text-xs">
-                  Delete the team's addresses first.
-                </p>
-              ) : null}
-            </div>
-          )}
-          <Button type="submit" disabled={save.isPending || (team && !isDirty)}>
-            {save.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : (
-              <Save />
-            )}
-            {team ? "Save team" : "Create team"}
-          </Button>
-        </AdminPanelFooter>
-        {confirmDialog}
       </form>
       {team && (
-        <AdminPanelBody>
+        <AdminPanelBody className="pt-0">
           <TeamAddresses team={team} mailboxes={mailboxes} domains={domains} />
         </AdminPanelBody>
       )}
+      <AdminPanelFooter className={team ? "justify-between" : undefined}>
+        {team && (
+          <div className="flex min-w-0 items-center gap-3">
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={remove.isPending || mailboxes.length > 0}
+              aria-describedby={mailboxes.length > 0 ? deleteHintId : undefined}
+              onClick={async () => {
+                const confirmed = await confirm({
+                  title: `Delete ${team.name}?`,
+                  description:
+                    "The team is removed for everyone. Its members keep their accounts.",
+                  action: "Delete team",
+                  destructive: true,
+                });
+
+                if (confirmed) remove.mutate();
+              }}
+            >
+              <Trash2 /> Delete
+            </Button>
+            {mailboxes.length > 0 ? (
+              <p id={deleteHintId} className="text-muted-foreground text-xs">
+                Delete the team's addresses first.
+              </p>
+            ) : null}
+          </div>
+        )}
+        <Button
+          type="submit"
+          form={formId}
+          disabled={save.isPending || (team && !isDirty)}
+        >
+          {save.isPending ? (
+            <LoaderCircle className="animate-spin" />
+          ) : (
+            <Save />
+          )}
+          {team ? "Save team" : "Create team"}
+        </Button>
+      </AdminPanelFooter>
+      {confirmDialog}
     </div>
   );
 }

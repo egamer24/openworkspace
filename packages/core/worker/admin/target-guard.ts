@@ -1,8 +1,13 @@
+import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 
 import { userTargetRefusalReason } from "../../shared/workspace";
-import { effectivePermissions } from "../auth/permissions";
+import {
+  actsAsAdministrator,
+  adminAccessRefusal,
+  effectivePermissions,
+} from "../auth/permissions";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
 import { users } from "../db/schema";
@@ -95,12 +100,28 @@ export async function userTargetRefusal(
  */
 export const guardUserTarget = (param: string) =>
   createMiddleware<AppEnv>(async (c, next) => {
-    const refusal = await userTargetRefusal(c, createDb(c.env.DB), [
-      c.req.param(param) ?? "",
-    ]);
+    const db = createDb(c.env.DB);
+    const userId = c.req.param(param) ?? "";
+    const refusal = await userTargetRefusal(c, db, [userId]);
 
     if (refusal) {
       return apiError(c, refusal.status, refusal.code, refusal.message);
+    }
+
+    // Renaming, disabling or signing out another administrator: an app does
+    // it only with admin.access, as it would anything else of theirs.
+    if (userId !== c.get("user").id && !actsAsAdministrator(c)) {
+      const [target] = await db
+        .select({ role: users.role })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+
+      if (target?.role === "admin") {
+        const accessRefusal = adminAccessRefusal(c);
+
+        if (accessRefusal) return accessRefusal;
+      }
     }
 
     await next();

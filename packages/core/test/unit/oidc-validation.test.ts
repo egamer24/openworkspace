@@ -7,6 +7,7 @@ import {
   normalizeAllowedOidcOrigin,
 } from "../../shared/sso-fields.ts";
 import type { AppEnv } from "../../worker/env.ts";
+import { registersRedirect } from "../../worker/oidc/client-rules.ts";
 import { oidcIssuer, publicJwks } from "../../worker/oidc/keys.ts";
 
 // A deployment's bindings: its origin and signing key.
@@ -104,5 +105,31 @@ describe("OIDC URL validation", () => {
         OIDC_SIGNING_PRIVATE_JWK: JSON.stringify(privateJwk),
       })
     ).rejects.toThrow(/at least 2048 bits/u);
+  });
+});
+
+describe("registered redirect URIs", () => {
+  const registered = [
+    "https://app.example.test/callback",
+    "http://127.0.0.1/callback",
+    "http://[::1]:8080/cb",
+    "http://localhost:3000/cb",
+  ];
+
+  it.each([
+    ["https://app.example.test/callback", true],
+    ["https://app.example.test/callback/", false],
+    ["https://app.example.test:8443/callback", false],
+    ["http://127.0.0.1/callback", true],
+    ["http://127.0.0.1:53682/callback", true],
+    ["http://127.0.0.1:53682/other", false],
+    ["http://127.0.0.1:53682/callback?x=1", false],
+    ["https://127.0.0.1:53682/callback", false],
+    ["http://[::1]:49152/cb", true],
+    ["http://localhost:3000/cb", true],
+    ["http://localhost:3001/cb", false],
+    ["not a url", false],
+  ])("%s → %p", (uri, expected) => {
+    expect(registersRedirect(registered, uri)).toBe(expected);
   });
 });

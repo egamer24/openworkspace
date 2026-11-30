@@ -34,7 +34,7 @@ import type { AppEnv } from "../env";
 import { hashToken, randomToken } from "../lib/crypto";
 import { createId } from "../lib/ids";
 import { groupValues } from "../sso/access";
-import { clientRules } from "./client-rules";
+import { clientRules, registersRedirect } from "./client-rules";
 import {
   ACCESS_TOKEN_TTL_MS,
   AUTHORIZATION_CODE_TTL_MS,
@@ -237,7 +237,7 @@ export async function finishAuthorizationRequest(
   // registers it; otherwise it ends on the error page.
   const client = await findEnabledClient(db, request.clientId);
 
-  if (!client.redirectUris.includes(request.redirectUri)) {
+  if (!registersRedirect(client.redirectUris, request.redirectUri)) {
     throw new OidcError(
       "invalid_request",
       "The registered redirect URI has changed"
@@ -385,7 +385,7 @@ export async function resumeAuthorizationRequest(
 ) {
   const client = await findEnabledClient(db, request.clientId);
 
-  if (!client.redirectUris.includes(request.redirectUri)) {
+  if (!registersRedirect(client.redirectUris, request.redirectUri)) {
     throw new OidcError(
       "invalid_request",
       "The registered redirect URI has changed"
@@ -548,7 +548,7 @@ export async function exchangeAuthorizationCode(
     throw new OidcError("invalid_grant", "Redirect URI does not match");
   }
 
-  if (!input.client.redirectUris.includes(input.redirectUri)) {
+  if (!registersRedirect(input.client.redirectUris, input.redirectUri)) {
     throw new OidcError(
       "invalid_grant",
       "Redirect URI is no longer registered"

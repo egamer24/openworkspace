@@ -102,13 +102,14 @@ export function declaredSync(options: {
      * Applies them again now, even if they had applied: what they name (a
      * team) changed. D1 is then right for every isolate, which keeps
      * skipping them. A run already under way finishes first, so one that
-     * read the old teams can't come after this one.
+     * read the old teams can't come after this one; a run started after it
+     * read the new ones, so a reapply at the same time joins it.
      */
     async reapply(env: Env) {
       await running;
       applied = undefined;
       retry = undefined;
-      running = run(env, options.source(env), true)
+      running ??= run(env, options.source(env), true)
         .catch((error) =>
           console.error(`Could not apply declared ${options.label}`, error)
         )

@@ -589,3 +589,44 @@ describe("the last administrator", () => {
     });
   }
 });
+
+describe("turning on someone who never joined", () => {
+  it("gives back their invitation instead of an account without a passkey", async () => {
+    const response = await call(adminCookie, "/api/admin/invitations", {
+      method: "POST",
+      json: { name: "Revoked", email: "revoked@example.test" },
+    });
+
+    expect(response.status).toBe(201);
+
+    const { accessLink } = invitation.parse(await response.json());
+    const path = `/api/admin/users/${accessLink.userId}`;
+
+    const status = () =>
+      env.DB.prepare("SELECT status FROM users WHERE id = ?")
+        .bind(accessLink.userId)
+        .first();
+
+    await expectStatus(200, adminCookie, path, {
+      method: "PATCH",
+      json: { status: "disabled" },
+    });
+    expect(await status()).toEqual({ status: "disabled" });
+
+    await expectStatus(200, adminCookie, path, {
+      method: "PATCH",
+      json: { status: "active" },
+    });
+    expect(await status()).toEqual({ status: "invited" });
+
+    await expectStatus(200, adminCookie, path, {
+      method: "PATCH",
+      json: { status: "active" },
+    });
+    expect(await status()).toEqual({ status: "invited" });
+
+    await expectStatus(201, adminCookie, `${path}/access-link`, {
+      method: "POST",
+    });
+  });
+});

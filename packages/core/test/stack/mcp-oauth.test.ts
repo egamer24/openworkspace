@@ -455,12 +455,10 @@ describe("MCP OAuth clients", () => {
     expect(approve.status).toBe(400);
   });
 
-  it("sends a self-registered app's errors to it only for someone signed in", async () => {
+  it("sends a self-registered app's errors to it only for someone who let it in", async () => {
     const { client_id } = await registerMcpClient("Anyone's app");
 
-    // Anyone can register an app: with no session, its errors (a bad
-    // request, or prompt=none) stay here instead of redirecting anywhere.
-    for (const extra of [{}, { prompt: "none" }]) {
+    const authorize = (extra: Record<string, string>, session?: string) => {
       const url = new URL(`${MCP_TEST_ORIGIN}/oauth/authorize`);
 
       for (const [key, value] of Object.entries({
@@ -474,18 +472,43 @@ describe("MCP OAuth clients", () => {
         url.searchParams.set(key, value);
       }
 
+      // A bad request: no response_type.
       if (!("prompt" in extra)) url.searchParams.delete("response_type");
 
-      // oxlint-disable-next-line eslint/no-await-in-loop -- two requests, one at a time
-      const response = await worker.fetch(
-        new Request(url, { redirect: "manual" })
+      return worker.fetch(
+        new Request(url, {
+          redirect: "manual",
+          headers: session ? { cookie: session } : {},
+        })
       );
+    };
+
+    // Anyone can register an app, and send anyone a link to it: with no
+    // session, or a person who never approved it, its errors stay here
+    // instead of redirecting anywhere.
+    for (const [extra, session] of [
+      [{}, undefined],
+      [{ prompt: "none" }, undefined],
+      [{}, cookie],
+      [{ prompt: "none" }, cookie],
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one request at a time
+      const response = await authorize(extra, session);
 
       expect(response.headers.get("location")).toBeNull();
       expect(response.status).toBeGreaterThanOrEqual(400);
       // oxlint-disable-next-line eslint/no-await-in-loop -- see above
       await response.body?.cancel();
     }
+
+    await mcpAccessToken(cookie, { clientId: client_id });
+
+    const approved = await authorize({}, cookie);
+
+    expect(approved.status).toBe(302);
+    expect(approved.headers.get("location")).toStartWith(
+      `${MCP_TEST_REDIRECT}?error=`
+    );
   });
 
   it("forgets registrations nobody approved", async () => {

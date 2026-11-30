@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { identityScopes } from "../../shared/oidc";
 import { isAllowedOidcClientRedirectUri } from "../../shared/sso-fields";
-import { requireSessionAuth } from "../auth/middleware";
+import { bearerToken, requireSessionAuth } from "../auth/middleware";
 import { destroySession, readSessionFromContext } from "../auth/session";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
@@ -15,7 +15,7 @@ import { hashToken } from "../lib/crypto";
 import { clientAddress, overRateLimit } from "../lib/rate-limit";
 import type { RateLimitBinding } from "../lib/rate-limit";
 import { zValidator } from "../lib/validator";
-import { clientRules, parseResource } from "./client-rules";
+import { clientRules, parseResource, registersRedirect } from "./client-rules";
 import { consentView } from "./consent";
 import { MAX_SCOPE_COUNT, OIDC_ISSUER_PATHS } from "./constants";
 import { OidcError, oidcError } from "./errors";
@@ -112,7 +112,7 @@ const oidcApiError: ErrorHandler<AppEnv> = (error, c) => {
 };
 
 function validateRedirect(client: OidcClient, redirectUri: string | null) {
-  if (!redirectUri || !client.redirectUris.includes(redirectUri)) {
+  if (!redirectUri || !registersRedirect(client.redirectUris, redirectUri)) {
     throw new OidcError(
       "invalid_request",
       "redirect_uri is not registered for this client"
@@ -486,8 +486,20 @@ export const oidcRoutes = new Hono<AppEnv>()
         session.user.id
       );
 
-      redirectUri = request.redirectUri;
       state = request.state;
+
+      // Errors go to the app only as on /authorize: while it is on and still
+      // registers the address, and a self-registered one only for someone
+      // who let it in.
+      const client = await findEnabledClient(db, request.clientId);
+
+      if (
+        registersRedirect(client.redirectUris, request.redirectUri) &&
+        (!clientRules(client).selfRegistered ||
+          (await hasGrant(db, client.id, session.user.id, [])))
+      ) {
+        redirectUri = request.redirectUri;
+      }
 
       if (session.authTime.getTime() < request.authTime.getTime()) {
         throw new OidcError(
@@ -554,11 +566,14 @@ export const oidcRoutes = new Hono<AppEnv>()
       );
 
       // Anyone can register an app with any redirect: its errors go there
-      // only once someone signed in is asking, or this domain would forward
-      // anyone anywhere (an open redirect).
+      // only for someone who already let it in, or a link from it would
+      // send whoever opens it anywhere (an open redirect).
       const session = await readSessionFromContext(c);
 
-      if (session || !clientRules(client).selfRegistered) {
+      if (
+        !clientRules(client).selfRegistered ||
+        (session && (await hasGrant(db, client.id, session.user.id, [])))
+      ) {
         redirectUri = validRedirect;
       }
 
@@ -622,17 +637,9 @@ export const oidcRoutes = new Hono<AppEnv>()
         existingGrant
       );
 
+      // Thrown, so it reaches the app only where errors may (redirectUri).
       if (parameters.prompts.has("none") && !skipsConsent) {
-        return c.redirect(
-          withIssuer(
-            c,
-            authorizationErrorRedirect(
-              parameters.redirectUri,
-              "consent_required",
-              parameters.state
-            )
-          )
-        );
+        throw new OidcError("consent_required", "Consent is required");
       }
 
       if (!forceConsent && skipsConsent) {
@@ -799,9 +806,9 @@ export const oidcRoutes = new Hono<AppEnv>()
     if (c.error) c.header("www-authenticate", 'Bearer realm="OIDC userinfo"');
   })
   .on(["GET", "POST"], "/userinfo", async (c) => {
-    const authorization = c.req.header("authorization");
+    const token = bearerToken(c.req.raw);
 
-    if (!authorization?.startsWith("Bearer ")) {
+    if (!token) {
       throw new OidcError(
         "invalid_token",
         "Bearer access token is required",
@@ -813,7 +820,7 @@ export const oidcRoutes = new Hono<AppEnv>()
 
     const userinfo = await userInfoForAccessToken(
       createDb(c.env.DB),
-      authorization.slice(7),
+      token,
       oidcIssuer(c.env)
     );
 

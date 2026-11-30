@@ -93,7 +93,7 @@ export async function webhookMayDeliverMailbox(
 async function assertMailboxesAllowed(
   db: Database,
   userId: string,
-  input: WebhookEndpointInput
+  input: Pick<WebhookEndpointInput, "mailboxIds">
 ) {
   if (!input.mailboxIds.length) return;
 
@@ -302,17 +302,22 @@ export async function updateWebhookEndpoint(
     previous: Pick<WebhookEndpointInput, "events" | "mailboxIds">;
   }
 ) {
-  await assertMailboxesAllowed(db, savedByUserId, input);
+  // Renaming or turning it off delivers nothing new: its mail keeps
+  // following whose access it did, and a mailbox deleted since, or one the
+  // editor can't open, doesn't stop it.
+  const keepsDelivery =
+    patch &&
+    Object.entries(patch.changes).every(
+      ([key, value]) => key === "name" || (key === "enabled" && value === false)
+    );
+
+  if (!keepsDelivery) await assertMailboxesAllowed(db, savedByUserId, input);
 
   const [endpoint] = await db
     .update(webhookEndpoints)
     .set({
       ...(patch?.changes ?? input),
-      // Renaming alone does not resume delivery under the editor's access.
-      createdByUserId:
-        patch && Object.keys(patch.changes).every((key) => key === "name")
-          ? undefined
-          : savedByUserId,
+      createdByUserId: keepsDelivery ? undefined : savedByUserId,
       updatedAt: new Date(),
     })
     .where(
@@ -337,7 +342,25 @@ export async function deleteWebhookEndpoint(db: Database, id: string) {
   return deleted.length > 0;
 }
 
-export async function rotateWebhookSecret(db: Database, id: string) {
+/**
+ * A new signing secret, for someone who may open each of its mailboxes: the
+ * secret signs their mail as from this workspace.
+ */
+export async function rotateWebhookSecret(
+  db: Database,
+  id: string,
+  userId: string
+) {
+  const [current] = await db
+    .select({ mailboxIds: webhookEndpoints.mailboxIds })
+    .from(webhookEndpoints)
+    .where(eq(webhookEndpoints.id, id))
+    .limit(1);
+
+  if (!current) return null;
+
+  await assertMailboxesAllowed(db, userId, current);
+
   const secret = signingSecret();
 
   const [endpoint] = await db

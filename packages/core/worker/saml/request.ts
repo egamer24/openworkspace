@@ -14,7 +14,10 @@ import { childElements, parseXmlDocument } from "./xml";
 import type { XmlElement } from "./xml";
 
 const MAX_REQUEST_BYTES = 128 * 1024;
-const MAX_RELAY_STATE_BYTES = 80;
+
+// The spec asks service providers for 80 bytes; Google's and Salesforce's
+// deep links are longer, and other identity providers take them.
+const MAX_RELAY_STATE_BYTES = 2048;
 const RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
 const XML_ID = /^[A-Za-z_][A-Za-z0-9._-]{0,255}$/u;
 const MAX_AUTHN_CONTEXT_REFS = 20;
@@ -313,7 +316,12 @@ export function verifyRedirectAuthnRequest(
     url.searchParams.has(name)
   );
 
-  if (!application.requireSignedAuthnRequests && !signatureFieldsPresent) {
+  // Unsigned requests are accepted, so a signature without a certificate to
+  // check it against changes nothing.
+  if (
+    !application.requireSignedAuthnRequests &&
+    (!signatureFieldsPresent || !application.spSigningCertificate)
+  ) {
     return false;
   }
 

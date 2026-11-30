@@ -136,18 +136,19 @@ export function OidcConsentScreen() {
             title={`Allow ${consent.clientName} to use your account?`}
             description="An app wants to work with your workspace through OpenWorkspace, on your behalf."
           />
+          {/* Hosts wrap, never cut: their end names who it is. */}
           <dl className="bg-surface ring-border mt-5 grid gap-1 rounded-lg px-3.5 py-2.5 text-left text-xs ring-1">
             {consent.clientHost ? (
               <div className="flex items-baseline justify-between gap-3">
                 <dt className="text-muted-foreground">Published by</dt>
-                <dd className="truncate font-mono text-[0.8125rem] font-semibold">
+                <dd className="min-w-0 text-right font-mono text-[0.8125rem] font-semibold break-all">
                   {consent.clientHost}
                 </dd>
               </div>
             ) : null}
             <div className="flex items-baseline justify-between gap-3">
               <dt className="text-muted-foreground">Returns you to</dt>
-              <dd className="truncate font-mono text-[0.8125rem] font-medium">
+              <dd className="min-w-0 text-right font-mono text-[0.8125rem] font-medium break-all">
                 {consent.redirectHost}
               </dd>
             </div>
