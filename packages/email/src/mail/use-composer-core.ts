@@ -253,12 +253,10 @@ export function useComposerCore(input: {
         event.dataTransfer.dropEffect = busy ? "none" : "copy";
       },
       onDragLeave: (event: DragEvent<HTMLFormElement>) => {
-        if (
-          !(
-            event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget)
-          )
-        ) {
+        if (!(
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )) {
           setDragging(false);
         }
       },

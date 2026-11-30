@@ -52,13 +52,11 @@ export function invitationFile(path: string, origin: string) {
           process.kill(pending.pid, 0);
           throw new Error(`Another import is writing ${path}.`);
         } catch (error) {
-          if (
-            !(
-              error instanceof Error &&
-              "code" in error &&
-              error.code === "ESRCH"
-            )
-          ) {
+          if (!(
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "ESRCH"
+          )) {
             throw error;
           }
         }

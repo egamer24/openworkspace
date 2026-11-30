@@ -80,9 +80,9 @@ class AssetBookmarkStep extends Step {
 try {
   Step.jsonID("openworkspaceAssetBookmark", AssetBookmarkStep);
 } catch (error) {
-  if (
-    !(error instanceof RangeError && error.message.includes("Duplicate use"))
-  ) {
+  if (!(
+    error instanceof RangeError && error.message.includes("Duplicate use")
+  )) {
     throw error;
   }
 }

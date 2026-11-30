@@ -11,17 +11,17 @@ export const MODULE_NAME = /^[a-z]+(?:-[a-z]+)*$/u;
 
 /** What the generated module imports, at the versions core is built with. */
 export const moduleDependencies = {
-  "@tanstack/react-query": "5.107.1",
+  "@tanstack/react-query": "5.108.4",
   "drizzle-orm": "0.45.4",
-  hono: "4.13.17",
-  "lucide-react": "1.71.0",
+  hono: "4.13.23",
+  "lucide-react": "1.84.0",
   react: "19.3.1",
-  "react-router": "8.5.1",
+  "react-router": "8.5.3",
   zod: "4.6.7",
 } satisfies Record<string, string>;
 
 export const moduleDevDependencies = {
-  "@types/react": "19.3.0",
+  "@types/react": "19.3.3",
   "drizzle-kit": "0.31.11",
 } satisfies Record<string, string>;
 
