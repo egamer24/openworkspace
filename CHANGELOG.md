@@ -7,44 +7,66 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 ## Unreleased
 
+### Added
+
+- An administrator can delete a disabled person under **Administration →
+  People**, with their addresses and what each app keeps for them. Webhooks
+  get `user.deleted`.
+- Modules can handle workspace events with `on` on `WorkspaceModule`, e.g.
+  `"email.received"`: run from a queue after the change, with retries (see
+  [Modules → Events](https://openworkspace.dev/docs/modules#events)).
+- `@open-workspace/email/module` lets other modules send mail from a mailbox
+  on a person's behalf (`sendMail`) and read received messages (see
+  [Modules → Sending mail](https://openworkspace.dev/docs/modules#sending-mail)).
+- Modules can have cron schedules of their own (`crons` on
+  `WorkspaceModuleInfra`), and a `personErased` hook.
+- Modules can send push notifications with `sendPush` (see
+  [Modules → Push notifications](https://openworkspace.dev/docs/modules#push-notifications)).
+- Modules can serve an OAuth protected resource of their own, as mail does
+  JMAP: `protectedResources` on `WorkspaceModule`, checked with
+  `resourceAccessToken` and `resourceChallenge` (see
+  [Modules → Protected resources](https://openworkspace.dev/docs/modules#protected-resources)).
+
 ### Changed
 
 - Push notifications belong to the workspace, not to mail: a device is turned
   on under **Settings → Notifications**, and every app's notifications reach
   it. Which mailboxes notify you is under **Settings → Mail → Notifications**.
-- Modules can send push notifications with `sendPush` from
-  `@open-workspace/core/module` (see
-  [Modules → Push notifications](https://openworkspace.dev/docs/modules#push-notifications)).
-- The contact push services see is set with `OpenWorkspace({ pushContact })`
-  instead of `Email({ pushContact })`.
-- Modules no longer get a `sessionsEnded` hook; core drops a device's
-  notifications with its session itself.
-- Module backups stream objects instead of holding them in memory, so a
-  module can back up files larger than a Worker's memory. `putObject` takes
-  `{ body, size, sha256 }` (a stream or bytes, with the hash the module
-  recorded; `backupObject(bytes)` hashes bytes) and resolves to the object's
-  name. `restore` gets `object` as `{ body, size, sha256 }`, a stream core
-  checks against the line's hash, and `restoreScopes` sees only the line (see
-  [Modules → Backups](https://openworkspace.dev/docs/modules#backups)).
+- A JMAP token carries only mail scopes: others an app asks for with it are
+  dropped before consent.
 - `import backup` streams each object from disk, and takes objects as large
   as the workspace's Cloudflare plan lets a request be (100 MB on Free and
   Pro), instead of 25 MiB.
-- Modules can serve an OAuth protected resource of their own, as mail does
-  JMAP: `protectedResources` on `WorkspaceModule`, checked with
-  `resourceAccessToken` and `resourceChallenge` from
-  `@open-workspace/core/module` (see
-  [Modules → Protected resources](https://openworkspace.dev/docs/modules#protected-resources)).
-  They replace `authenticateAccessToken`, `jmapResourceUri` and
-  `jmapProtectedResourceMetadataUrl`. A token for JMAP now carries only mail
-  scopes: others an app asks for along with it are dropped before consent.
+- Module backups stream objects, so a module can back up files larger than a
+  Worker's memory.
+- Every module's hook runs even when another module's fails.
+- The Worker refuses to start, or the deploy fails, when two modules handle
+  incoming mail or use the same queue role or binding, when a module handles
+  an event no module sends, or when a module's server has another name than
+  its `WorkspaceModuleInfra`.
+
+### Fixed
+
+- Uploading an attachment whose content type has parameters, such as
+  `text/calendar; method=REQUEST`, no longer fails.
 
 ### Upgrade notes
 
 - Move `pushContact`, if you set it, from `Email({ … })` to
   `OpenWorkspace({ … })`.
-- Devices stop getting notifications until they're turned on again: each
-  person opens **Settings → Notifications** on each browser or installed app
-  and chooses **Enable**. Mailbox choices are kept.
+- A device gets notifications again once the app is opened on it after the
+  update; nobody has to turn them on again. Mailbox choices are kept.
+- Modules:
+  - The `sessionsEnded` hook is gone; core drops a device's notifications
+    with its session.
+  - A backup's `putObject` takes `{ body, size, sha256 }` (a stream or bytes;
+    `backupObject(bytes)` hashes bytes) and resolves to the object's name.
+    `restore` gets `object` as a stream `{ body, size, sha256 }`, and
+    `restoreScopes` sees only the line (see
+    [Modules → Backups](https://openworkspace.dev/docs/modules#backups)).
+  - `authenticateAccessToken`, `jmapResourceUri` and
+    `jmapProtectedResourceMetadataUrl` are removed; use `resourceAccessToken`
+    and `resourceChallenge`.
 
 ## 0.5.2 — 2026-11-30
 

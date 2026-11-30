@@ -54,11 +54,11 @@ A module has three parts. Code they share (ids, scopes, permissions, webhook
 events) goes in the module's `shared/` folder and imports only
 `@open-workspace/core/shared`.
 
-| Part    | Type                   | Runs           | What it declares                                                                                |
-| ------- | ---------------------- | -------------- | ----------------------------------------------------------------------------------------------- |
-| Alchemy | `WorkspaceModuleInfra` | On deploy      | The module's `name`, its entry files and migrations, and the Cloudflare resources it binds      |
-| Server  | `WorkspaceModule`      | In the Worker  | Routes, permissions, OAuth scopes, MCP tools, webhook events, and queue, mail and cron handlers |
-| Client  | `ClientModule`         | In the browser | The app in the switcher, its screens, and Settings and Administration sections                  |
+| Part    | Type                   | Runs           | What it declares                                                                                       |
+| ------- | ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------ |
+| Alchemy | `WorkspaceModuleInfra` | On deploy      | The module's `name`, its entry files and migrations, and the Cloudflare resources it binds             |
+| Server  | `WorkspaceModule`      | In the Worker  | Routes, permissions, OAuth scopes, MCP tools, webhook events, and event, queue, mail and cron handlers |
+| Client  | `ClientModule`         | In the browser | The app in the switcher, its screens, and Settings and Administration sections                         |
 
 ```ts
 // modules/notes/alchemy.ts
@@ -72,15 +72,40 @@ export function Notes() {
 }
 ```
 
+The rest of `WorkspaceModuleInfra`:
+
+| Field            | What it does                                                                                                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server.classes` | Durable Object and Container classes `server.entry` exports, so bindings can name them as `className`.                                                                       |
+| `env`            | Worker bindings: R2 buckets, Durable Objects, queues, plain values. An Effect when they come from resources; a function `({ origin }) => …` when they need the app's origin. |
+| `secrets`        | Names of optional secrets, bound when set in the environment or `.env` at deploy.                                                                                            |
+| `consumers`      | Queues the Worker consumes: `{ id, role, queue, settings }`. A batch goes to the server's `queues[role]`.                                                                    |
+| `crons`          | Cron schedules of the module's own (see [Cron](#cron)).                                                                                                                      |
+| `routes`         | Path prefixes outside `/api` the module's `routes` serve, e.g. `["/jmap"]`. Without it, the app's static files answer them.                                                  |
+| `client.assets`  | Folders copied into the app as they are: `{ from, to }`.                                                                                                                     |
+| `afterWorker`    | Runs once the Worker exists, with its name and the workspace's `mailDomains`, e.g. to route mail to it.                                                                      |
+
+Type the bindings by extending the global `Env`:
+
+```ts
+// modules/notes/worker/bindings.d.ts
+declare global {
+  interface Env {
+    NOTES_FILES: R2Bucket;
+  }
+}
+export {};
+```
+
 ## Public API
 
-Import core only through these entry points; anything else can change in any
+Import core and mail only through these entry points; anything else can change in any
 release. The doc comments in each entry file are the reference.
 
 | Entry                                                                       | Where it runs | What's in it                                                                                                                 |
 | --------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | [`@open-workspace/core/alchemy`](../packages/core/alchemy/index.ts)         | Deploy        | `OpenWorkspace`, `WorkspaceModuleInfra`, `OidcClient`, `SamlApp`, `Webhook`, and their types                                 |
-| [`@open-workspace/core/module`](../packages/core/worker/module-api.ts)      | Worker        | `WorkspaceModule`, auth and permission middleware, the database, MCP and webhook helpers, AI helpers                         |
+| [`@open-workspace/core/module`](../packages/core/worker/module-api.ts)      | Worker        | `WorkspaceModule`, auth and permission middleware, the database, MCP, webhook and push helpers, AI helpers                   |
 | [`@open-workspace/core/schema`](../packages/core/worker/db/schema.ts)       | Worker, tools | Core's tables (`users`, `teams`, `mailboxes`, `mailboxAccess`…), for a module's schema and queries; loads in drizzle-kit too |
 | [`@open-workspace/core/shared`](../packages/core/shared/index.ts)           | Both          | Permission and webhook event types, email address helpers, `invariant`, `required`                                           |
 | [`@open-workspace/core/ui`](../packages/core/src/ui.ts)                     | Browser       | `ClientModule`, UI components, admin panel layout, `AppSwitcher`, `useAuth`, the API client                                  |
@@ -88,6 +113,7 @@ release. The doc comments in each entry file are the reference.
 | [`@open-workspace/core/testing`](../packages/core/testing/index.ts)         | `bun test`    | `testWorkspaceStack`, `deployTestStack`, `useFreshWorkspace`, MCP token helpers                                              |
 | [`@open-workspace/core/testing/worker`](../packages/core/testing/worker.ts) | Test Worker   | `testWorker` and test hooks                                                                                                  |
 | [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`                                                                                                |
+| [`@open-workspace/email/module`](../packages/email/worker/module-api.ts)    | Worker        | Mail for other modules: `sendMail`, `mailEventData`, `readReceivedMessage` (see [Sending mail](#sending-mail))               |
 
 ## Tables and migrations
 
@@ -133,45 +159,130 @@ const ownNotes = new Hono<AppEnv>()
   with `requirePermission("manage_people")`.
 - An address delivers as `inbox`, `list` (a team's mailing list), `alias`
   (into `aliasOf`) or `forward` (to `forwardTo`), and an inbox may be its
-  domain's `catchAll`. `hooks.mailboxSaved` runs after an address is created
-  or changed, and `hooks.mailboxDeleted` after one is deleted, including the
-  aliases deleted with it.
+  domain's `catchAll`.
 - Create and delete addresses with `createMailboxAddress` and
   `deleteMailboxAddress` from `@open-workspace/core/module`, never by writing
   `mailboxes`. They validate the address, send the `mailbox.*` webhooks and run
   the hooks; checking who may create it is up to you. An alias takes the owner
   of the mailbox it delivers into, and `createdByUserId` names who it was made
   for.
-- `hooks.mailboxAccessChanged` runs when someone may have lost access to a
-  mailbox. If the module keeps something per person and mailbox, recheck it
-  against `mailboxAccess` (`canSend`) and `users.status` (a disabled person
-  keeps their `mailboxAccess` rows). For a team's mailing list, which isn't in
-  `mailboxAccess`, check `teamMembership`.
-- `hooks.personErased` runs when an administrator deletes a disabled person
-  for good, before core deletes anything of theirs. Delete what the module
-  keeps for them outside their own addresses (rows, R2 objects, Durable
-  Object state); their addresses follow through `mailboxDeleted`. A failure
-  stops the deletion and the administrator can try again, so make it
-  idempotent.
-- `scheduled` runs on core's hourly cron (`17 * * * *`). For a schedule of
-  its own, a module lists it in `crons` on `WorkspaceModuleInfra` (five
-  single-spaced fields, e.g. `0 3 * * *`); `scheduled` then also runs for
-  it, with `controller.cron` naming the one that fired, never for another
-  module's. The Worker gets one Cron Trigger per distinct schedule, and a
-  deploy asking for more than five fails (Cloudflare's limit on Workers
-  Free).
 - Register MCP tools through `tool(scope)`, and implement them by calling your
   own routes through `api`, so a token only sees what its scopes allow.
 - Declare webhook events once in `shared/`, on both the server and client
   parts, and send them with `queueWebhookEvent`.
-- Send a push notification with `sendPush(env, userId, { title, body, url, tag })`
-  (see [Push notifications](#push-notifications)).
+- Paths outside `/api` go in the server's `routes`, mounted at the Worker
+  root, and their prefixes in `WorkspaceModuleInfra.routes`.
 
-The Worker refuses to start if two modules use the same name, permission,
-scope, webhook event or queue role, if two handle incoming mail, or if a
-module's server factory returns a module of another name than its
-`WorkspaceModuleInfra`. A deploy fails if a module binds a name core or
-another module binds.
+## Hooks and events
+
+### Hooks
+
+Core calls a module's `hooks` when people or addresses change. Each runs for
+every module, even when another module's fails.
+
+| Hook                          | Runs                                                                                           |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `mailboxSaved(env, id)`       | After an address is created or changed. A failure is logged, not undone.                       |
+| `mailboxDeleted(env, id)`     | After an address is deleted, and for each alias deleted with it.                               |
+| `mailboxAccessChanged(env)`   | When someone may have lost access to a mailbox. A failure is logged, not undone.               |
+| `personErased(env, userId)`   | When an administrator deletes a disabled person, before core deletes anything of theirs.       |
+| `sessionsRevoked(db, userId)` | When all of a person's sessions are revoked. Returns D1 statements core runs in its own batch. |
+
+- On `mailboxAccessChanged`, recheck what the module keeps per person and
+  mailbox against `mailboxAccess` (`canSend`) and `users.status`: a disabled
+  person keeps their `mailboxAccess` rows. A team's mailing list isn't in
+  `mailboxAccess`; check `teamMembership`.
+- An administrator deletes a disabled person under **Administration →
+  People**. In `personErased`, delete what the module keeps for them outside
+  their own addresses: rows, R2 objects, Durable Object state. Their addresses
+  follow through `mailboxDeleted`. A failure stops the deletion and the
+  administrator can try again, so make it idempotent.
+
+### Events
+
+`on` handles webhook events: core's, mail's or another module's.
+
+```ts
+on: {
+  "email.received": async (env, event) => {
+    const { mailbox, email } = mailEventData(event);
+    // …
+  },
+},
+```
+
+- A handler runs from a queue after the change is stored, and gets every
+  event of its type. `event.data` is what a webhook's payload has under
+  `data`.
+- A failed handler is retried with backoff, up to five attempts. It may also
+  run twice for one event, so use `event.id` to do the work once.
+- The Worker refuses to start if a module handles an event no module sends.
+
+### Cron
+
+`scheduled(controller, env, ctx)` runs on core's hourly cron (`17 * * * *`).
+For a schedule of its own, a module lists it in `WorkspaceModuleInfra`:
+
+```ts
+crons: ["0 3 * * *"], // five single-spaced fields
+```
+
+`scheduled` then also runs for it, with `controller.cron` naming the one that
+fired. It never runs for another module's schedule. The Worker gets one Cron
+Trigger per distinct schedule, and a deploy asking for more than five in all
+fails (Cloudflare's limit on Workers Free).
+
+### Checks
+
+The Worker refuses to start, or the deploy fails, if:
+
+- two modules use the same name, permission, scope, webhook event, queue role
+  or binding, or a binding core uses;
+- two modules handle incoming mail (`email`);
+- a module handles an event no module sends;
+- a server factory returns a module of another name than its
+  `WorkspaceModuleInfra`;
+- a cron schedule is malformed, or there are more than five;
+- a protected resource is invalid (see [Protected resources](#protected-resources)).
+
+A Settings or Administration section whose id is taken is left out, with an
+error in the browser console.
+
+## Sending mail
+
+With mail installed, other modules send and read mail through
+`@open-workspace/email/module`. List `@open-workspace/email` as a dependency
+(or a peer dependency, for a published module).
+
+```ts
+import { MailSendError, sendMail } from "@open-workspace/email/module";
+
+const { messageId } = await sendMail(env, {
+  mailboxId,
+  userId, // who sends it: an active person who can send from the mailbox
+  idempotencyKey: event.id, // the same key sends one message
+  to: ["guest@example.com"],
+  subject: "Standup",
+  text: "See the invitation.",
+  attachments: [
+    {
+      filename: "invite.ics",
+      contentType: "text/calendar; method=REQUEST",
+      content: ics,
+    },
+  ],
+});
+```
+
+- The message is sent as if the person wrote it: stored in the mailbox's Sent,
+  archived, and announced as `email.sent`.
+- It throws `MailSendError` with `code` `FORBIDDEN` when the person can't send
+  from the mailbox, or `INVALID` when the message is.
+- `mailEventData(event)` gives an `email.received` or `email.sent` event's
+  `{ mailbox, email }`.
+- `readReceivedMessage(env, { mailboxId, messageId })` gives a received
+  message's raw MIME, with every part (an invitation's `text/calendar`, say),
+  or null for a sent or deleted one.
 
 ## Push notifications
 
@@ -192,16 +303,13 @@ await sendPush(env, event.userId, {
 ```
 
 `sendPush` queues one delivery per device of the person, if they're active,
-and resolves once queued. A delivery is retried on its own when the push
-service is down and dropped after 15 minutes; a device the push service says
-is gone is forgotten. Without Web Push configured it does nothing. To let
-people choose what notifies them (mail does it per mailbox), keep the
-preference in the module's tables and its own Settings section, and check it
-before calling `sendPush`.
+and resolves once queued. A delivery is retried while the push service is
+down and dropped after 15 minutes. To let people choose what notifies them
+(mail does it per mailbox), keep the preference in the module's own tables
+and Settings section, and check it before calling `sendPush`.
 
-`OpenWorkspace({ pushContact })` sets the contact push services see. A module
-that speaks a push protocol of its own (mail's JMAP push) gets the server's
-VAPID keys from `vapidConfiguration(env)`, and checks a URL it is given with
+A module with a push protocol of its own (mail's JMAP push) gets the VAPID
+keys from `vapidConfiguration(env)`, and checks a URL it is given with
 `isPublicPushEndpoint`.
 
 ## Protected resources
@@ -337,6 +445,11 @@ The client entry exports a `ClientModule`. Load every screen with `lazy()`.
   that folder.
 - In `package.json`, list React, React Router, TanStack Query and sonner at
   core's versions, if the module imports them.
+- `background` is a component mounted while someone is signed in, e.g. for a
+  realtime connection.
+- To skip a request when the app opens, `bootstrap.load` on `WorkspaceModule`
+  returns what the first screen needs, and `seed` on `ClientModule` puts it in
+  the query cache.
 
 ## Test locally
 
