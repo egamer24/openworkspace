@@ -16,9 +16,10 @@ type ReleaseCheck =
 async function fetchPage(page: number) {
   const url = page === 1 ? RELEASES_URL : `${RELEASES_URL}&page=${page}`;
 
-  // Cloudflare's cache keeps GitHub's answers in the colo: six hours, and a
-  // failure for twenty minutes, since GitHub allows 60 unauthenticated
-  // requests an hour per IP and Workers share egress IPs.
+  // Cloudflare's cache keeps GitHub's answers in the colo: an hour, so a
+  // release shows within one, and a failure for twenty minutes, since GitHub
+  // allows 60 unauthenticated requests an hour per IP and Workers share
+  // egress IPs.
   const response = await fetch(url, {
     headers: {
       accept: "application/vnd.github+json",
@@ -26,7 +27,7 @@ async function fetchPage(page: number) {
     },
     cf: {
       cacheEverything: true,
-      cacheTtlByStatus: { "200-299": 6 * 60 * 60, "400-599": 20 * 60 },
+      cacheTtlByStatus: { "200-299": 60 * 60, "400-599": 20 * 60 },
     },
   });
 
