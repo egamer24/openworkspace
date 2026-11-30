@@ -319,7 +319,8 @@ function matchSignature(
 type Verdict = Pick<InboundAuthentication, "verdict" | "verdictReason">;
 
 function verdictFor(
-  input: Pick<InboundAuthentication, "spf" | "dkim" | "dmarc" | "arc">
+  input: Pick<InboundAuthentication, "spf" | "dkim" | "dmarc" | "arc">,
+  fromDomain: string | null
 ) {
   const alignedDkimPass = input.dkim.some(
     (dkim) => dkim.result === "pass" && dkim.aligned
@@ -327,7 +328,12 @@ function verdictFor(
 
   const alignedSpfPass = input.spf?.result === "pass" && input.spf.aligned;
 
-  if (input.dmarc?.result === "pass") {
+  // DMARC passed for the From the app shows, not another one Cloudflare
+  // read (two From headers, or several addresses in one).
+  if (
+    input.dmarc?.result === "pass" &&
+    input.dmarc.headerFrom?.toLowerCase() === fromDomain?.toLowerCase()
+  ) {
     return {
       verdict: "verified",
       verdictReason: "dmarc_pass",
@@ -692,7 +698,7 @@ export function parseInboundAuthentication(input: {
         }
       : null,
     spamScore: score,
-    ...verdictFor(parts),
+    ...verdictFor(parts, fromDomain),
     upstream,
     ignoredCloudflareClaims,
     trustedHeader: authenticationResults.field.value.slice(

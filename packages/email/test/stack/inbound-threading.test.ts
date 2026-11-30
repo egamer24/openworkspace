@@ -26,6 +26,7 @@ async function deliver(
     cc?: string[];
     inReplyTo?: string;
     listId?: string;
+    listPost?: string;
   }
 ) {
   const mailbox = mailboxStub(mailboxId);
@@ -41,6 +42,7 @@ async function deliver(
       `Message-ID: <${input.id}@example.net>`,
       ...(input.inReplyTo ? [`In-Reply-To: ${input.inReplyTo}`] : []),
       ...(input.listId ? [`List-Id: ${input.listId}`] : []),
+      ...(input.listPost ? [`List-Post: <mailto:${input.listPost}>`] : []),
       "",
       "Hello",
     ].join("\r\n")
@@ -212,6 +214,28 @@ describe("an inbound reply", () => {
     });
 
     expect(offList.conversationId).not.toBe(parent.conversationId);
+  });
+
+  it("to a list post, addressed to the list but not through it, stays on the list", async () => {
+    const parent = await deliver(mailboxId, {
+      id: "list-all-parent",
+      from: "anna@example.net",
+      // The envelope's recipient is the first: this mailbox.
+      to: [own],
+      cc: ["team@lists.example.net"],
+      listId: "Team <team.lists.example.net>",
+      listPost: "team@lists.example.net",
+    });
+
+    const replyAll = await deliver(mailboxId, {
+      id: "list-all-reply",
+      from: "anna@example.net",
+      to: [own, "boris@example.net"],
+      cc: ["Team@lists.example.net"],
+      inReplyTo: "<list-all-parent@example.net>",
+    });
+
+    expect(replyAll.conversationId).toBe(parent.conversationId);
   });
 
   it("names its sender in the list after your own reply to it", async () => {

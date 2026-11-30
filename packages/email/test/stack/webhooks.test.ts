@@ -654,6 +654,41 @@ describe("mail webhooks and mailbox access", () => {
     ).mailboxId;
   });
 
+  it("gets a new signing secret only from someone who can open its mailboxes", async () => {
+    const created = await call(adminCookie, "/api/admin/webhooks", {
+      method: "POST",
+      json: {
+        name: "Admin's desk",
+        url: "https://desk.example.test/admin",
+        events: [EMAIL_RECEIVED_EVENT],
+        mailboxIds: [adminMailboxId],
+        enabled: true,
+      },
+    });
+
+    expect(created.status).toBe(201);
+
+    const { webhook } = await readJson(
+      created,
+      z.object({ webhook: z.looseObject({ id: z.string() }) })
+    );
+
+    const rotate = (cookie: string) =>
+      call(cookie, `/api/admin/webhooks/${webhook.id}/rotate-secret`, {
+        method: "POST",
+      });
+
+    const refused = await rotate(memberCookie);
+
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).not.toContain("whsec_");
+
+    const rotated = await rotate(adminCookie);
+
+    expect(rotated.status).toBe(200);
+    await rotated.body?.cancel();
+  });
+
   it("must name mailboxes the person saving it can open", async () => {
     const body = (mailboxIds: string[]) => ({
       name: "Support desk",

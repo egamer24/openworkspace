@@ -349,6 +349,33 @@ describe("trust boundary", () => {
     });
   });
 
+  it("warns about unproven mail from a trusted sender, and as a danger from the workspace's own domain", () => {
+    const auth = parse(
+      cloudflareBlock([
+        "Authentication-Results: mx.cloudflare.net;",
+        "\tdkim=none; dmarc=none header.from=vendor.example;",
+        "\tspf=pass smtp.mailfrom=bounce@spoofer.example; arc=none smtp.remote-ip=198.51.100.20",
+      ]).join("\r\n"),
+      "billing@vendor.example"
+    );
+
+    const warnings = (workspaceDomains: string[]) =>
+      messageSecurity({
+        fromAddress: "billing@vendor.example",
+        authentication: auth,
+        listUnsubscribe: null,
+        workspaceDomains,
+        trusted: true,
+      }).warnings.map(({ kind, severity }) => [kind, severity]);
+
+    expect(warnings(["acme.example"])).toEqual([
+      ["unverified_sender", "caution"],
+    ]);
+    expect(warnings(["vendor.example"])).toEqual([
+      ["unverified_sender", "danger"],
+    ]);
+  });
+
   it("softens a DMARC failure on forwarded mail with a passing ARC chain", () => {
     const raw = [
       ...cloudflareBlock([

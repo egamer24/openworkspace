@@ -99,7 +99,11 @@ export type SecurityWarning =
     }
   | { kind: "display_name_impersonation"; severity: "danger"; name: string }
   | { kind: "embedded_address"; severity: "caution"; claimed: string }
-  | { kind: "unverified_sender"; severity: "caution"; domain: string | null }
+  | {
+      kind: "unverified_sender";
+      severity: "caution" | "danger";
+      domain: string | null;
+    }
   /** Replies go to another organization than the one in From. */
   | {
       kind: "reply_to_mismatch";

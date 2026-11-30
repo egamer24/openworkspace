@@ -19,6 +19,8 @@ export type MailboxFakes = {
   push?: "capture" | "fail";
   /** Webhook events are recorded instead of queued. */
   webhooks?: "capture";
+  /** Email Sending refuses every message. */
+  emailSend?: "fail";
   /** Writes, deletes or `head` checks in the mail bucket fail; reads still work. */
   mailStorage?: { put?: "fail"; delete?: "fail"; head?: "fail" };
   /**
@@ -345,6 +347,10 @@ function testBindings(ctx: DurableObjectState, env: Env) {
     // message (workers-sdk#16789); Cloudflare's takes it without one.
     EMAIL: {
       send: (message: EmailMessage | EmailMessageBuilder) => {
+        if (fakesOf(ctx).emailSend === "fail") {
+          return Promise.reject(new Error("Email Sending refused it"));
+        }
+
         if (message instanceof EmailMessage) return env.EMAIL.send(message);
 
         const addressed: EmailMessageBuilder = {

@@ -299,7 +299,17 @@ export async function runJmapRequest(
 
       state.responses.push([name, result, callId], ...state.after.splice(0));
     } catch (error) {
-      if (!(error instanceof MethodError)) throw error;
+      // A call that failed unexpectedly answers serverFail (RFC 8620
+      // §3.6.2), so the answers to earlier calls, a sent message's among
+      // them, still reach the client and it doesn't send it again.
+      state.after.splice(0);
+
+      if (!(error instanceof MethodError)) {
+        console.error(`JMAP ${name} failed`, error);
+        state.responses.push(["error", { type: "serverFail" }, callId]);
+        continue;
+      }
+
       state.responses.push([
         "error",
         { type: error.type, description: error.message },

@@ -400,7 +400,25 @@ export async function sendArchived(
     : null;
 
   const recorded = entry ? await recordEntry(env, entry) : false;
-  const result = await env.EMAIL.send(message);
+  let result: Awaited<ReturnType<Env["EMAIL"]["send"]>>;
+
+  try {
+    result = await env.EMAIL.send(message);
+  } catch (error) {
+    // No copy of this attempt will ever exist: the row would wait a week and
+    // then show as a lost copy. A resend is an attempt of its own.
+    if (recorded) {
+      await createDb(env.DB)
+        .delete(mailArchiveEntries)
+        .where(eq(mailArchiveEntries.id, sent.id))
+        .catch((cause: unknown) => {
+          console.error(`Could not drop ${sent.id} from the archive`, cause);
+        });
+    }
+
+    throw error;
+  }
+
   onSent?.(result);
 
   if (!entry && !sent.rawKey) {

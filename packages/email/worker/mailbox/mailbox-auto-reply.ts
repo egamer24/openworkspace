@@ -189,6 +189,21 @@ export async function maybeAutoReply(
       ? writer
       : null;
 
+  // Anyone can write the envelope sender: the reply goes there only when SPF
+  // passed for it or a verified From shares its domain. Otherwise a
+  // stranger could aim the workspace's reply at anyone (backscatter), or at
+  // one of its own lists, which would take it as a member's.
+  const auth = email.authenticationResultsJson;
+
+  const envelopeProven =
+    !auth ||
+    auth.verdict === "unavailable" ||
+    (auth.spf?.result === "pass" &&
+      relaxedAligned(auth.spf.domain, recipient)) ||
+    (author !== null && relaxedAligned(author, recipient));
+
+  if (!envelopeProven) return;
+
   // The workspace's own message also needs the reply to go to From's
   // domain: a colleague's signed message resent with another envelope
   // sender (a replay) would otherwise hand it to whoever resent it.

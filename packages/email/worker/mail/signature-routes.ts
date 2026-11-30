@@ -13,7 +13,11 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { z } from "zod";
 
-import { MAIL_ORGANIZE_SCOPE, MAIL_READ_SCOPE } from "../../shared/permissions";
+import {
+  MAIL_ORGANIZE_SCOPE,
+  MAIL_READ_SCOPE,
+  MAIL_SEND_SCOPE,
+} from "../../shared/permissions";
 import { signatures } from "../db/schema";
 import { accessibleMailbox } from "./access";
 import {
@@ -135,9 +139,10 @@ export const signatureRoutes = new Hono<AppEnv>()
 
     return c.json(signatureView(owner, await loadSignature(c.env, owner)));
   })
+  // It rides on every message sent, so an app sets it only if it may send.
   .put(
     "/signature",
-    oauthScope(MAIL_ORGANIZE_SCOPE),
+    oauthScope(MAIL_ORGANIZE_SCOPE, MAIL_SEND_SCOPE),
     zValidator("json", signatureSchema),
     (c) => saveResponse(c, { userId: c.get("user").id }, c.req.valid("json"))
   )

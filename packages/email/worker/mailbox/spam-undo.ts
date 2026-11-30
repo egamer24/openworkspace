@@ -190,25 +190,35 @@ export async function undoSpam(m: MailboxContext, userId: string, id: string) {
   const { receipt } = stored;
 
   // A teammate's newer filing, report or trust change takes precedence.
-  if (
-    !canRestoreFiling(m, receipt) ||
-    !isDeepStrictEqual(
+  const restorable = () =>
+    canRestoreFiling(m, receipt) &&
+    isDeepStrictEqual(
       senders(
         m,
         receipt.sendersAfter.map((row) => row.address)
       ),
       receipt.sendersAfter
-    )
-  ) {
-    return false;
-  }
+    );
+
+  if (!restorable()) return false;
 
   await undoWorkspaceFeedback(
     m.env.DB,
     required(m.state.id.name, "named mailbox"),
     receipt.workspace
   );
-  m.db.transaction(() => {
+
+  // Checked again after the wait: another undo of it, or a teammate's
+  // change, may have come first.
+  const undone = m.db.transaction(() => {
+    const claimed = m.db
+      .delete(spamUndoReceipts)
+      .where(eq(spamUndoReceipts.id, id))
+      .returning({ id: spamUndoReceipts.id })
+      .all();
+
+    if (!claimed.length || !restorable()) return false;
+
     restoreFiling(m, receipt);
 
     for (const sender of receipt.sendersAfter) {
@@ -231,8 +241,11 @@ export async function undoSpam(m: MailboxContext, userId: string, id: string) {
         .run();
     }
 
-    m.db.delete(spamUndoReceipts).where(eq(spamUndoReceipts.id, id)).run();
+    return true;
   });
+
+  if (!undone) return false;
+
   m.forgetParticipants();
   void m.announce();
 

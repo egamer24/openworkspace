@@ -644,6 +644,9 @@ export function useMailController(route: MailRoute) {
    * stays open.
    */
   function followOwnChange(places: readonly ConversationPlace[]) {
+    // Answered after switching mailboxes: that screen is gone.
+    if (!live.current.mounted) return;
+
     const open = live.current.route.conversationId;
     const place = places.find((item) => item.from === open && item.left);
 
@@ -666,6 +669,7 @@ export function useMailController(route: MailRoute) {
     const now = live.current.route;
 
     return (
+      live.current.mounted &&
       !now.conversationId &&
       now.mailboxId === list.mailboxId &&
       // A list's path names Inbox by leaving the folder out.

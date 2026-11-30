@@ -341,7 +341,7 @@ export function ComposeWindow({
   }
 
   async function discardDraft() {
-    if (busy) return;
+    if (busy || closing) return;
 
     if (
       !(await confirm({
@@ -354,9 +354,13 @@ export function ComposeWindow({
       return;
     }
 
+    // Closing meanwhile would close it twice.
+    setClosing(true);
+
     try {
       await autosave.discard();
     } catch (error) {
+      setClosing(false);
       toast.error(
         error instanceof Error ? error.message : "Could not discard the draft"
       );

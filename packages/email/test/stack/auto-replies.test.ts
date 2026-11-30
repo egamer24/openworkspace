@@ -129,6 +129,8 @@ async function deliver(input: {
   id: string;
   headers?: string[];
   envelopeFrom?: string;
+  /** SPF's answer for the envelope sender (default pass). */
+  spf?: "pass" | "fail";
 }) {
   const domain = input.from.split("@")[1];
   const envelopeFrom = input.envelopeFrom ?? input.from;
@@ -140,7 +142,7 @@ async function deliver(input: {
       `Received: from mail.${domain} (192.0.2.10)`,
       `        by cloudflare-email.net (cloudflare) id ${crypto.randomUUID().slice(0, 12)}`,
       `        for <${input.to}>; Sat, 31 Oct 2026 10:00:00 +0000`,
-      `Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=${domain} policy.dmarc=reject; spf=pass smtp.mailfrom=${envelopeFrom}`,
+      `Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=${domain} policy.dmarc=reject; spf=${input.spf ?? "pass"} smtp.mailfrom=${envelopeFrom}`,
       `From: <${input.from}>`,
       `To: ${input.to}`,
       "Subject: Are you around?",
@@ -761,6 +763,42 @@ describe("auto-replies", () => {
 
     expect(await answeredSenders(["member@example.test"])).not.toContain(
       "replay@outside.test"
+    );
+  });
+
+  it("never answer an envelope sender nothing proves", async () => {
+    const saved = await call(
+      adminCookie,
+      `/api/mail/mailboxes/${primaryId}/auto-reply`,
+      {
+        method: "PUT",
+        json: {
+          enabled: true,
+          inside: message("Back soon", false),
+          outside: message("Away"),
+        },
+      }
+    );
+
+    expect(saved.status).toBe(200);
+    await saved.json();
+
+    // Signed for the sender's own domain, the reply aimed at someone else.
+    await deliver({
+      from: "attacker@evil.test",
+      envelopeFrom: "victim@victim.test",
+      spf: "fail",
+      to: "admin@example.test",
+      id: "backscatter-1@evil.test",
+    });
+    await deliver({
+      from: "writer@honest.test",
+      to: "admin@example.test",
+      id: "honest-1@honest.test",
+    });
+
+    expect(await answeredSenders(["writer@honest.test"])).not.toContain(
+      "victim@victim.test"
     );
   });
 });

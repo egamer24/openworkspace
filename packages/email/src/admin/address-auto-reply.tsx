@@ -39,11 +39,14 @@ function AddressAutoReplySection({
   return (
     <div className="space-y-2">
       <h3 className="text-sm leading-none font-medium">Auto-reply</h3>
-      <MailboxAutoReply
-        mailbox={{ id: address.mailboxId, address: address.address }}
-        uploadMailboxId={uploadMailbox?.id}
-        section
-      />
+      {/* Its editor keeps the upload mailbox it first had. */}
+      {mailboxes.isPending ? null : (
+        <MailboxAutoReply
+          mailbox={{ id: address.mailboxId, address: address.address }}
+          uploadMailboxId={uploadMailbox?.id}
+          section
+        />
+      )}
     </div>
   );
 }

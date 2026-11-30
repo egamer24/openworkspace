@@ -741,4 +741,43 @@ describe("mail archive", () => {
       required(email.messageIdHeader, "the confirmed resend Message-ID")
     );
   });
+
+  it("keeps no entry for a send Email Sending refused", async () => {
+    const id = "msg_archive_refused";
+    const target = mailbox(mailboxId);
+    await target.seedMailbox(
+      [],
+      [
+        {
+          id,
+          conversationId: "conv_archive_refused",
+          direction: "outgoing",
+          fromJson: [{ address: "ada@example.test", name: "Ada" }],
+          toJson: [{ address: "rosa@fernhollow.example", name: null }],
+          subject: "Refused",
+          bodyText: "Never sent.",
+          timelineAt: new Date(),
+          transportState: "unconfirmed",
+        },
+      ]
+    );
+    await target.testFake({ emailSend: "fail" });
+
+    try {
+      const response = await hooks.fetchAndWait(
+        `${origin}/api/mail/messages/${id}/send-again?mailboxId=${mailboxId}`,
+        { method: "POST", headers: { cookie } }
+      );
+
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+    } finally {
+      await target.testFake({});
+    }
+
+    expect(
+      (await entries()).filter((entry) => entry.id.startsWith(id))
+    ).toEqual([]);
+    expect((await target.getEmail(id))?.transportState).toBe("unconfirmed");
+  });
 });

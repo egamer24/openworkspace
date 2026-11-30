@@ -12,7 +12,11 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 
-import { MAIL_ORGANIZE_SCOPE, MAIL_READ_SCOPE } from "../../shared/permissions";
+import {
+  MAIL_ORGANIZE_SCOPE,
+  MAIL_READ_SCOPE,
+  MAIL_SEND_SCOPE,
+} from "../../shared/permissions";
 import { mailboxStub } from "../mailbox";
 import type { AutoReplyMessage, AutoReplySettings } from "../mailbox/schema";
 import {
@@ -118,9 +122,10 @@ export const autoReplyRoutes = new Hono<AppEnv>()
       )
     );
   })
+  // Its text goes out as the mailbox, so an app sets it only if it may send.
   .put(
     "/mailboxes/:id/auto-reply",
-    oauthScope(MAIL_ORGANIZE_SCOPE),
+    oauthScope(MAIL_ORGANIZE_SCOPE, MAIL_SEND_SCOPE),
     zValidator("json", autoReplySchema),
     async (c) => {
       const mailboxId = c.req.param("id");

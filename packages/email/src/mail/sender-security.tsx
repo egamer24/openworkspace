@@ -289,7 +289,9 @@ function warningHeadline(warning: SecurityWarning, message: MessageDetail) {
     }
 
     case "unverified_sender": {
-      return `We couldn't verify that this message came from ${warning.domain ?? message.fromAddress}.`;
+      return warning.severity === "danger"
+        ? `This message claims to be from ${message.fromAddress} in your workspace, but we couldn't verify it. Someone outside may be impersonating them.`
+        : `We couldn't verify that this message came from ${warning.domain ?? message.fromAddress}.`;
     }
 
     case "reply_to_mismatch": {

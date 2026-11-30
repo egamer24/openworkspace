@@ -6,7 +6,11 @@ import { apiPath, runTool } from "@open-workspace/core/module";
 import { z } from "zod";
 
 import { autoReplyAudiences } from "../../shared/mail";
-import { MAIL_ORGANIZE_SCOPE, MAIL_READ_SCOPE } from "../../shared/permissions";
+import {
+  MAIL_ORGANIZE_SCOPE,
+  MAIL_READ_SCOPE,
+  MAIL_SEND_SCOPE,
+} from "../../shared/permissions";
 import { ruleInputSchema, ruleTestSchema } from "../mail/rules";
 import { retentionFolderSchema } from "../mail/schemas";
 import {
@@ -183,7 +187,7 @@ export function registerMailActionTools(
     text: z.string().max(10_000).describe("The same reply as plain text."),
   });
 
-  tool(MAIL_ORGANIZE_SCOPE)(
+  tool([MAIL_ORGANIZE_SCOPE, MAIL_SEND_SCOPE])(
     "set_auto_reply",
     {
       title: "Set auto-reply",

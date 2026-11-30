@@ -224,11 +224,16 @@ export async function importMessage(
     envelopeTo: input.original?.envelopeTo ?? null,
   };
 
-  // Mail imported from another system has no local authentication verdict.
-  // Its quote is kept as a sent message's, without the `>` it went out with.
+  // Mail imported from another system has no local authentication verdict:
+  // headers in the uploaded file claiming Cloudflare checked it are the
+  // uploader's to write. Only this workspace's own snapshot keeps its own.
+  if (direction === "outgoing" || !input.original) {
+    imported.authenticationResultsJson = null;
+  }
+
+  // A sent message's quote is kept without the `>` it went out with.
   if (direction === "outgoing") {
     imported.quotedText = parsed.quotedText && sentQuote(parsed.quotedText);
-    imported.authenticationResultsJson = null;
     imported.listUnsubscribeJson = null;
   }
 

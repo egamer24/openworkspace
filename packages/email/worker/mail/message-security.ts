@@ -150,10 +150,17 @@ export function securityWarnings(input: {
     }
   }
 
-  if (input.authentication?.verdict === "suspicious") {
+  const verdict = input.authentication?.verdict;
+
+  // From the workspace's own domain, mail that isn't proven to be is how a
+  // colleague is impersonated: a danger, which trusting them doesn't hide.
+  if (
+    verdict === "suspicious" ||
+    (!input.external && verdict === "unverified")
+  ) {
     warnings.push({
       kind: "unverified_sender",
-      severity: "caution",
+      severity: input.external ? "caution" : "danger",
       domain: input.fromDomain,
     });
   }
@@ -201,6 +208,10 @@ export function messageSecurity(input: {
 }) {
   const auth = input.authentication;
 
+  // Trusting an address quiets warnings only for mail proven to be from it:
+  // spoofed, it is warned about as from anyone.
+  const trusted = Boolean(input.trusted) && auth?.verdict === "verified";
+
   const fromDomain =
     addressDomain(input.fromAddress) ?? auth?.fromDomain ?? null;
 
@@ -246,10 +257,10 @@ export function messageSecurity(input: {
       replyTo: input.replyTo,
       listId: input.listId,
       delivery: input.delivery,
-      trusted: input.trusted,
+      trusted,
     }),
     firstTimeSender: Boolean(
-      !input.trusted &&
+      !trusted &&
       external &&
       history &&
       history.inboundCount <= 1 &&
@@ -260,6 +271,6 @@ export function messageSecurity(input: {
       replyTo: input.replyTo ?? [],
       listId: input.listId ?? null,
     }),
-    trusted: Boolean(input.trusted),
+    trusted,
   } satisfies MessageSecurity;
 }

@@ -6,7 +6,7 @@ import { normalizedParticipantSet } from "./participants";
 
 type ThreadParent = Pick<
   Email,
-  "listId" | "fromJson" | "toJson" | "ccJson" | "bccJson"
+  "listId" | "listPostAddress" | "fromJson" | "toJson" | "ccJson" | "bccJson"
 >;
 
 /**
@@ -25,7 +25,20 @@ export function shouldDetachInboundReply(input: {
   const normalizedListId = input.listId?.trim().toLocaleLowerCase() ?? null;
   const parentListId = parent.listId?.trim().toLocaleLowerCase() ?? null;
 
-  if (parent.listId && parentListId !== normalizedListId) return true;
+  // A reply-all's direct copy has no List-Id but names the list: it stays
+  // in the list's thread, as the list's own copy (then a duplicate) would.
+  const listPost = parent.listPostAddress?.toLocaleLowerCase() ?? null;
+
+  const namesList =
+    normalizedListId === null &&
+    listPost !== null &&
+    [...input.to, ...input.cc].some(
+      (recipient) => recipient.address.toLocaleLowerCase() === listPost
+    );
+
+  if (parent.listId && parentListId !== normalizedListId && !namesList) {
+    return true;
+  }
 
   const parentParticipants = normalizedParticipantSet(
     [...parent.fromJson, ...parent.toJson, ...parent.ccJson].map(

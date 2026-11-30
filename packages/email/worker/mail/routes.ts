@@ -614,6 +614,8 @@ export const mailRoutes = new Hono<AppEnv>()
     }
 
     const headers = new Headers(c.req.raw.headers);
+    // Only the Worker's JMAP stream may ask for a socket nothing re-checks.
+    headers.delete("x-openworkspace-jmap");
     headers.set("x-openworkspace-user-id", user.id);
     headers.set("x-openworkspace-session-id", c.get("sessionId"));
     headers.set(
