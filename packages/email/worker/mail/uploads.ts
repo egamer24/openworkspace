@@ -312,12 +312,15 @@ export async function storeComposerUploadContent(input: {
     throw new UploadValidationError("Attachment upload is already complete");
   }
 
-  const contentType = (input.contentType || meta.contentType)
-    .split(";", 1)[0]
-    .trim()
-    .toLowerCase();
+  // Compared without parameters: `text/calendar; method=REQUEST` is sent
+  // with its method, whichever of the two carries it.
+  const baseType = (type: string) =>
+    type.split(";", 1)[0]?.trim().toLowerCase();
 
-  if (contentType !== meta.contentType.trim().toLowerCase()) {
+  if (
+    baseType(input.contentType || meta.contentType) !==
+    baseType(meta.contentType)
+  ) {
     throw new UploadValidationError("Attachment content type does not match");
   }
 

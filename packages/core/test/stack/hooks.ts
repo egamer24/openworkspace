@@ -30,7 +30,11 @@ import {
 } from "../../worker/scim/sync.ts";
 import { syncDeclaredSsoApps } from "../../worker/sso/declared-apps.ts";
 import { syncDeclaredWebhooks } from "../../worker/webhooks/declared.ts";
-import { recordFailure } from "../../worker/webhooks/delivery.ts";
+import {
+  consumeWebhooks,
+  recordFailure,
+} from "../../worker/webhooks/delivery.ts";
+import type { WebhookDispatchJob } from "../../worker/webhooks/service.ts";
 
 /**
  * Core's named test hooks (`hooks.call(name, ...args)`), for what only code
@@ -404,7 +408,101 @@ const addressHooks = {
     ),
 } satisfies Record<string, TestHook>;
 
+/** The events the listener module handled, and how many more to fail. */
+const handledEvents: { id: string; type: string; userId: string }[] = [];
+let failuresLeft = 0;
+
+let installedBeforeListener: ReturnType<typeof workspaceModules> | undefined;
+
+const eventListener = {
+  /**
+   * Installs a module handling `user.updated` that fails its first
+   * `failures` calls; null removes it.
+   */
+  "modules.listenToEvents": (_, failures: number | null) => {
+    installedBeforeListener ??= workspaceModules();
+    handledEvents.length = 0;
+    failuresLeft = failures ?? 0;
+
+    installModules(
+      failures === null
+        ? installedBeforeListener
+        : [
+            ...installedBeforeListener,
+            {
+              name: "listener",
+              on: {
+                "user.updated": (_env, event) => {
+                  if (failuresLeft > 0) {
+                    failuresLeft -= 1;
+
+                    return Promise.reject(new Error("The listener failed"));
+                  }
+
+                  handledEvents.push({
+                    id: event.id,
+                    type: event.type,
+                    userId: z
+                      .object({ user: z.object({ id: z.string() }) })
+                      .parse(event.data).user.id,
+                  });
+
+                  return Promise.resolve();
+                },
+              },
+            },
+          ]
+    );
+  },
+  "modules.handledEvents": () => handledEvents.splice(0),
+  /** Runs the webhooks consumer on a dispatch job; the jobs it queued. */
+  "modules.dispatch": async ({ env }, job: WebhookDispatchJob) => {
+    const sent: unknown[] = [];
+
+    const noBacklog = { backlogCount: 0, backlogBytes: 0 };
+
+    const webhooks: Env["WEBHOOKS"] = {
+      metrics: () => Promise.resolve(noBacklog),
+      send: (body) => {
+        sent.push(body);
+
+        return Promise.resolve({ metadata: { metrics: noBacklog } });
+      },
+      sendBatch: (messages) => {
+        sent.push(...messages.map((message) => message.body));
+
+        return Promise.resolve({ metadata: { metrics: noBacklog } });
+      },
+    };
+
+    const acked: boolean[] = [];
+
+    await consumeWebhooks(
+      {
+        queue: "webhooks",
+        metadata: { metrics: noBacklog },
+        messages: [
+          {
+            id: "msg_dispatch",
+            timestamp: new Date(),
+            body: job,
+            attempts: 1,
+            ack: () => acked.push(true),
+            retry: () => acked.push(false),
+          },
+        ],
+        ackAll: () => {},
+        retryAll: () => {},
+      },
+      { ...env, WEBHOOKS: webhooks }
+    );
+
+    return { acked, sent };
+  },
+} satisfies Record<string, TestHook>;
+
 export const coreHooks = {
+  ...eventListener,
   ...identity,
   ...revocation,
   ...sso,

@@ -7,6 +7,7 @@ import type { WebhookEventSource } from "../db/json";
 import { webhookDeliveries, webhookEndpoints } from "../db/schema";
 import { nonEmptyBatch } from "../lib/batch";
 import { hashToken } from "../lib/crypto";
+import { jsonObjectSchema } from "../lib/json";
 import { consumeInOrder, sendInBatches } from "../lib/queue";
 import { readBounded } from "../lib/stream";
 import {
@@ -15,7 +16,11 @@ import {
   workspaceWebhookEvents,
 } from "../modules";
 import { syncDeclaredWebhooks } from "./declared";
-import type { WebhookDeliveryJob, WebhookDispatchJob } from "./service";
+import type {
+  ModuleEventJob,
+  WebhookDeliveryJob,
+  WebhookDispatchJob,
+} from "./service";
 import {
   cleanupExpiredWebhookDeliveries,
   webhookMayDeliverMailbox,
@@ -53,13 +58,24 @@ const webhookDeliveryJobSchema = z.object({
   deliveryId: z.string().min(1),
 });
 
+const moduleEventJobSchema = z.object({
+  type: z.literal("module"),
+  module: z.string().min(1),
+  eventId: z.string().min(1),
+  eventType: z.string().min(1),
+  occurredAt: z.number().int().nonnegative(),
+  source: webhookSourceSchema,
+});
+
 const webhookQueueJobSchema = z.discriminatedUnion("type", [
   webhookDispatchJobSchema,
   webhookDeliveryJobSchema,
+  moduleEventJobSchema,
 ]);
 
 async function eventData(env: Env, source: WebhookEventSource) {
-  if (source.kind === "data") return source.data;
+  // A module's kind is never "data", so this is core's payload, an object.
+  if (source.kind === "data") return jsonObjectSchema.parse(source.data);
 
   const [build] = workspaceModules().flatMap((module) => {
     const builder = module.webhookSources?.[source.kind];
@@ -104,6 +120,28 @@ async function deliveryId(eventId: string, endpointId: string) {
 }
 
 async function dispatch(env: Env, job: WebhookDispatchJob) {
+  // A test or a resend is for one endpoint, not for modules.
+  if (job.eventType !== "webhook.test" && !job.endpointId) {
+    const { eventType } = job;
+
+    await sendInBatches(
+      env.WEBHOOKS,
+      workspaceModules()
+        .filter((module) => module.on?.[eventType])
+        .map(
+          (module) =>
+            ({
+              type: "module",
+              module: module.name,
+              eventId: job.eventId,
+              eventType,
+              occurredAt: job.occurredAt,
+              source: job.source,
+            }) satisfies ModuleEventJob
+        )
+    );
+  }
+
   await syncDeclaredWebhooks(env);
   const db = createDb(env.DB);
 
@@ -390,20 +428,57 @@ export async function recordFailure(
   return final || updated.length === 0;
 }
 
+/** Runs a module's handler for an event (`WorkspaceModule.on`). */
+async function runModuleEvent(
+  env: Env,
+  job: z.infer<typeof moduleEventJobSchema>
+) {
+  const handler = workspaceModules().find(
+    (module) => module.name === job.module
+  )?.on?.[job.eventType];
+
+  // The module was removed, or stopped handling the event.
+  if (!handler) return;
+
+  await handler(env, {
+    id: job.eventId,
+    type: job.eventType,
+    occurredAt: new Date(job.occurredAt),
+    data: await eventData(env, job.source),
+  });
+}
+
 export function consumeWebhooks(batch: MessageBatch, env: Env) {
   // A delivery materializes the complete email body from R2, so deliveries
   // run one at a time: a queue batch never holds several large payloads.
   return consumeInOrder(batch, {
     queueName: "webhook",
     schema: webhookQueueJobSchema,
-    run: (job, attempts) =>
-      job.type === "dispatch"
-        ? dispatch(env, job)
-        : deliver(env, job, attempts),
-    // A delivery records each failure; its last attempt is final.
-    settled: async (job, cause, attempts) =>
-      job.type === "deliver" &&
-      (await recordFailure(env, job.deliveryId, attempts, cause)),
+    run: (job, attempts) => {
+      if (job.type === "dispatch") return dispatch(env, job);
+
+      if (job.type === "module") return runModuleEvent(env, job);
+
+      return deliver(env, job, attempts);
+    },
+    // A delivery records each failure; its last attempt is final. A
+    // module's handler gets as many attempts.
+    settled: async (job, cause, attempts) => {
+      if (job.type === "module") {
+        if (attempts < MAX_DELIVERY_ATTEMPTS) return false;
+        console.error(
+          `Module ${job.module} gave up on ${job.eventType} ${job.eventId}`,
+          cause
+        );
+
+        return true;
+      }
+
+      return (
+        job.type === "deliver" &&
+        (await recordFailure(env, job.deliveryId, attempts, cause))
+      );
+    },
     retryBaseSeconds: 10,
   });
 }

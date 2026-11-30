@@ -132,7 +132,20 @@ export type WebhookDeliveryJob = {
   deliveryId: string;
 };
 
-export type WebhookQueueJob = WebhookDispatchJob | WebhookDeliveryJob;
+/** An event for one module's `on` handler. */
+export type ModuleEventJob = {
+  type: "module";
+  module: string;
+  eventId: string;
+  eventType: WebhookEventType;
+  occurredAt: number;
+  source: WebhookEventSource;
+};
+
+export type WebhookQueueJob =
+  | WebhookDispatchJob
+  | WebhookDeliveryJob
+  | ModuleEventJob;
 
 export function cleanupExpiredWebhookDeliveries(db: Database) {
   return db

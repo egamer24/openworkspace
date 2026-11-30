@@ -33,6 +33,7 @@
     ".": "./index.ts",
     "./alchemy": "./alchemy/index.ts",
     "./client": "./src/client.tsx",
+    "./module": "./worker/module-api.ts",
     "./shared/*": "./shared/*",
     "./src/lib/mail-api.ts": "./src/lib/mail-api.ts",
     "./src/mail/*": "./src/mail/*",

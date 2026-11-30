@@ -45,6 +45,18 @@ function publicEmail(email: Email, bodyHtml: string | null) {
   };
 }
 
+/** The `data` of an `email.received` or `email.sent` event. */
+export type MailEventData = {
+  mailbox: {
+    id: string;
+    address: string;
+    displayName: string;
+    ownerUserId: string | null;
+    kind: ReturnType<typeof mailboxKind>;
+  };
+  email: ReturnType<typeof publicEmail>;
+};
+
 /** What outbound-service queues as an `EMAIL_WEBHOOK_SOURCE` source. */
 const EmailWebhookSource = z.object({
   mailboxId: z.string(),
@@ -91,5 +103,5 @@ export const emailWebhookData: WebhookSourceBuilder = async (env, queued) => {
   return {
     mailbox,
     email: publicEmail(email, htmlObject ? await htmlObject.text() : null),
-  };
+  } satisfies MailEventData;
 };

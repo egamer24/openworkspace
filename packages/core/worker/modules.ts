@@ -51,6 +51,14 @@ export type WorkspaceModule = {
    */
   webhookEvents?: Record<string, WebhookEventDeclaration>;
   /**
+   * Handlers for webhook events (core's, this module's or another's, e.g.
+   * "email.received"), run from the webhook queue after the change is
+   * stored, with the payload a webhook gets. A failed handler is retried a
+   * few times with backoff, and may also run twice: use `event.id` to do
+   * the work once.
+   */
+  on?: Record<string, ModuleEventHandler>;
+  /**
    * The module's part of GET /api/bootstrap, the browser app's first request:
    * what it shows first for the URL the app opens at, so the browser does not
    * ask for it separately (the client module's `seed` puts it in its query
@@ -150,6 +158,21 @@ export type WorkspaceModule = {
     ) => Promise<void>;
   };
 };
+
+/** A webhook event as a module's `on` handler gets it. */
+export type ModuleEvent = {
+  /** The same for every delivery of this event, to webhooks too. */
+  id: string;
+  type: string;
+  occurredAt: Date;
+  /** What the event's webhook payload has under `data`. */
+  data: object;
+};
+
+export type ModuleEventHandler = (
+  env: Env,
+  event: ModuleEvent
+) => Promise<void>;
 
 /**
  * A module's OAuth scopes: listed under `title` on the consent screen and in
@@ -319,6 +342,16 @@ export function installModules(modules: readonly WorkspaceModule[]) {
 
     for (const scope of module.oauthScopes?.scopes ?? []) {
       addScope(scope.id, module.name);
+    }
+  }
+
+  for (const module of modules) {
+    for (const event of Object.keys(module.on ?? {})) {
+      if (!events.has(event)) {
+        throw new Error(
+          `Module ${module.name} handles ${event}, which no module sends`
+        );
+      }
     }
   }
 

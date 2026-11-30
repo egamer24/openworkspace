@@ -15,6 +15,8 @@ export type {
   BackupSnapshot,
   McpToolRegistrar,
   ModuleBackup,
+  ModuleEvent,
+  ModuleEventHandler,
   ModuleOauthScopes,
   QueueConsumer,
   ScopedToolRegistrar,

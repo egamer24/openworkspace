@@ -5,6 +5,12 @@ import type {
 import { required } from "@open-workspace/core/shared";
 import { consumeWebhooks } from "@open-workspace/core/testing/worker";
 import type { TestHook } from "@open-workspace/core/testing/worker";
+import {
+  MailSendError,
+  readReceivedMessage,
+  sendMail,
+} from "@open-workspace/email/module";
+import type { ModuleMail } from "@open-workspace/email/module";
 import { archiveMailboxNow } from "@open-workspace/email/worker/mail/archive.ts";
 import {
   deferEmailSentWebhook,
@@ -114,7 +120,37 @@ function heldDeletes(bucket: R2Bucket) {
   };
 }
 
+/** `sendMail`'s input, with attachments as text so the hook call can carry them. */
+type ModuleMailInput = Omit<ModuleMail, "attachments"> & {
+  attachments?: { filename: string; contentType: string; text: string }[];
+};
+
 export const hooks = {
+  /** Sends as another module would; the sent message, or the refusal's code. */
+  "mailFlow.moduleSendMail": async ({ env }, mail: ModuleMailInput) => {
+    try {
+      return await sendMail(env, {
+        ...mail,
+        attachments: mail.attachments?.map(({ text, ...attachment }) => ({
+          ...attachment,
+          content: new TextEncoder().encode(text),
+        })),
+      });
+    } catch (error) {
+      if (error instanceof MailSendError) return { refused: error.code };
+      throw error;
+    }
+  },
+  /** A received message's original, as another module reads it. */
+  "mailFlow.moduleReadReceived": async (
+    { env },
+    mailboxId: string,
+    messageId: string
+  ) => {
+    const raw = await readReceivedMessage(env, { mailboxId, messageId });
+
+    return raw ? new TextDecoder().decode(raw) : null;
+  },
   /** What a mailbox's deletion archives first; the raw copies it keeps. */
   "mailFlow.archiveMailboxNow": async ({ env }, mailboxId: string) => [
     ...(await archiveMailboxNow(env, mailboxId)),
