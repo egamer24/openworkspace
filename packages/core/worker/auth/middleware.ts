@@ -1,11 +1,11 @@
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 
+import { CORE_PATHS } from "../../shared/paths";
 import { createDb } from "../db/client";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
 import { timed } from "../lib/server-timing";
-import { mcpResourceUri } from "../oidc/client-rules";
 import { oidcIssuer } from "../oidc/keys";
 import { authenticateAccessToken } from "../oidc/mcp-clients";
 import { oauthScopeRefusal } from "./oauth-scopes";
@@ -33,11 +33,10 @@ export const requireSessionAuth = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 /**
- * The MCP endpoint's resource URIs: at the issuer's origin and this
- * request's. The account API is what the MCP server calls with the
- * client's token, so it accepts tokens for that resource only.
+ * The resource URIs (RFC 8707) of what is served at `path`: at the
+ * issuer's origin and this request's, either of which a token may name.
  */
-export function mcpResources(c: Context<AppEnv>) {
+export function resourceUris<E extends AppEnv>(c: Context<E>, path: string) {
   const origins = new Set([new URL(c.req.url).origin]);
 
   try {
@@ -46,7 +45,15 @@ export function mcpResources(c: Context<AppEnv>) {
     // Without a configured issuer, only this origin.
   }
 
-  return [...origins].map(mcpResourceUri);
+  return [...origins].map((origin) => `${origin}${path}`);
+}
+
+/**
+ * The MCP endpoint's resource URIs. The account API is what the MCP server
+ * calls with the client's token, so it accepts tokens for that resource only.
+ */
+export function mcpResources(c: Context<AppEnv>) {
+  return resourceUris(c, CORE_PATHS.mcp);
 }
 
 /**

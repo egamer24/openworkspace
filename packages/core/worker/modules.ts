@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { Context, Hono } from "hono";
 
 import { workspaceScopePattern } from "../shared/oidc";
+import { CORE_PATHS } from "../shared/paths";
 import { coreQueueRoles } from "../shared/queues";
 import {
   coreWebhookEvents,
@@ -78,6 +79,14 @@ export type WorkspaceModule = {
   };
   /** Other routes, mounted at the Worker root (e.g. /api/downloads). */
   routes?: Hono<AppEnv>;
+  /**
+   * OAuth protected resources (RFC 9728) the module serves in `routes`,
+   * such as mail's JMAP at "/jmap": an app may ask for a token for one
+   * (RFC 8707), which works there and nowhere else, and carries only the
+   * module's `oauthScopes`. Its routes check such a token with
+   * `resourceAccessToken`.
+   */
+  protectedResources?: ModuleProtectedResource[];
   /** Incoming mail for an address in the workspace; at most one module may handle it. */
   email?: (
     message: ForwardableEmailMessage,
@@ -190,6 +199,14 @@ export type ModuleOauthScopes = {
   title: string;
   scopes: { id: string; label: string; byDefault?: boolean }[];
 };
+
+/**
+ * A protected resource of a module: the routes at `path` (e.g. "/jmap") and
+ * under it. Its metadata is at /.well-known/oauth-protected-resource<path>,
+ * named `name`. Without a resource in the request, an administrator's app
+ * that asks only for the module's scopes gets a token for its first one.
+ */
+export type ModuleProtectedResource = { path: string; name: string };
 
 /**
  * A module's backups. `export` writes one batch through `snapshot` and
@@ -315,6 +332,76 @@ let adminSections: ReadonlySet<string> = new Set();
 let webhookEvents: Readonly<Record<string, WebhookEventDeclaration>> =
   coreWebhookEvents;
 
+/** An installed module's protected resource, with the scopes a token for it may carry. */
+export type InstalledProtectedResource = ModuleProtectedResource & {
+  scopes: readonly string[];
+};
+
+let protectedResources: readonly InstalledProtectedResource[] = [];
+
+/** Lowercase path segments: one spelling, so a token's resource matches a single path. */
+const protectedResourcePathPattern = /^(?:\/[a-z0-9][a-z0-9-]*)+$/u;
+
+/** Whether one path is the other or under it, so their routes would overlap. */
+function pathsOverlap(a: string, b: string) {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/**
+ * A module's protected resources, checked: each is its own, outside core's
+ * routes and every other resource, and served by the module's `routes`;
+ * else a token for it would reach another's routes or nothing at all.
+ */
+function moduleProtectedResources(
+  module: WorkspaceModule,
+  taken: readonly string[]
+) {
+  const resources = module.protectedResources ?? [];
+
+  if (resources.length && !module.oauthScopes?.scopes.length) {
+    throw new Error(
+      `Module ${module.name} has protected resources but no OAuth scopes for them`
+    );
+  }
+
+  const served = (module.routes?.routes ?? []).map((route) => route.path);
+  const paths = [...taken];
+
+  return resources.map(({ path, name }) => {
+    if (!protectedResourcePathPattern.test(path)) {
+      throw new Error(
+        `Protected resource ${path} of module ${module.name} must be a lowercase path such as /dav`
+      );
+    }
+
+    const clash = [...Object.values(CORE_PATHS), ...paths].find((other) =>
+      pathsOverlap(path, other)
+    );
+
+    if (clash) {
+      throw new Error(
+        `Protected resource ${path} of module ${module.name} overlaps ${clash}`
+      );
+    }
+
+    if (
+      !served.some((route) => route === path || route.startsWith(`${path}/`))
+    ) {
+      throw new Error(
+        `Module ${module.name} serves no route at its protected resource ${path}`
+      );
+    }
+
+    paths.push(path);
+
+    return {
+      path,
+      name,
+      scopes: (module.oauthScopes?.scopes ?? []).map((scope) => scope.id),
+    } satisfies InstalledProtectedResource;
+  });
+}
+
 export function installModules(modules: readonly WorkspaceModule[]) {
   const names = new Set<string>();
 
@@ -343,6 +430,7 @@ export function installModules(modules: readonly WorkspaceModule[]) {
   // the one mail handler: a second would never run.
   const queueRoles = new Set<string>(Object.values(coreQueueRoles));
   let mailHandler: string | undefined;
+  const resources: InstalledProtectedResource[] = [];
 
   for (const module of modules) {
     if (names.has(module.name)) {
@@ -405,6 +493,13 @@ export function installModules(modules: readonly WorkspaceModule[]) {
     for (const scope of module.oauthScopes?.scopes ?? []) {
       addScope(scope.id, module.name);
     }
+
+    resources.push(
+      ...moduleProtectedResources(
+        module,
+        resources.map((resource) => resource.path)
+      )
+    );
   }
 
   for (const module of modules) {
@@ -418,6 +513,7 @@ export function installModules(modules: readonly WorkspaceModule[]) {
   }
 
   installed = modules;
+  protectedResources = resources;
   webhookEvents = mergeWebhookEvents(modules);
   permissions = [
     ...corePermissions,
@@ -454,6 +550,16 @@ export function moduleAdminSections() {
 
 export function workspaceModules() {
   return installed;
+}
+
+/** The installed modules' protected resources, in install order. */
+export function workspaceProtectedResources() {
+  return protectedResources;
+}
+
+/** The installed protected resource at `path`, if any. */
+export function protectedResourceAt(path: string) {
+  return protectedResources.find((resource) => resource.path === path);
 }
 
 /** Every webhook event this workspace sends: the modules', then core's. */

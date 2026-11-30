@@ -204,6 +204,53 @@ that speaks a push protocol of its own (mail's JMAP push) gets the server's
 VAPID keys from `vapidConfiguration(env)`, and checks a URL it is given with
 `isPublicPushEndpoint`.
 
+## Protected resources
+
+A module that speaks a protocol of its own to apps (mail's JMAP; a calendar's
+CalDAV, say) declares it as an OAuth protected resource. Apps then get tokens
+issued for that endpoint alone ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)),
+and find where to sign in from its metadata
+([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)).
+
+```ts
+// WorkspaceModule
+routes: davRoutes, // serves /dav and everything under it
+protectedResources: [{ path: "/dav", name: "Acme calendar (CalDAV)" }],
+```
+
+```ts
+const davRoutes = new Hono<AppEnv>().use("/dav/*", async (c, next) => {
+  const identity = await resourceAccessToken(c, "/dav");
+
+  if (!identity) {
+    c.header("www-authenticate", resourceChallenge(c, "/dav"));
+
+    return c.text("Sign in with OAuth", 401);
+  }
+
+  // identity.user, identity.scopes (the module's, that the person may still use)
+  await next();
+});
+```
+
+- Core serves the metadata at `/.well-known/oauth-protected-resource/dav`, and
+  accepts `https://<host>/dav` as a token's `resource`.
+- A token for it carries only the module's `oauthScopes` (and identity
+  scopes): others an app asks for are dropped before consent. It works on the
+  module's routes that check it with `resourceAccessToken`, and nowhere else:
+  not on `/api`, MCP or another module's resource. A token for any of those is
+  refused there.
+- `resourceChallenge` is the `WWW-Authenticate` for a 401: the metadata's
+  address and the scopes the resource takes, and `error="invalid_token"` when
+  the request sent a token.
+- An administrator's app that asks only for the module's scopes and names no
+  resource gets a token for the module's first one (a mail app gets JMAP).
+- List the path in `WorkspaceModuleInfra.routes` too, so it runs on the
+  Worker. The Worker refuses to start if a path isn't lowercase segments,
+  overlaps core's (`/api`, `/mcp`, `/oauth`, `/.well-known`, …) or another
+  resource, has no route in the module's `routes`, or the module has no
+  `oauthScopes`.
+
 ## Backups
 
 With [backups](configuration.md#backups) on, the daily snapshot includes each

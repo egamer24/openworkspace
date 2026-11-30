@@ -13,12 +13,8 @@ import {
 import type { AppEnv, SessionUser } from "../env";
 import { createId } from "../lib/ids";
 import { readBounded } from "../lib/stream";
-import {
-  jmapResourceUri,
-  mailScopeIds,
-  mcpResourceUri,
-  selfRegisteredScopes,
-} from "./client-rules";
+import { protectedResourceAt } from "../modules";
+import { mcpResourceUri, selfRegisteredScopes } from "./client-rules";
 import { OidcError } from "./errors";
 import { oidcIssuer } from "./keys";
 import {
@@ -98,22 +94,30 @@ export async function lastAppUse(db: Database, userId?: string) {
     lastUse.get(`${clientId}\0${user}`) ?? null;
 }
 
-/** RFC 9728 metadata location for the JMAP endpoints served at `origin`. */
-export function jmapProtectedResourceMetadataUrl(origin: string) {
-  return `${origin}/.well-known/oauth-protected-resource/jmap`;
+/** RFC 9728 metadata location for a module's protected resource at `path`. */
+export function moduleResourceMetadataUrl(origin: string, path: string) {
+  return `${origin}/.well-known/oauth-protected-resource${path}`;
 }
 
-/** OAuth 2.0 Protected Resource Metadata for JMAP. */
-export function jmapProtectedResourceMetadata(
+/**
+ * OAuth 2.0 Protected Resource Metadata for the module's resource at
+ * `path`; undefined when no module serves one there.
+ */
+export function moduleResourceMetadata(
   env: AppEnv["Bindings"],
-  origin: string
+  origin: string,
+  path: string
 ) {
+  const resource = protectedResourceAt(path);
+
+  if (!resource) return undefined;
+
   return {
-    resource: jmapResourceUri(origin),
+    resource: `${origin}${resource.path}`,
     authorization_servers: [oidcIssuer(env)],
-    scopes_supported: [...mailScopeIds(), "offline_access"],
+    scopes_supported: [...resource.scopes, "offline_access"],
     bearer_methods_supported: ["header"],
-    resource_name: "OpenWorkspace mail (JMAP)",
+    resource_name: resource.name,
   };
 }
 
@@ -520,7 +524,7 @@ export type OAuthIdentity = {
 
 /**
  * An OAuth access token for one of `resources` (RFC 8707: the MCP endpoint,
- * or JMAP), as `validAccessToken` checks one. Its scopes come back narrowed
+ * or a module's protected resource), as `validAccessToken` checks one. Its scopes come back narrowed
  * to what the person may do today, so a lost permission is lost to their
  * apps at once.
  */

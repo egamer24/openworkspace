@@ -4,10 +4,8 @@ import {
   describeIssues,
   mailboxAddressSql,
   overRateLimit,
-  authenticateAccessToken,
-  jmapProtectedResourceMetadataUrl,
-  jmapResourceUri,
-  oidcIssuer,
+  resourceAccessToken,
+  resourceChallenge,
   vapidConfiguration,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
@@ -96,13 +94,10 @@ function accountCapabilities(maySubmit: boolean) {
   return capabilities;
 }
 
-const mailScopeNames: ReadonlySet<string> = new Set(mailScopes);
-
 type JmapUser = {
   id: string;
   name: string;
   clientId: string;
-  token: string;
   /** The token's mail scopes the person may still use. */
   scopes: readonly string[];
 };
@@ -199,51 +194,16 @@ async function sessionObject(
   };
 }
 
-/** RFC 8707: JMAP accepts only tokens issued for it, at the issuer's origin or this one. */
-function jmapResources(c: Context<JmapEnv>) {
-  const origins = new Set([new URL(c.req.url).origin]);
-
-  try {
-    origins.add(new URL(oidcIssuer(c.env)).origin);
-  } catch {
-    // Without a configured issuer, only this origin.
-  }
-
-  return [...origins].map(jmapResourceUri);
-}
-
-/** Who a JMAP token signs in, with its mail scopes; null when it is not good here. */
-async function jmapIdentity(c: Context<JmapEnv>, token: string) {
-  const identity = await authenticateAccessToken(
-    createDb(c.env.DB),
-    token,
-    jmapResources(c)
-  );
-
-  if (!identity) return null;
-
-  return {
-    ...identity,
-    scopes: identity.scopes.filter((scope) => mailScopeNames.has(scope)),
-  };
-}
-
 const requireJmapAuth = async (
   c: Context<JmapEnv>,
   next: () => Promise<void>
 ) => {
+  // Only a token issued for JMAP, with its mail scopes (RFC 8707).
   const token = bearerToken(c.req.raw);
-  const identity = token ? await jmapIdentity(c, token) : null;
+  const identity = await resourceAccessToken(c, JMAP_PATH);
 
   if (!token || !identity) {
-    c.header(
-      "www-authenticate",
-      [
-        `Bearer resource_metadata="${jmapProtectedResourceMetadataUrl(new URL(c.req.url).origin)}"`,
-        `scope="${mailScopes.join(" ")}"`,
-        ...(token ? ['error="invalid_token"'] : []),
-      ].join(", ")
-    );
+    c.header("www-authenticate", resourceChallenge(c, JMAP_PATH));
 
     return problem(
       c,
@@ -271,7 +231,6 @@ const requireJmapAuth = async (
     id: identity.user.id,
     name: identity.user.name,
     clientId: identity.clientId,
-    token,
     scopes: identity.scopes,
   });
   await next();
@@ -519,10 +478,12 @@ export const jmapRoutes = new Hono<JmapEnv>()
       types: c.req.query("types") ?? "*",
       closeAfterState: c.req.query("closeafter") === "state",
       pingSeconds: Number(c.req.query("ping") ?? 0),
-      // The stream outlives the request check; the token is checked again on each ping.
+      // The stream outlives the request check; its token is checked again on each ping.
       stillAuthorized: async () =>
         Boolean(
-          (await jmapIdentity(c, user.token))?.scopes.includes(MAIL_READ_SCOPE)
+          (await resourceAccessToken(c, JMAP_PATH))?.scopes.includes(
+            MAIL_READ_SCOPE
+          )
         ),
       currentAccounts: () => jmapAccounts(c.env, user.id),
     });

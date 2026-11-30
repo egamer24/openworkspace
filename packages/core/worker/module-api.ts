@@ -20,6 +20,7 @@ export type {
   ModuleEvent,
   ModuleEventHandler,
   ModuleOauthScopes,
+  ModuleProtectedResource,
   QueueConsumer,
   ScopedToolRegistrar,
   WorkspaceModule,
@@ -47,12 +48,11 @@ export {
   requirePermission,
 } from "./auth/permissions";
 
+// A module's own OAuth protected resource (`protectedResources`), e.g. JMAP.
 export {
-  authenticateAccessToken,
-  jmapProtectedResourceMetadataUrl,
-} from "./oidc/mcp-clients";
-
-export { jmapResourceUri } from "./oidc/client-rules";
+  resourceAccessToken,
+  resourceChallenge,
+} from "./auth/protected-resource";
 
 export { oidcIssuer } from "./oidc/keys";
 

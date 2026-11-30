@@ -15,7 +15,12 @@ import { hashToken } from "../lib/crypto";
 import { clientAddress, overRateLimit } from "../lib/rate-limit";
 import type { RateLimitBinding } from "../lib/rate-limit";
 import { zValidator } from "../lib/validator";
-import { clientRules, parseResource, registersRedirect } from "./client-rules";
+import {
+  clientRules,
+  parseResource,
+  registersRedirect,
+  resourceScopes,
+} from "./client-rules";
 import { consentView } from "./consent";
 import { MAX_SCOPE_COUNT, OIDC_ISSUER_PATHS } from "./constants";
 import { OidcError, oidcError } from "./errors";
@@ -23,7 +28,7 @@ import { claimsFromIdTokenHint, oidcIssuer, publicJwks } from "./keys";
 import {
   assertSelfRegistrationAllowed,
   isMetadataDocumentClientId,
-  jmapProtectedResourceMetadata,
+  moduleResourceMetadata,
   protectedResourceMetadata,
   registerDynamicClient,
   resolveClient,
@@ -186,13 +191,17 @@ function parseAuthorizationParameters(
   }
 
   const rules = clientRules(client);
-  const scopes = rules.requestedScopes(requestedScopes);
+
+  const asked = rules.requestedScopes(requestedScopes);
 
   const resource = rules.resource(
-    scopes,
+    asked,
     url.searchParams.get("resource"),
     origins
   );
+
+  // Consent shows, and the token carries, only what the resource takes.
+  const scopes = resourceScopes(asked, resource);
 
   const codeChallenge = url.searchParams.get("code_challenge");
   const challengeMethod = url.searchParams.get("code_challenge_method");
@@ -439,17 +448,23 @@ export const wellKnownRoutes = new Hono<AppEnv>()
 
     return c.json(protectedResourceMetadata(c.env, new URL(c.req.url).origin));
   })
-  .get("/oauth-protected-resource/jmap", (c) => {
-    c.header("cache-control", "public, max-age=300");
-
-    return c.json(
-      jmapProtectedResourceMetadata(c.env, new URL(c.req.url).origin)
-    );
-  })
   .get("/oauth-protected-resource", (c) => {
     c.header("cache-control", "public, max-age=300");
 
     return c.json(protectedResourceMetadata(c.env, new URL(c.req.url).origin));
+  })
+  // RFC 9728 §3.1: a module's resource at /x has its metadata at …/x.
+  .get("/oauth-protected-resource/*", (c) => {
+    const metadata = moduleResourceMetadata(
+      c.env,
+      new URL(c.req.url).origin,
+      c.req.path.slice("/.well-known/oauth-protected-resource".length)
+    );
+
+    if (!metadata) return c.notFound();
+    c.header("cache-control", "public, max-age=300");
+
+    return c.json(metadata);
   })
   .get("/jwks.json", async (c) => {
     c.header("access-control-allow-origin", "*");

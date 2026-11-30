@@ -792,7 +792,7 @@ export const oidcAuthorizationRequests = sqliteTable(
       .default(false),
     redirectUri: text("redirect_uri").notNull(),
     scopes: text("scopes", { mode: "json" }).$type<string[]>().notNull(),
-    /** RFC 8707: the resource (MCP or JMAP endpoint) the token is for; null for sign-in only. */
+    /** RFC 8707: the resource (the MCP endpoint or a module's, e.g. JMAP) the token is for; null for sign-in only. */
     resource: text("resource"),
     state: text("state"),
     nonce: text("nonce"),
@@ -822,7 +822,7 @@ export const oidcAuthorizationCodes = sqliteTable(
       .references(() => users.id, { onDelete: "cascade" }),
     redirectUri: text("redirect_uri").notNull(),
     scopes: text("scopes", { mode: "json" }).$type<string[]>().notNull(),
-    /** RFC 8707: the resource (MCP or JMAP endpoint) the token is for; null for sign-in only. */
+    /** RFC 8707: the resource (the MCP endpoint or a module's, e.g. JMAP) the token is for; null for sign-in only. */
     resource: text("resource"),
     nonce: text("nonce"),
     codeChallenge: text("code_challenge").notNull(),
@@ -879,7 +879,7 @@ export const oidcAccessTokens = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     scopes: text("scopes", { mode: "json" }).$type<string[]>().notNull(),
-    /** RFC 8707: the resource (MCP or JMAP endpoint) the token is for; null for sign-in only. */
+    /** RFC 8707: the resource (the MCP endpoint or a module's, e.g. JMAP) the token is for; null for sign-in only. */
     resource: text("resource"),
     authTime: integer("auth_time", { mode: "timestamp_ms" }).notNull(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
@@ -909,7 +909,7 @@ export const oidcRefreshTokens = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     scopes: text("scopes", { mode: "json" }).$type<string[]>().notNull(),
-    /** RFC 8707: the resource (MCP or JMAP endpoint) the token is for; null for sign-in only. */
+    /** RFC 8707: the resource (the MCP endpoint or a module's, e.g. JMAP) the token is for; null for sign-in only. */
     resource: text("resource"),
     authTime: integer("auth_time", { mode: "timestamp_ms" }).notNull(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),

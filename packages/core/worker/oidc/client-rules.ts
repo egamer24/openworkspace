@@ -1,29 +1,38 @@
 import { required } from "../../shared/invariant";
 import { isPrivilegedScope } from "../../shared/oidc";
 import type { OidcClientRegistration, OidcClientType } from "../../shared/oidc";
+import { CORE_PATHS } from "../../shared/paths";
 import { pkceRequired } from "../../shared/sso-defaults";
+import { protectedResourceAt, workspaceProtectedResources } from "../modules";
 import { OidcError } from "./errors";
-import {
-  defaultSelfRegisteredScopes,
-  scopeDefinitions,
-  workspaceScopeIds,
-} from "./scopes";
+import { defaultSelfRegisteredScopes, workspaceScopeIds } from "./scopes";
 
 /** The MCP server's canonical resource URI (RFC 8707). */
 export function mcpResourceUri(origin: string) {
-  return `${origin}/mcp`;
+  return `${origin}${CORE_PATHS.mcp}`;
 }
 
-/** The JMAP API's resource URI (RFC 8707). */
-export function jmapResourceUri(origin: string) {
-  return `${origin}/jmap`;
+/** The module's protected resource that `resource` (a normalized URI) names, if any. */
+function moduleResource(resource: string) {
+  return protectedResourceAt(new URL(resource).pathname);
 }
 
-/** The mail scopes the installed modules define; JMAP serves those. */
-export function mailScopeIds() {
-  return scopeDefinitions()
-    .filter((scope) => scope.group === "mail")
-    .map((scope) => scope.id);
+/**
+ * Of `scopes`, those a token for `resource` may carry: for a module's
+ * protected resource, the module's own and identity scopes, since its
+ * routes are all the token reaches; for the MCP endpoint, all of them.
+ */
+export function resourceScopes(
+  scopes: readonly string[],
+  resource: string | null
+) {
+  const module = resource === null ? undefined : moduleResource(resource);
+
+  if (!module) return [...scopes];
+
+  return scopes.filter(
+    (scope) => !isPrivilegedScope(scope) || module.scopes.includes(scope)
+  );
 }
 
 /**
@@ -48,7 +57,7 @@ export function selfRegisteredScopes(requested: readonly string[]) {
   return unique;
 }
 
-/** A `resource` parameter naming this server's MCP endpoint or JMAP API, normalized. */
+/** A `resource` parameter naming this server's MCP endpoint or a module's protected resource, normalized. */
 export function parseResource(resource: string, origins: readonly string[]) {
   let url: URL;
 
@@ -63,12 +72,12 @@ export function parseResource(resource: string, origins: readonly string[]) {
   if (
     url.hash ||
     url.search ||
-    (path !== "/mcp" && path !== "/jmap") ||
+    (path !== CORE_PATHS.mcp && !protectedResourceAt(path)) ||
     !origins.includes(url.origin)
   ) {
     throw new OidcError(
       "invalid_target",
-      "resource must be this server's MCP or JMAP endpoint"
+      "resource must be this server's MCP endpoint or another resource it serves"
     );
   }
 
@@ -136,9 +145,10 @@ export function clientRules(client: {
     },
     /**
      * RFC 8707: the resource a token is for, this server's MCP endpoint or
-     * its JMAP API, at one of `origins`. Without one, a request for
-     * workspace scopes gets the resource that serves them: JMAP for mail
-     * alone from an administrator's app (a mail app), else the MCP endpoint
+     * a module's protected resource, at one of `origins`. Without one, a
+     * request for workspace scopes gets the resource that serves them: a
+     * module's (its first) when an administrator's app asks for that
+     * module's scopes alone (a mail app gets JMAP), else the MCP endpoint
      * and the account API behind it. A request for identity scopes alone is
      * for no resource. Null means none.
      */
@@ -153,11 +163,14 @@ export function clientRules(client: {
         if (!workspace.length) return null;
 
         const origin = required(origins[0], "The workspace has an origin");
-        const mail = new Set(mailScopeIds());
 
-        return !selfRegistered && workspace.every((scope) => mail.has(scope))
-          ? jmapResourceUri(origin)
-          : mcpResourceUri(origin);
+        const module = selfRegistered
+          ? undefined
+          : workspaceProtectedResources().find((candidate) =>
+              workspace.every((scope) => candidate.scopes.includes(scope))
+            );
+
+        return module ? `${origin}${module.path}` : mcpResourceUri(origin);
       }
 
       if (!selfRegistered && !client.allowedScopes.some(isPrivilegedScope)) {

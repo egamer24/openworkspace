@@ -5,7 +5,7 @@ import type {
 } from "@open-workspace/core/module";
 import { Hono } from "hono";
 
-import { EMAIL_MODULE, emailQueueRoles } from "../shared/module";
+import { EMAIL_MODULE, emailQueueRoles, JMAP_PATH } from "../shared/module";
 import type { EmailQueueRole } from "../shared/module";
 import { emailPermissions, mailOauthScopes } from "../shared/permissions";
 import { EMAIL_WEBHOOK_SOURCE, emailWebhookEvents } from "../shared/webhooks";
@@ -74,6 +74,10 @@ export function email() {
     permissions: emailPermissions,
     oauthScopes: mailOauthScopes,
     routes: mailPublicRoutes,
+    // Mail apps get tokens for JMAP alone (jmap/routes.ts checks them).
+    protectedResources: [
+      { path: JMAP_PATH, name: "OpenWorkspace mail (JMAP)" },
+    ],
     email: (message, env) => receiveEmail(message, env),
     queues: {
       [emailQueueRoles.officePreviews]: (batch, env) =>

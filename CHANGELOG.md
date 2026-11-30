@@ -29,6 +29,14 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 - `import backup` streams each object from disk, and takes objects as large
   as the workspace's Cloudflare plan lets a request be (100 MB on Free and
   Pro), instead of 25 MiB.
+- Modules can serve an OAuth protected resource of their own, as mail does
+  JMAP: `protectedResources` on `WorkspaceModule`, checked with
+  `resourceAccessToken` and `resourceChallenge` from
+  `@open-workspace/core/module` (see
+  [Modules → Protected resources](https://openworkspace.dev/docs/modules#protected-resources)).
+  They replace `authenticateAccessToken`, `jmapResourceUri` and
+  `jmapProtectedResourceMetadataUrl`. A token for JMAP now carries only mail
+  scopes: others an app asks for along with it are dropped before consent.
 
 ### Upgrade notes
 
