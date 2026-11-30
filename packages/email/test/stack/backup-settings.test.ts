@@ -307,6 +307,8 @@ describe("backups of mail settings", () => {
     const restore = async (stateDir: string) => {
       const log: string[] = [];
       let draftSaved = false;
+      // Whether the draft was saved when each line naming it was sent.
+      const draftSavedBeforeTarget: boolean[] = [];
 
       const code = await main(
         [
@@ -342,7 +344,10 @@ describe("backups of mail settings", () => {
 
             if (line.kind === "draft") await Bun.sleep(100);
 
-            if (line.target === "draft") expect(draftSaved).toBe(true);
+            if (line.target === "draft") {
+              draftSavedBeforeTarget.push(draftSaved);
+            }
+
             const response = await worker.fetch(request);
 
             if (line.kind === "draft") draftSaved = response.ok;
@@ -356,6 +361,7 @@ describe("backups of mail settings", () => {
       );
 
       expect(code, log.join("\n")).toBe(0);
+      expect(draftSavedBeforeTarget).not.toContain(false);
 
       return log.join("\n");
     };

@@ -119,8 +119,8 @@ function MailboxSheet({
     if (!open) return;
 
     for (const id of otherIds.split(" ").filter(Boolean)) {
-      void prefetchMailboxSwitch(queryClient, id, folder).catch(
-        () => undefined
+      void prefetchMailboxSwitch(queryClient, id, folder).catch((error) =>
+        console.warn("Mailbox prefetch failed", error)
       );
     }
   }, [open, otherIds, folder, queryClient]);

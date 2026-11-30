@@ -181,12 +181,16 @@ describe("IdP source responses", () => {
   });
 
   test.each([
-    ["userRateLimitExceeded", true],
-    ["quotaExceeded", true],
-    ["forbidden", false],
+    [
+      "userRateLimitExceeded",
+      ["first", "second", "second"],
+      "lee@example.test",
+    ],
+    ["quotaExceeded", ["first", "second", "second"], "lee@example.test"],
+    ["forbidden", ["first", "second"], "Google Directory API: forbidden"],
   ] as const)(
     "handles Google Directory 403 with reason %s",
-    async (reason, retry) => {
+    async (reason, requestedPages, outcome) => {
       const pages: string[] = [];
 
       function answer(input: string) {
@@ -215,15 +219,14 @@ describe("IdP source responses", () => {
         fetch: (input) => Promise.resolve(answer(input)),
       });
 
-      if (retry) {
-        expect((await directory).users[0]?.email).toBe("lee@example.test");
-        expect(pages).toEqual(["first", "second", "second"]);
-      } else {
-        await expect(directory).rejects.toThrow(
-          "Google Directory API: forbidden"
-        );
-        expect(pages).toEqual(["first", "second"]);
-      }
+      // The first user's email after a retry, or the error without one.
+      const result = await directory.then(
+        (read) => read.users[0]?.email,
+        (error: Error) => error.message
+      );
+
+      expect(result).toContain(outcome);
+      expect(pages).toEqual([...requestedPages]);
     }
   );
 

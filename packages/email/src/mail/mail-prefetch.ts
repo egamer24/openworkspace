@@ -75,6 +75,6 @@ export function prefetchMail({
         });
       }
     },
-    () => undefined
+    (error) => console.warn("Mail prefetch failed", error)
   );
 }

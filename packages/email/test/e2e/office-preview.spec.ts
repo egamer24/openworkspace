@@ -24,6 +24,7 @@ test("converts Word, Excel, and PowerPoint attachments and keeps originals", asy
     testInfo.project.name !== "desktop",
     "Real container conversion is covered once"
   );
+  // oxlint-disable-next-line landmines/no-flake-masking -- converting in the real Office container, cold start included, is what this test covers; it runs once, on desktop
   test.setTimeout(180_000);
   await page.goto("/");
   await page.getByRole("button", { name: "Open seeded local demo" }).click();

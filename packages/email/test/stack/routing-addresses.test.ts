@@ -262,7 +262,7 @@ describe("an alias", () => {
           )
         );
 
-        expect(response.status).toBeLessThan(300);
+        if (!response.ok) throw new Error(`Import failed: ${response.status}`);
       }
 
       const source = required(

@@ -118,16 +118,14 @@ describe("email quote parsing", () => {
     }
   });
 
+  // These inputs take minutes to parse with backtracking or a quadratic
+  // scan; the test timeout (5 s) fails them, a synchronous one included.
   it("parses a large body of alternating quoted lines in linear time", () => {
     const lines = Array.from({ length: 200_000 }, (_, index) =>
       index % 2 ? "> quoted" : "a"
     );
 
-    const started = performance.now();
-    const parsed = parseReplyText(lines.join("\n"));
-
-    expect(performance.now() - started).toBeLessThan(1000);
-    expect(parsed.quotedText).toBeNull();
+    expect(parseReplyText(lines.join("\n")).quotedText).toBeNull();
   });
 
   it("tests crafted single long lines without backtracking", () => {
@@ -139,10 +137,8 @@ describe("email quote parsing", () => {
       `${"> ".repeat(100_000)}\n${"a\n".repeat(1000)}`,
     ];
 
-    const started = performance.now();
-
-    for (const body of bodies) parseReplyText(body);
-
-    expect(performance.now() - started).toBeLessThan(1000);
+    for (const body of bodies) {
+      expect(parseReplyText(body).quotedText).toBeNull();
+    }
   });
 });

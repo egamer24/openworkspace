@@ -188,7 +188,9 @@ const mail: ClientModule = {
   background: mailBackground.Component,
   preload: async () => {
     // Message bodies need the sanitizer (DOMPurify); the screen need not wait for it.
-    loadSanitizer().catch(() => undefined);
+    loadSanitizer().catch((error) =>
+      console.warn("Could not preload the sanitizer", error)
+    );
 
     await Promise.all([mailboxRoute.preload(), mailBackground.preload()]);
   },

@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@astrojs/compiler-rs": "0.5.3",
-    "@interfere/landmines": "0.1.1",
+    "@interfere/landmines": "0.4.0",
     "@oxlint/plugins": "1.96.0",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",

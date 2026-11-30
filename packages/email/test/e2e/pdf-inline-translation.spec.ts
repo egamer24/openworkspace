@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-
 import { required } from "@open-workspace/core/shared";
 import { expect, test } from "playwright/test";
 import type { Locator } from "playwright/test";
@@ -23,22 +21,16 @@ test("translates PDF table text in place and restores the original on failure", 
     <h1>Statement</h1><table><tr><th>Account</th><th>Balance</th></tr><tr><td>123-456</td><td>500.00</td></tr></table>
     <p style="color:red">Pending payment</p><div style="width:80px;height:30px;background:blue"></div>`);
 
-  // Optional private fixtures stay outside the repository and are never uploaded.
-  const pdf = process.env.PDF_PREVIEW_TEST_FILE
-    ? await readFile(process.env.PDF_PREVIEW_TEST_FILE)
-    : await fixturePage.pdf();
+  const pdf = await fixturePage.pdf();
 
   await fixturePage.close();
 
-  const dictionary: Record<string, string> = process.env
-    .PDF_PREVIEW_TRANSLATIONS
-    ? JSON.parse(await readFile(process.env.PDF_PREVIEW_TRANSLATIONS, "utf-8"))
-    : {
-        Statement: "Банковская выписка",
-        Account: "Номер\nбанковского счёта",
-        Balance: "Остаток средств",
-        "Pending payment": "Платёж в ожидании",
-      };
+  const dictionary = new Map([
+    ["Statement", "Банковская выписка"],
+    ["Account", "Номер\nбанковского счёта"],
+    ["Balance", "Остаток средств"],
+    ["Pending payment", "Платёж в ожидании"],
+  ]);
 
   let fail = false;
   let requests = 0;
@@ -91,7 +83,7 @@ test("translates PDF table text in place and restores the original on failure", 
         : {
             json: {
               ok: true,
-              translations: source.map((text) => dictionary[text] ?? text),
+              translations: source.map((text) => dictionary.get(text) ?? text),
             },
           }
     );
@@ -122,10 +114,8 @@ test("translates PDF table text in place and restores the original on failure", 
   await expect(original).toBeHidden();
   expect(source.every((text) => /\p{L}/u.test(text))).toBe(true);
 
-  if (!process.env.PDF_PREVIEW_TEST_FILE) {
-    await expect(overlay).toContainText("Номер банковского счёта");
-    await expect(overlay).toContainText("500.00");
-  }
+  await expect(overlay).toContainText("Номер банковского счёта");
+  await expect(overlay).toContainText("500.00");
 
   // The background must retain graphics, while long translations fit their cells.
   expect(
@@ -194,28 +184,6 @@ test("translates PDF table text in place and restores the original on failure", 
   await dialog.getByRole("button", { name: "Translate", exact: true }).click();
   await expect(overlay).toBeVisible();
   expect(requests).toBe(1);
-
-  if (
-    await dialog
-      .getByRole("button", { name: "Next page", exact: true })
-      .isEnabled()
-  ) {
-    await dialog
-      .getByRole("button", { name: "Next page", exact: true })
-      .click();
-    await expect(
-      dialog.locator('.page[data-page-number="2"] .pdf-translation-overlay')
-    ).toBeVisible();
-    await dialog.screenshot({
-      path: testInfo.outputPath("inline-translation-page-2.png"),
-    });
-    await dialog
-      .getByRole("button", { name: "Previous page", exact: true })
-      .click();
-    await expect(
-      dialog.locator('.page[data-page-number="1"] .pdf-translation-overlay')
-    ).toBeVisible();
-  }
 
   fail = true;
   await dialog

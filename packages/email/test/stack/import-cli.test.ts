@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { required } from "@open-workspace/core/shared";
 import { main, mboxCommand } from "@open-workspace/create/import/cli.ts";
+import { OAuthSession } from "@open-workspace/create/import/oauth.ts";
 import { z } from "zod";
 
 import { readJson } from "./json.ts";
@@ -379,9 +380,6 @@ describe("import CLI", () => {
 
 /** An access token from the CLI's own sign-in, for runs that pass --token. */
 async function signedInToken() {
-  const { OAuthSession } =
-    await import("@open-workspace/create/import/oauth.ts");
-
   const session = await OAuthSession.login({
     workspace: origin,
     scopes: ["mail.organize", "admin.import_mail"],

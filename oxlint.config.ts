@@ -1,6 +1,6 @@
+import landmines from "@interfere/landmines/configs/recommended.json" with { type: "json" };
 import { defineConfig } from "oxlint";
 import core from "ultracite/oxlint/core";
-import landmines from "ultracite/oxlint/landmines";
 import playwright from "ultracite/oxlint/playwright";
 import react from "ultracite/oxlint/react";
 
@@ -64,13 +64,14 @@ export default defineConfig({
     // is built with react({ compiler: true }), and code that breaks them is
     // left unoptimized.
 
+    // ── landmines, beyond its recommended set ───────────────────────────
+    // Not no-comments (comments carry why the code is the way it is) or
+    // colocated-tests (tests live in each package's test/).
+    "landmines/no-explicit-return-types": "error",
+    "landmines/package-exports": "error",
+    "landmines/test-file-names": "error",
+
     // ── Ultracite rules that don't fit this codebase ────────────────────
-    // Comments carry why the code is the way it is (JSDoc on every module
-    // and export); landmines would keep only SAFETY and WARNING lines.
-    "landmines-style/no-comments": "off",
-    // Tests live in each package's test/ (unit, stack, e2e), with their
-    // harnesses beside them, not next to the code they cover.
-    "landmines-structure/colocated-tests": "off",
     // Key order is meaningful: JSON and API output, UI field order, and
     // drizzle column order. Sorting would change behaviour.
     "eslint/sort-keys": "off",
@@ -236,7 +237,13 @@ export default defineConfig({
       // Playwright's suites are .spec.ts: bun test would pick up a .test.ts
       // and run the browser tests itself.
       files: ["**/test/e2e/**"],
-      rules: { "landmines-structure/test-file-names": "off" },
+      rules: { "landmines/test-file-names": "off" },
+    },
+    {
+      // Screenshots for the site: pictures decode and hovers fade with no
+      // event to wait for.
+      files: ["apps/landing/scripts/screenshots.ts"],
+      rules: { "landmines/no-fixed-sleep": "off" },
     },
     {
       // The global Env is extended by declaration merging, one module at a

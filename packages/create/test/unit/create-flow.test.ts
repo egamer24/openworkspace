@@ -117,28 +117,43 @@ describe("bun create @open-workspace", () => {
     );
   });
 
+  const keep = [
+    {
+      id: "sub",
+      name: "sub.acme.com",
+      content: "mx.old.test",
+      priority: 20,
+    },
+    {
+      id: "cf",
+      name: "acme.com",
+      content: "route1.mx.cloudflare.net.",
+      priority: 10,
+    },
+  ];
+
   test.each([
-    { deploy: false, remove: false },
-    { deploy: true, remove: false },
-    { deploy: true, remove: true },
+    {
+      deploy: false,
+      remove: false,
+      calls: ["bun install"],
+      mx: [...google, ...keep],
+    },
+    {
+      deploy: true,
+      remove: false,
+      calls: ["bun install"],
+      mx: [...google, ...keep],
+    },
+    {
+      deploy: true,
+      remove: true,
+      calls: ["bun install", "delete MX mx-1", "deploy default"],
+      mx: keep,
+    },
   ])(
     "removes only confirmed apex MX before deployment (deploy=$deploy, remove=$remove)",
-    async ({ deploy, remove }) => {
-      const keep = [
-        {
-          id: "sub",
-          name: "sub.acme.com",
-          content: "mx.old.test",
-          priority: 20,
-        },
-        {
-          id: "cf",
-          name: "acme.com",
-          content: "route1.mx.cloudflare.net.",
-          priority: 10,
-        },
-      ];
-
+    async ({ deploy, remove, calls, mx }) => {
       const state = world({
         environment: { token: "ci", accountId: ACME.id },
         zones: { [ACME.id]: acmeZones },
@@ -179,24 +194,17 @@ describe("bun create @open-workspace", () => {
       );
 
       expect(run.exitCode).toBe(0);
-      expect(state.calls).toEqual(
-        remove
-          ? ["bun install", "delete MX mx-1", "deploy default"]
-          : ["bun install"]
-      );
-      expect(state.mx["zone-com"]).toEqual(
-        remove ? keep : [...google, ...keep]
-      );
+      expect(state.calls).toEqual([...calls]);
+      expect(state.mx["zone-com"]).toEqual([...mx]);
 
       expect(
         existsSync(join(run.cwd, "acme-workspace", "previous-mx.json"))
       ).toBe(remove);
 
-      if (remove) {
-        const command = `bunx @open-workspace/create import idp csv --file '/tmp/Acme'"'"'s people.csv' --workspace https://workspace.acme.com`;
-        expect(run.transcript).toContain(`${command} --dry-run`);
-        expect(run.transcript.split("\n")).toContain(command);
-      }
+      // After a deploy, it prints the chosen import, quoted for the shell.
+      const command = `bunx @open-workspace/create import idp csv --file '/tmp/Acme'"'"'s people.csv' --workspace https://workspace.acme.com`;
+      expect(run.transcript.includes(`${command} --dry-run`)).toBe(remove);
+      expect(run.transcript.split("\n").includes(command)).toBe(remove);
     }
   );
 

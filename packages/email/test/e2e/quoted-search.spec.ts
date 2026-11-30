@@ -102,28 +102,26 @@ for (const format of ["plain", "Gmail HTML", "Apple Mail HTML"] as const) {
     const html = page.frameLocator("iframe[title^='HTML body']");
     const plainQuote = page.getByRole("blockquote").filter({ hasText: quoted });
 
-    const quote =
+    // A plain reply shows the quote as a blockquote, an HTML one as its link.
+    const [quote, reply, plainQuotes, href] =
       format === "plain"
-        ? plainQuote
-        : html.getByRole("link", { name: quoted });
+        ? [plainQuote, page.getByRole("article").last(), 1, null]
+        : [
+            html.getByRole("link", { name: quoted }),
+            html.locator("body"),
+            0,
+            "https://example.org/collection",
+          ];
 
-    if (format !== "plain") {
-      await expect(plainQuote).toHaveCount(0);
-      await expect(quote).toHaveAttribute(
-        "href",
-        "https://example.org/collection"
-      );
-    }
-
+    await expect(plainQuote).toHaveCount(plainQuotes);
     await expect(quote).toBeVisible();
+    expect(await quote.getAttribute("href")).toBe(href);
     await page.reload();
     await expect(quote).toBeVisible();
     await page.getByRole("button", { name: "Hide quoted text" }).click();
     await expect(quote).toBeHidden();
 
-    if (format !== "plain") {
-      await expect(html.getByText("Thanks, received.")).toBeVisible();
-    }
+    await expect(reply.getByText("Thanks, received.")).toBeVisible();
 
     await page.getByRole("button", { name: "Show quoted text" }).click();
     await expect(quote).toBeVisible();

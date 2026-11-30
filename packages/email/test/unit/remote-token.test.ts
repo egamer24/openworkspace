@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
+import { remoteImageUrls } from "@open-workspace/email/shared/mail-remote.ts";
+import { assertProxyableRemoteUrl } from "@open-workspace/email/worker/mail/remote-proxy.ts";
 import {
   REMOTE_TOKEN_WINDOW_MS,
   signRemoteToken,
@@ -151,10 +153,7 @@ describe("remote proxy tokens", () => {
 });
 
 describe("remote image targets", () => {
-  it("refuse private and special addresses in every spelling the URL parser normalizes", async () => {
-    const { assertProxyableRemoteUrl } =
-      await import("@open-workspace/email/worker/mail/remote-proxy.ts");
-
+  it("refuse private and special addresses in every spelling the URL parser normalizes", () => {
     for (const url of [
       "http://127.0.0.1/a.png",
       "http://2130706433/a.png",
@@ -197,10 +196,7 @@ describe("remote image targets", () => {
 });
 
 describe("remote image URLs in a message", () => {
-  it("are found as the browser reads them", async () => {
-    const { remoteImageUrls } =
-      await import("@open-workspace/email/shared/mail-remote.ts");
-
+  it("are found as the browser reads them", () => {
     const urls = remoteImageUrls(
       [
         '<img src="https://a.example/x.png?a=1&amp;b=2">',

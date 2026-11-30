@@ -579,7 +579,7 @@ describe("SCIM tokens", () => {
       ["scim.example.net", "Bearer mistyped"],
       ["other.example.net", "Bearer new-secret"],
     ]);
-    internet.requests.length = 0;
+    internet.clearRequests();
     expect(
       await env.DB.prepare(
         "SELECT base_url, token FROM scim_connections"

@@ -49,6 +49,10 @@ export const internet = {
   get requests() {
     return state.requests;
   },
+  /** Forgets the requests so far, keeping the handlers. */
+  clearRequests() {
+    state.requests.length = 0;
+  },
   reset() {
     state.handlers.length = 0;
     state.requests.length = 0;

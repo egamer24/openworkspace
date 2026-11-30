@@ -1058,6 +1058,8 @@ test("sending before autosave reuses the request after a lost response", async (
   const composer = page.getByRole("dialog", { name: "New message" });
   const recipient = composer.getByRole("combobox", { name: "To recipients" });
   const sends: string[] = [];
+  // What the server answered: created, then the same send replayed.
+  const statuses: number[] = [];
   let saves = 0;
   page.on("request", (request) => {
     if (
@@ -1075,6 +1077,7 @@ test("sending before autosave reuses the request after a lost response", async (
     expect(payload.draftId).toBeUndefined();
     sends.push(payload.requestId);
     const response = await route.fetch();
+    statuses.push(response.status());
 
     if (sends.length <= 2) {
       // The server accepted the send, but both the response and the automatic retry were lost.
@@ -1083,7 +1086,6 @@ test("sending before autosave reuses the request after a lost response", async (
         json: { ok: false, error: { message: "Response lost" } },
       });
     } else {
-      expect(response.status()).toBe(200);
       await route.fulfill({ response });
     }
   });
@@ -1101,6 +1103,7 @@ test("sending before autosave reuses the request after a lost response", async (
   await send.click();
   await expect(composer).toHaveCount(0);
   expect(sends).toHaveLength(3);
+  expect(statuses).toEqual([201, 200, 200]);
   expect(new Set(sends).size).toBe(1);
   expect(saves).toBe(0);
 });
@@ -1825,6 +1828,7 @@ test("shared mailbox reads only visible messages and shows every viewer", async 
     .poll(() => firstMessageReadAttempts, { timeout: 5000 })
     .toBeGreaterThanOrEqual(2);
   await expect.poll(() => readMessageIds.has("msg_demo_10")).toBe(true);
+  // oxlint-disable-next-line landmines/no-fixed-sleep -- a read that never comes has no event to wait for
   await page.waitForTimeout(700);
   expect(readMessageIds.has("msg_demo_11")).toBe(false);
   const firstMessage = page.locator('[data-message-id="msg_demo_10"]');
@@ -2951,6 +2955,7 @@ test("does not restart a retry after discarding the message", async ({
   await expect(composer).toHaveCount(0);
   releaseDelete();
 
+  // oxlint-disable-next-line landmines/no-fixed-sleep -- an upload that never starts has no event to wait for
   await page.waitForTimeout(300);
   expect(uploadIntents).toBe(1);
 });
@@ -3570,7 +3575,7 @@ test("discarding the open draft from Drafts closes it without saving", async ({
   await expect(page.getByText("1 draft discarded")).toBeVisible();
   await expect(composer).toHaveCount(0);
   await expect(page).toHaveURL(/\/mail\/mbx_demo_personal\/drafts$/u);
-  // oxlint-disable-next-line playwright/no-wait-for-timeout -- a save that never comes has no event to wait for
+  // oxlint-disable-next-line landmines/no-fixed-sleep -- a save that never comes has no event to wait for
   await page.waitForTimeout(500);
   expect(saves).toBe(0);
   await expect(page.getByText(/Could not save|another window/u)).toHaveCount(0);
@@ -3747,6 +3752,7 @@ test("a message taller than the pane is read once scrolled through", async ({
       .frameLocator('iframe[title^="HTML body"]')
       .getByText("Tall message paragraph 400")
   ).toBeAttached();
+  // oxlint-disable-next-line landmines/no-fixed-sleep -- a read that never comes has no event to wait for
   await page.waitForTimeout(1000);
   expect(readMessageIds.has("msg_demo_11")).toBe(false);
 
@@ -3757,8 +3763,14 @@ test("a message taller than the pane is read once scrolled through", async ({
   for (let step = 0; step < 150 && !readMessageIds.has("msg_demo_11"); step++) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- scrolling is a series of steps, in order
     await page.mouse.wheel(0, 40);
+    // Lets a frame render the scroll before the next step.
     // oxlint-disable-next-line eslint/no-await-in-loop -- as above
-    await page.waitForTimeout(40);
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(resolve);
+        })
+    );
   }
 
   await expect.poll(() => readMessageIds.has("msg_demo_11")).toBe(true);
@@ -3954,6 +3966,7 @@ test("a message marked unread stays unread while it is on screen", async ({
     .getByRole("menuitem", { name: "Mark as unread from here" })
     .click();
   await expect.poll(() => readChanges).toEqual([false]);
+  // oxlint-disable-next-line landmines/no-fixed-sleep -- a change that never comes has no event to wait for
   await page.waitForTimeout(1500);
   expect(readChanges).toEqual([false]);
 });

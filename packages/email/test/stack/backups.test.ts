@@ -833,12 +833,6 @@ describe("backups", () => {
 
       expect(code, log.join("\n")).toBe(partial ? 1 : 0);
 
-      if (partial) {
-        expect(log).toContain(
-          "email/a@example.test/000001.jsonl:2: invalid backup line"
-        );
-      }
-
       return log.join("\n");
     };
 
@@ -893,7 +887,11 @@ describe("backups", () => {
     );
 
     // The new snapshot restores the lost reply even at the old snapshot's path.
-    expect(await restoreCurrent(true)).toContain("1 restored, 8 already there");
+    const partialLog = await restoreCurrent(true);
+    expect(partialLog).toContain("1 restored, 8 already there");
+    expect(partialLog).toContain(
+      "email/a@example.test/000001.jsonl:2: invalid backup line"
+    );
     // Repair the incomplete local copy. This retry can reuse the accepted lines.
     unlinkSync(join(current, "email", "a@example.test", "000001.jsonl"));
     expect(await restoreCurrent()).toContain("9 done before");

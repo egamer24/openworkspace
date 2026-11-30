@@ -19,7 +19,9 @@ export function usePrefetchOnIntent() {
       if (!prefetch) return;
 
       try {
-        void Promise.resolve(prefetch(queryClient)).catch(() => undefined);
+        void Promise.resolve(prefetch(queryClient)).catch((error) =>
+          console.warn("Prefetch failed", error)
+        );
       } catch {
         // The destination loads (and reports) it again when opened.
       }

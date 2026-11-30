@@ -442,6 +442,8 @@ test("keeps a reply with an uploading attachment open across navigation", async 
   try {
     await expect.poll(() => uploading).toBe(true);
 
+    // Only the desktop layout shows other conversations beside the reply.
+    /* oxlint-disable landmines/no-conditional-expect */
     if (!isMobile) {
       await page
         .getByRole("button", { name: "Open Friday launch checklist" })
@@ -452,6 +454,7 @@ test("keeps a reply with an uploading attachment open across navigation", async 
           .first()
       ).toBeVisible();
     }
+    /* oxlint-enable landmines/no-conditional-expect */
 
     await page.evaluate(() => history.back());
     await expect(
@@ -529,6 +532,8 @@ test("Back and mailbox switches keep a new message open until its file is upload
     ).toBeVisible();
     await expect(page).toHaveURL(draftUrl);
 
+    // Only the desktop layout shows the mailboxes beside an open message.
+    /* oxlint-disable landmines/no-conditional-expect */
     if (!isMobile) {
       const nav = page.getByRole("navigation", {
         name: "Mailboxes and folders",
@@ -546,6 +551,7 @@ test("Back and mailbox switches keep a new message open until its file is upload
       await nav.getByRole("button", { name: /^Customer care/u }).click();
       await expect(page).toHaveURL(draftUrl);
     }
+    /* oxlint-enable landmines/no-conditional-expect */
 
     await expect(body).toHaveText("Keep the receipt");
   } finally {
@@ -712,6 +718,7 @@ test("typing on while a save is in flight saves the latest text after it", async
     await page.keyboard.insertText(" with more");
     await draft.body.pressSequentially(" and the rest");
     // Long enough for the next autosave: it waits for the one in flight.
+    // oxlint-disable-next-line landmines/no-fixed-sleep -- a save that never starts has no event to wait for
     await page.waitForTimeout(2500);
     expect(draft.puts).toHaveLength(1);
   } finally {

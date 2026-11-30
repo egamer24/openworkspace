@@ -1294,7 +1294,10 @@ export const mailRoutes = new Hono<AppEnv>()
         ])
       );
 
-      workspace.catch(() => undefined);
+      // Awaited below, unless the mailbox call fails or finds nothing first.
+      workspace.catch((error) =>
+        console.warn("Workspace inputs failed to load", error)
+      );
 
       const view = await timed(c, "do", "conversation", () =>
         mailbox.getConversationView(
@@ -1538,7 +1541,10 @@ export const mailRoutes = new Hono<AppEnv>()
         ])
       );
 
-      workspace.catch(() => undefined);
+      // Awaited below, unless the mailbox call fails or finds nothing first.
+      workspace.catch((error) =>
+        console.warn("Workspace inputs failed to load", error)
+      );
 
       const view = await timed(c, "do", "message", () =>
         mailbox.getMessageSenderView(c.req.param("id"))

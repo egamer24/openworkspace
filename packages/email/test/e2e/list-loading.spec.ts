@@ -41,6 +41,7 @@ test("switching folders keeps the list on screen until the next one arrives", as
 
   // Well past the placeholder delay: Inbox's rows stay, marked busy, with
   // no skeleton and no "Loading…" in their place.
+  // oxlint-disable-next-line landmines/no-fixed-sleep -- a placeholder that never appears has no event to wait for
   await page.waitForTimeout(600);
   await expect(inboxRow).toBeVisible();
   await expect(list.locator('[aria-busy="true"]').first()).toBeVisible();

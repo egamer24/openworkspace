@@ -74,7 +74,7 @@ const NO_BACKLOG: QueueMetrics = { backlogCount: 0, backlogBytes: 0 };
 const alarmLog = new AsyncLocalStorage<(call: MailboxCall) => void>();
 const isolateConsoleError = console.error;
 
-// oxlint-disable-next-line landmines-testing/no-test-doubles -- records what a mailbox logs during its alarm, for tests that assert it; workerd has no spyOn, and the Durable Object's console never reaches the test process
+// oxlint-disable-next-line landmines/no-test-doubles -- records what a mailbox logs during its alarm, for tests that assert it; workerd has no spyOn, and the Durable Object's console never reaches the test process
 console.error = (...args: unknown[]) => {
   const record = alarmLog.getStore();
 

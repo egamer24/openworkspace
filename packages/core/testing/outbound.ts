@@ -32,7 +32,7 @@ export function routeOutboundFetch(
   };
 
   // Whatever else the runtime's fetch has (Bun's `preconnect`) stays as it was.
-  // oxlint-disable-next-line landmines-testing/no-test-doubles -- this is the fake-network harness itself: workerd has no MSW, and Alchemy's local runtime offers no outbound service, so the test Worker's fetch is rerouted to the test process (internet.ts), which answers or passes it through
+  // oxlint-disable-next-line landmines/no-test-doubles -- this is the fake-network harness itself: workerd has no MSW, and Alchemy's local runtime offers no outbound service, so the test Worker's fetch is rerouted to the test process (internet.ts), which answers or passes it through
   globalThis.fetch = Object.assign(routed, {
     preconnect: fetchInternet.preconnect,
   });

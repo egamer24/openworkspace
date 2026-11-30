@@ -35,11 +35,17 @@ function bundleForBrowser() {
   return readFileSync(join(dir, "out.js"), "utf-8");
 }
 
+let bundle = "";
+
+test.beforeAll(() => {
+  bundle = bundleForBrowser();
+});
+
 test("translation preserves email elements and treats model output as text", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.addScriptTag({ content: bundleForBrowser() });
+  await page.addScriptTag({ content: bundle });
 
   const result = await page.evaluate(() => {
     const module = window.translationHtml;

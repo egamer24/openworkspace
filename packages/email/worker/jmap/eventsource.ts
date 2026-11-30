@@ -80,7 +80,10 @@ export async function jmapEventStream(input: {
       }
     }
 
-    writer.close().catch(() => {});
+    // Closing fails when the client has already gone.
+    writer
+      .close()
+      .catch((error) => console.debug("Event stream already closed", error));
     finished();
   };
 

@@ -124,8 +124,9 @@ export function useComposerAttachmentPreflight(
   const resolvePlan = useEffectEvent((signal: AbortSignal) => {
     if (!hasAttachments || assets.some((asset) => !asset.uploadId)) return;
     void resolveComposerAttachmentPlan(session, context, assets, signal).catch(
-      () => {
+      (error) => {
         // Background preflight is advisory. Final submission reports failures.
+        if (!signal.aborted) console.warn("Attachment preflight failed", error);
       }
     );
   });

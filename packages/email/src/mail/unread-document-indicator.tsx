@@ -18,9 +18,10 @@ function updateAppBadge(count: number) {
   const operation =
     count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.();
 
-  void operation?.catch(() => {
-    // Badging is optional and can be denied independently of notifications.
-  });
+  // Badging is optional and can be denied independently of notifications.
+  void operation?.catch((error) =>
+    console.debug("Could not update the app badge", error)
+  );
 }
 
 export function UnreadDocumentIndicator() {

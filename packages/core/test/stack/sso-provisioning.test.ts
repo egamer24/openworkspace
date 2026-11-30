@@ -1399,7 +1399,7 @@ describe("SCIM provisioning", () => {
 
     // Ada leaves, then the team stops giving access: each change goes to
     // the new server, for the id it gave.
-    internet.requests.length = 0;
+    internet.clearRequests();
     await send(`/api/admin/teams/${wiki}`, {
       method: "PATCH",
       body: { members: { removed: [ada.userId] } },

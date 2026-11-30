@@ -99,7 +99,7 @@
     "alchemy": "2.0.0-beta.87",
     "drizzle-kit": "0.31.11",
     "effect": "4.1.7",
-    "jsdom": "30.1.3",
+    "jsdom": "31.0.1",
     "openid-client": "6.9.1",
     "playwright": "1.65.1",
     "standardwebhooks": "1.3.0",
