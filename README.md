@@ -70,7 +70,7 @@ To move people and mail from Google Workspace or another provider, see
 | [Single sign-on](https://openworkspace.dev/docs/sso)          | OIDC, SAML, SCIM provisioning, apps declared in code                                            |
 | [MCP and JMAP](https://openworkspace.dev/docs/mcp-and-jmap)   | Connecting agents and mail apps, OAuth scopes, connected apps                                   |
 | [Webhooks](https://openworkspace.dev/docs/webhooks)           | Events, signatures, endpoints declared in code                                                  |
-| [Migration](https://openworkspace.dev/docs/migration)         | Moving people, teams, and mail from Google Workspace, mbox or IMAP; the cutover                 |
+| [Migration](https://openworkspace.dev/docs/migration)         | Moving people, teams, SSO apps and mail from Google, Microsoft, Okta, Keycloak, IMAP or mbox    |
 | [Modules](https://openworkspace.dev/docs/modules)             | Writing your own module: the three halves, core's public API, migrations, testing, the scaffold |
 | [`@open-workspace/core`](packages/core/README.md)             | The Alchemy API                                                                                 |
 | [`@open-workspace/email`](packages/email/README.md)           | What the mail module adds to a deployment                                                       |

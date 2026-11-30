@@ -14,9 +14,8 @@ workspace, such as a person joining or an email arriving.
    it.
 
 If the person who saved an endpoint loses access to one of its mailboxes, that
-mailbox's mail is skipped. Someone with access to all its selected inboxes
-can open the endpoint and choose **Resume delivery with my access**. Future
-mail deliveries then use that person's access.
+mailbox's mail is skipped until someone with access to all of them chooses
+**Resume delivery with my access**.
 
 Failed deliveries are retried up to five times.
 
@@ -60,9 +59,8 @@ event type is in the payload's `type` field.
 
 ## Declare endpoints in code
 
-You can declare an endpoint in `alchemy.run.ts` with `Webhook`. Its signing
-secret is created on the first deploy, so you can hand it to the receiving
-Worker in the same file:
+`Webhook` in `alchemy.run.ts` declares an endpoint. Its signing secret is
+created on deploy, so you can pass it to the receiving Worker:
 
 ```ts
 Effect.gen(function* () {

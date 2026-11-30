@@ -23,9 +23,8 @@ OpenWorkspace({
 });
 ```
 
-For a complete working example, read
-[`examples/notes-module`](../examples/notes-module). It has every part this page
-mentions.
+[`examples/notes-module`](../examples/notes-module) is a complete example with
+every part this page mentions.
 
 ## Scaffold
 
@@ -38,8 +37,7 @@ bunx @open-workspace/create module time-off
 This writes `modules/time-off/` with a table, an API route with read and write
 scopes, an MCP tool, a webhook event, and an app at `/time-off`. It also adds
 the dependencies and a `db:generate:time-off` script to `package.json`, and
-lists `TimeOff()` in `alchemy.run.ts`. If it can't safely edit
-`alchemy.run.ts`, it prints the lines to add instead.
+lists `TimeOff()` in `alchemy.run.ts`, or prints the lines to add.
 
 Then:
 
@@ -76,9 +74,8 @@ export function Notes() {
 
 ## Public API
 
-Import core only through these entry points. Anything else in core can change
-in any release. Each entry file links to the types' doc comments, which are the
-reference.
+Import core only through these entry points; anything else can change in any
+release. The doc comments in each entry file are the reference.
 
 | Entry                                                                       | Where it runs | What's in it                                                                                                                 |
 | --------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -126,45 +123,30 @@ const ownNotes = new Hono<AppEnv>()
 - Permissions are what an administrator can grant a member. Guard their
   routes with `requirePermission(id)`, under `/api/admin/<section>`.
 - A `teamAddress` section on `ClientModule` adds settings to a team's address
-  under **Administration → Teams**, such as a shared inbox's signature. It
-  has no save button of its own: call `useAddressSection({ dirty, save })`
-  from `@open-workspace/core/ui`. "Save address" is enabled when the address
-  or any section is `dirty`. It saves the address first, then calls `save`
-  for each dirty section, and closes the editor only if all of them succeed.
-  If a `save` throws, its message is shown and the editor stays open. `save`
-  goes through your own routes; guard them with
-  `requirePermission("manage_teams")`. The section gets the form's current
-  `delivery` (and a forward's `forwardTo`), so it can hide as soon as the
-  delivery changes: unmount the component that calls `useAddressSection`,
-  and it stops taking part.
-- A `userAddress` section does the same for a person's address under
-  **Administration → People**; guard its routes with
-  `requirePermission("manage_people")`.
-- An address delivers as `inbox` (its own mailbox), `list` (a team's mailing
-  list), `alias` (into the mailbox `aliasOf`) or `forward` (to the outside
-  addresses `forwardTo`), and an inbox may be its domain's `catchAll`.
-  `hooks.mailboxSaved` runs after an address is created or changed (its
-  delivery, name, team or members, as the `mailbox.*` webhooks say), and
-  `hooks.mailboxDeleted` after one is deleted. Deleting a mailbox deletes its
-  aliases first, so both run for each of them.
-- Don't write `mailboxes` yourself. `createMailboxAddress` and
-  `deleteMailboxAddress` from `@open-workspace/core/module` create and delete
-  an address the way the admin API does: they check the domain, that the
-  address is free and that its delivery is valid, send the `mailbox.created`
-  and `mailbox.deleted` webhooks and run the hooks above. Who may create the
-  address is yours to check. An alias gets the `ownerUserId` or `teamId` of
-  the mailbox it delivers into, and `createdByUserId` names the person it was
-  made for.
-- `hooks.mailboxAccessChanged` runs after someone may have lost access to a
-  mailbox: a person was disabled or taken off a team, a team's members or
-  send rights changed, a team address moved to another team, or an address
-  stopped being a mailbox (became a list, an alias or a forward). If the
-  module keeps something per person and mailbox, such as an alias made for
-  them, check it against `mailboxAccess` (`canSend`) and `users.status` (a
-  disabled person keeps their rows in `mailboxAccess`) and remove what no
-  longer holds. `mailboxAccess` lists only mailboxes: for an alias into a
-  team's mailing list, check the person's `teamMembership` of its team
-  instead, or only make aliases into mailboxes.
+  under **Administration → Teams**, such as a shared inbox's signature. Call
+  `useAddressSection({ dirty, save })` from `@open-workspace/core/ui`: **Save
+  address** saves the address, then calls `save` for each dirty section, and
+  keeps the editor open with the error if one throws. Guard the routes `save`
+  calls with `requirePermission("manage_teams")`. The section gets the form's
+  `delivery` (and `forwardTo`); unmount it when it no longer applies.
+- A `userAddress` section does the same under **Administration → People**,
+  with `requirePermission("manage_people")`.
+- An address delivers as `inbox`, `list` (a team's mailing list), `alias`
+  (into `aliasOf`) or `forward` (to `forwardTo`), and an inbox may be its
+  domain's `catchAll`. `hooks.mailboxSaved` runs after an address is created
+  or changed, and `hooks.mailboxDeleted` after one is deleted, including the
+  aliases deleted with it.
+- Create and delete addresses with `createMailboxAddress` and
+  `deleteMailboxAddress` from `@open-workspace/core/module`, never by writing
+  `mailboxes`. They validate the address, send the `mailbox.*` webhooks and run
+  the hooks; checking who may create it is up to you. An alias takes the owner
+  of the mailbox it delivers into, and `createdByUserId` names who it was made
+  for.
+- `hooks.mailboxAccessChanged` runs when someone may have lost access to a
+  mailbox. If the module keeps something per person and mailbox, recheck it
+  against `mailboxAccess` (`canSend`) and `users.status` (a disabled person
+  keeps their `mailboxAccess` rows). For a team's mailing list, which isn't in
+  `mailboxAccess`, check `teamMembership`.
 - Register MCP tools through `tool(scope)`, and implement them by calling your
   own routes through `api`, so a token only sees what its scopes allow.
 - Declare webhook events once in `shared/`, on both the server and client
@@ -175,10 +157,8 @@ scope, or webhook event.
 
 ## Backups
 
-With `OpenWorkspace({ backups })` on, core writes a snapshot every day
-([Backups](configuration.md#backups)): its own data first, then each module's
-part, a batch at a time on the hourly cron. A module joins with `backup` on
-its `WorkspaceModule`:
+With [backups](configuration.md#backups) on, the daily snapshot includes each
+module that sets `backup` on its `WorkspaceModule`, a batch at a time:
 
 ```ts
 backup: {
@@ -201,31 +181,24 @@ backup: {
 },
 ```
 
-`snapshot` gives the module core's shared pieces:
+`snapshot` has:
 
-- `cursor`: what the last batch returned, kept in D1 between runs. Keep a
-  batch small (a few hundred subrequests); core runs up to 25 an hour and a
-  repeated batch must write the same lines again.
-- `writeLines(folder, lines)`: JSON lines under
-  `backups/<id>/<module>/<folder>/`. Use folders for whatever restores apart,
-  such as mail's addresses.
-- `putObject(bytes, { extension, contentType })`: stores bytes once under
-  `backups/objects/<sha256>.<extension>` and resolves to the hash. Name it in
-  a line as `object: "<sha256>.<extension>"`; core deletes objects no kept
-  snapshot names. Remember which items are stored, as mail keeps each
-  message's hash, so the next snapshot only writes their lines.
+- `cursor`: what the last batch returned. Keep a batch small (a few hundred
+  subrequests). A repeated batch must write the same lines again.
+- `writeLines(folder, lines)`: writes JSON lines. Use a folder for each kind of
+  data that restores on its own.
+- `putObject(bytes, { extension, contentType })`: stores bytes once and
+  resolves to their hash. Refer to it in a line as
+  `object: "<sha256>.<extension>"`. Objects no snapshot refers to are deleted.
 - `error(message)`: shown under **Administration → Backups**.
 
-`import backup` restores core's data first, then sends each line of the
-module's part to `restore` in order, with the bytes of the object it names,
-in a request of an administrator, if it holds what `restoreScopes(item)`
-names (a permission's scope needs that permission, which an administrator's
-session holds; any other scope binds only an app's token). Name the scopes of
-the routes that write the same data, so a restore does no more than the
-module's own API would; a line refused is reported as skipped, and sent again
-by the next run. Add what is missing and leave what exists:
-a restore runs again after a failure, and into workspaces that still have
-most of their data.
+`import backup` restores core's data, then passes each of the module's lines
+to `restore`, with the bytes of the object it names. A line runs only if the
+administrator's sign-in holds the scopes `restoreScopes` returns; otherwise it's
+reported as skipped and sent again on the next run. Return the scopes of the
+routes that write the same data, so a restore can do no more than the module's
+API. A restore can run again after a failure, so add what's missing and leave
+what exists.
 
 ## Screens
 

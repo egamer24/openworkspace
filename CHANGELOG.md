@@ -5,6 +5,53 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## 0.5.1 — 2026-11-30
+
+### Fixed
+
+- Turning on someone whose invitation was revoked gives them back an
+  invitation, instead of an active account they can't sign in to.
+- A message Email Sending refused no longer shows a week later as a lost copy
+  under **Mail archive**.
+- Undoing a spam report no longer reverts a teammate's change made meanwhile.
+- A team's footer sits below its addresses.
+- An app registered by anyone no longer sends its sign-in errors back to
+  itself for people who never approved it.
+- The consent screen shows an app's whole host name instead of cutting off
+  its end.
+- An app needs `mail.send` as well as `mail.organize` to set an auto-reply or
+  a signature.
+- Only someone who can open a mail webhook's mailboxes can rotate its signing
+  secret.
+- Auto-replies go only to an envelope sender that SPF or a verified From
+  proves, so a stranger can't aim them at someone else.
+- A trusted sender's warnings are hidden only for mail proven to be from
+  them. Unverified mail claiming the workspace's own domain shows a danger
+  warning.
+- DMARC counts only when it passed for the From address shown, and imported
+  mail no longer keeps authentication results from its own headers.
+- An administrator's app token needs `admin.access` to rename, disable or
+  sign out another administrator.
+- SAML: longer RelayState values (up to 2 KB) are accepted, and a signed
+  request from an app without a certificate is treated as unsigned when
+  signing isn't required.
+- OIDC: native apps' loopback redirects may use any port (RFC 8252), and
+  `/userinfo` accepts a lowercase `bearer`.
+- A webhook can be renamed or turned off after one of its mailboxes is
+  deleted.
+- A reply-all to a list post, arriving directly, stays in the list's thread.
+- JMAP: a method that fails answers `serverFail` instead of failing the whole
+  request, so a client doesn't send a message twice.
+- `import idp` takes `--include-suspended` and `--groups`; Okta users who are
+  locked out or whose password expired are imported.
+- `import mbox` uses the Date header for messages whose From line has no
+  time zone (Thunderbird).
+
+### Upgrade notes
+
+- An app (MCP or OAuth) that sets auto-replies or signatures now needs
+  `mail.send` as well as `mail.organize`; connect it again to grant it.
+
 ## 0.5.0 — 2026-11-28
 
 ### Added

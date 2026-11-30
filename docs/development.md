@@ -15,10 +15,6 @@ This page is for people working on the OpenWorkspace repository itself.
 | `tools/oxlint`          | Vendored lint rules                                                       |
 | `scripts/release.ts`    | Publishes the packages to npm                                             |
 
-The packages are published as TypeScript. On deploy, `OpenWorkspace` generates
-the Worker entry and builds the browser app from the listed modules, into
-`.alchemy/openworkspace/<stack>/<stage>/`.
-
 ## Run locally
 
 You need [Bun](https://bun.sh) at the version in `package.json`'s
@@ -93,10 +89,9 @@ database migrations. SQL that Drizzle can't express goes in a custom migration
 
 ## Docs and website
 
-The site in `apps/landing` builds its `/docs/<name>` pages from this `docs/`
-folder. Link between docs with relative paths, such as
-`[Webhooks](webhooks.md#verify-deliveries)`; the build turns them into site
-links. A new doc also needs an entry in `apps/landing/src/docs.ts`.
+`apps/landing` builds `/docs/<name>` from this folder. Link between docs with
+relative paths, such as `[Webhooks](webhooks.md#verify-deliveries)`. A new doc
+also needs an entry in `apps/landing/src/docs.ts`.
 
 ```sh
 bun run dev:site       # http://localhost:4321
@@ -107,6 +102,14 @@ bun run preview:site
 Pushes to `master` that change the site or `docs/` deploy it
 (`.github/workflows/landing.yml`); `bun run deploy` in `apps/landing` deploys
 it by hand.
+
+The app's screenshots on the site, its link preview (`og.png`) and the
+README's picture are taken from the local demo. After a change to what they
+show, retake them all with `bun run dev` running:
+
+```sh
+bun run --cwd apps/landing screenshots
+```
 
 ## Release
 

@@ -12,13 +12,14 @@ project and deploys it.
 
 ## Create and deploy
 
-On macOS or Linux, run the installer in your terminal. It uses your existing Bun installation, or shows the approximate download size and asks you before installing Bun.
+On macOS or Linux, run the installer. It offers to install Bun if you don't
+have it.
 
 ```sh
 curl -fsSL https://openworkspace.dev/install.sh | sh
 ```
 
-With Bun installed, you can also start the same wizard directly.
+With Bun installed, you can start the same wizard directly:
 
 ```sh
 bun create @open-workspace
@@ -40,8 +41,8 @@ The command asks you a few things, then deploys:
    `ANTHROPIC_API_KEY` is already set.
 
 It then writes the project, makes a first git commit, and offers to deploy.
-After deployment it prints the workspace URL and first sign-in steps. Choose a
-migration source to get preview and apply commands with your details filled in.
+After deployment it prints the workspace URL and, for the migration source you
+choose, the import commands with your details filled in.
 
 The project has three files you'll work with:
 
@@ -51,10 +52,9 @@ The project has three files you'll work with:
 | `.env`           | API keys for outside services, uploaded as secrets on deploy. Git ignores it. |
 | `package.json`   | The `deploy`, `plan`, `dev`, `destroy` and `logs` scripts.                    |
 
-The scripts fix the Alchemy stage to `production`, so whoever runs
-`bun run deploy`, on any machine or in CI, updates the same workspace. Run
-them rather than a bare `alchemy deploy`: that deploys Alchemy's default stage
-for your user, a second, empty workspace on the same domains.
+Always use these scripts. They deploy the `production` stage, so every
+machine and CI update the same workspace. A bare `alchemy deploy` creates a
+second, empty workspace on the same domains.
 
 If you skip the deploy, or it fails, the project stays. Fix the problem and run:
 
@@ -78,16 +78,13 @@ passkey. You become the administrator. From there you can invite everyone else
 Each deploy connects your mail domains to Cloudflare Email Routing and Email
 Sending. Cloudflare adds the MX, SPF, DKIM and DMARC records for you.
 
-When the setup wizard finds another provider's MX records on a selected mail
-domain, it shows their targets and priorities. You can keep them and deploy
-later, remove them manually and recheck, or ask the CLI to remove them. If you
-choose CLI removal, it checks DNS again after you approve deployment and asks
-you to confirm the exact records. Removing them stops delivery to the previous
-provider. This requires permission to edit DNS in the affected zones.
-`--yes` and `--no-deploy` leave conflicting records in place.
+If a mail domain still has another provider's MX records, the wizard lists
+them. You can deploy later, remove them yourself, or let the CLI remove them
+after you confirm. Removing them stops delivery to the old provider. `--yes`
+and `--no-deploy` leave them in place.
 
-Keep access to the old provider if you're bringing existing mail over.
-See [Migration](migration.md#cutover-steps).
+Keep access to the old provider if you're bringing existing mail over. See
+[Migration](migration.md#cutover-steps).
 
 Only addresses you create in the workspace receive mail. Mail to any other
 address on your domains is rejected.
@@ -106,10 +103,9 @@ These two steps are optional:
 Push notifications need no setup. People turn them on under
 **Settings → Notifications**.
 
-Profile photos and the logo are resized by Cloudflare's Images binding. You
-don't need an Images subscription: the first 5,000 resizes a month are free,
-and each photo uses at most two. Past that limit, without the Images Paid plan,
-the original image is shown until the month ends.
+Profile photos and the logo are resized with Cloudflare Images. The free
+5,000 resizes a month are plenty; past them, the original image is shown until
+the month ends.
 
 ## Update
 
@@ -120,15 +116,14 @@ bun run deploy
 
 ## Keep the Alchemy state
 
-Alchemy keeps your workspace's signing keys in its state. If you lose the
-state, the next deploy creates new keys: you'll have to give your SAML apps the
-new certificate, and people will have to turn push notifications on again.
-OIDC apps pick up the new key on their own.
+Alchemy's state holds the workspace's signing keys. If you lose it, the next
+deploy creates new keys: SAML apps need the new certificate, and people have to
+turn push notifications on again.
 
 ## Scripted runs
 
 With `--yes`, or without a terminal, the command asks nothing. It uses the
-defaults below and stops when it needs a choice it can't make.
+defaults below and stops when a choice has no default.
 
 ```sh
 bun create @open-workspace acme-workspace --yes \
@@ -146,7 +141,6 @@ bun create @open-workspace acme-workspace --yes \
 | `--no-git`              | Off: a git repository is created                                      |
 | `--yes`, `-y`           | Off: you're asked for anything without a default                      |
 
-A scripted run can't open a browser to sign in. It needs an existing Alchemy
-login (from an earlier interactive run), or `CLOUDFLARE_API_TOKEN` and
+A scripted run needs an existing Alchemy login, or `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`. It won't deploy while a mail domain has another
 provider's MX records.

@@ -36,11 +36,45 @@ const groups: readonly Group[] = [
         summary:
           "The props, AI providers and secrets you set in alchemy.run.ts.",
       },
+    ],
+  },
+  {
+    title: "Migrate",
+    pages: [
       {
         slug: "migration",
-        label: "Migration",
+        label: "Overview",
         summary:
-          "Import people, teams and SSO apps from Entra ID, Okta, Keycloak, Google Workspace or CSV, and migrate mail with IMAP or mbox.",
+          "Choose a source, the cutover steps, and what people, team and mail imports do.",
+      },
+      {
+        slug: "migration-google",
+        label: "Google Workspace",
+        summary:
+          "Import people, groups and SAML apps from Google Workspace, and mail from Takeout or over IMAP.",
+      },
+      {
+        slug: "migration-microsoft",
+        label: "Microsoft 365",
+        summary:
+          "Import people, groups and apps from Entra ID, and mail over IMAP.",
+      },
+      {
+        slug: "migration-okta",
+        label: "Okta",
+        summary: "Import people, groups and OIDC and SAML apps from Okta.",
+      },
+      {
+        slug: "migration-keycloak",
+        label: "Keycloak",
+        summary:
+          "Import a Keycloak realm's people, groups and OIDC and SAML clients.",
+      },
+      {
+        slug: "migration-other",
+        label: "Other sources",
+        summary:
+          "Import people and teams from CSV, SAML apps from metadata, and mail over IMAP or from mbox files.",
       },
     ],
   },

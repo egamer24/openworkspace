@@ -12,18 +12,15 @@ can use each app.
    discovery URL. Otherwise choose **SAML**.
 3. Enter the app's details and choose who can sign in.
 4. Copy the values under **Give these to the app** into the app's settings.
-   Each value also lists the other names apps use for it.
 
 ### Access by team
 
 Under **Access**, pick the teams whose members can use the app, or Everyone. To
 let a single person in, add them to one of those teams.
 
-You can give each team a value the app understands, such as a role name. For
-example, the `devs` team could send `developer`, and Everyone could send
-`view_only`. The app then receives the values of every team the person is in,
-through the `groups` scope (OIDC) or a groups attribute (SAML). Teams without a
-value aren't sent.
+You can give each team a value the app understands, such as a role name
+(`devs` sends `developer`). The app gets the values of every team the person is
+in, through the `groups` scope (OIDC) or a groups attribute (SAML).
 
 When someone leaves a team, or a team loses access, the app's tokens for that
 person are revoked.
@@ -74,7 +71,7 @@ metadata URL, SSO URL, entity ID, and signing certificate (as text, `.pem` or
 
 ## SCIM provisioning
 
-With SCIM, the workspace keeps the app's accounts in step:
+SCIM keeps the app's accounts in step:
 
 - People with access are created in the app before they first sign in, and
   updated when their name or address changes.
@@ -84,14 +81,12 @@ With SCIM, the workspace keeps the app's accounts in step:
 
 To set it up, open the app under **Administration → Single sign-on apps**, go
 to the **Provisioning** tab, and enter the app's SCIM base URL and bearer
-token. Changes reach the app within a minute. The last error, if any, is shown
-on the same tab.
+token. Changes reach the app within a minute; the tab shows the last error.
 
 ## Declare apps in code
 
-Instead of using the admin UI, you can declare apps in `alchemy.run.ts` with
-`OidcClient` and `SamlApp`. Each deploy keeps them in step, and the admin UI
-shows them read-only.
+You can declare apps in `alchemy.run.ts` with `OidcClient` and `SamlApp`
+instead. Each deploy applies them, and the admin UI shows them read-only.
 
 `access` is required: `"everyone"`, or the teams by handle, such as
 `{ teams: ["engineering"] }`. To send values to the app, map teams to values:
@@ -122,9 +117,9 @@ Effect.gen(function* () {
 });
 ```
 
-The SCIM token must be a secret (`Config.Redacted`), so it never ends up in
-the file. Set `provisioning.enabled: false` to pause provisioning; remove
-`provisioning` to turn it off.
+The SCIM token must be a secret (`Config.Redacted`). Set
+`provisioning.enabled: false` to pause provisioning; remove `provisioning` to
+turn it off.
 
 `OidcClient` returns `clientId` and `clientSecret`, and `SamlApp` returns
 `applicationId`. `OpenWorkspace` returns the values other resources need:

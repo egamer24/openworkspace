@@ -24,14 +24,12 @@ Under **Teams** you create team addresses. Each one is either:
 - a mailing list, which copies each message into every member's primary
   mailbox.
 
-Each shared inbox can have one signature, set in its address's editor under
-**Teams** and saved with **Save address**: everyone sending from it gets the
-same one, with `{name}` replaced by the sender's name. A shared inbox without
-one adds no signature. Your own signature, under **Settings → Signature**,
-goes on mail from your own addresses. Both can hold images and can be left
-off new messages or off replies and forwards. A new message, reply or forward
-opens with the signature already in it, so you can change or delete it for
-that message. API callers ask for it with `includeSignature: true`.
+Your signature, under **Settings → Signature**, goes on mail from your own
+addresses. A shared inbox can have one signature for everyone who sends from
+it, set in its address's editor under **Teams**; `{name}` becomes the sender's
+name. Signatures can hold images and can be left off new messages or off
+replies and forwards. The composer opens with the signature in place, so you
+can edit it per message. API callers ask for it with `includeSignature: true`.
 
 ### Aliases, forwards and catch-all
 
@@ -40,19 +38,13 @@ An address under **People** or **Teams** can also be:
 - an **alias**, which delivers into another mailbox of the same person or
   team. Replies to mail sent to the alias come from the alias.
 - a **forward**, which sends each message on, unchanged, to up to five
-  outside addresses. Cloudflare emails each new address a link to confirm
-  it, and mail goes only to confirmed ones; the address editor shows which
-  are **Confirmed** and which are **Waiting for confirmation**. If
-  Cloudflare couldn't add one, it shows **Not added to Cloudflare**, and
-  **Save address** tries again. Forwarding happens as mail arrives, before
-  any spam filtering, so it drops mail from senders blocked for everyone,
-  never sends mail back to its sender, and doesn't forward a message
-  forwarded three times already. Mail that fails DMARC is refused with a
-  bounce when its domain asks receivers to quarantine or reject such mail;
-  under `p=none` it is forwarded, and the destination's own filtering judges
-  it. If no destination is confirmed, or every forward fails, the sender
-  gets a bounce. A disabled person's forwards send nothing on; their mail
-  bounces.
+  outside addresses. Cloudflare emails each new address a confirmation link,
+  and mail goes only to confirmed ones; the address editor shows each one's
+  status, and **Save address** retries one Cloudflare couldn't add.
+  Forwarding happens before spam filtering. It drops mail from senders blocked
+  for everyone, and bounces mail that fails DMARC when the sender's domain
+  asks for quarantine or reject. If nothing could be forwarded, the sender
+  gets a bounce. A disabled person's forwards send nothing on.
 
 An address with its own mailbox can be the **catch-all** for its domain (one
 per domain): it also gets mail sent to addresses on that domain that don't
@@ -67,17 +59,14 @@ Bounces, delays and spam complaints show on the sent message.
 ## Folders
 
 You create, rename, delete and reorder your own mailbox's folders. A shared
-inbox's folders and [AI sorting](#ai-sorting), like its [rules](#rules), are
-changed only by people who manage teams; its members still move conversations
-into them. Inbox always stays first. On
-phones, the bar at the bottom switches mailboxes and scrolls through the
+inbox's folders, [AI sorting](#ai-sorting) and [rules](#rules) are changed
+only by people who manage teams; members can still move conversations into its
 folders.
 
-Conversations in Spam are deleted permanently 30 days after they arrive
-there, by default. Trash keeps mail until someone empties it. The deployment
-sets both with `Email({ retention })` ([Configuration](configuration.md)). In
-Trash and Spam, a line above the list says how long mail stays, and members
-with send access can **Empty** the folder for everyone in the mailbox.
+By default, Spam deletes conversations 30 days after they arrive and Trash
+keeps them until emptied; `Email({ retention })` changes both
+([Configuration](configuration.md)). Members with send access can **Empty**
+either folder for everyone in the mailbox.
 
 ## Sender warnings
 
@@ -88,8 +77,7 @@ You can block a sender for your own mailbox. People with the "Block senders"
 permission can block senders and whole domains for the workspace.
 
 With a Spamhaus key ([Deploy](deploy.md#after-the-first-deploy)), the sending
-server and the domains of links in each message are also checked against Spamhaus
-blocklists.
+server and the domains of links are also checked against Spamhaus blocklists.
 
 ## AI sorting
 
@@ -100,72 +88,42 @@ Open **Folders & AI sorting**, next to the mailbox's folders (on phones, the
 gear at the end of the bottom bar), to create folders, write rules, and set how
 confident the AI must be. Mail the AI can't place stays in Inbox.
 
-The AI files a reply only if the conversation has no earlier mail from
-others, such as a thread you started; otherwise the reply stays wherever its
-conversation is. A reply put in Spam gets a conversation of its own, so the
-one it answers stays where it is. When you take it out of Spam (**Not spam**,
-or moving it to Inbox from the app or a mail app), it goes back into that
-conversation and the conversation returns to Inbox, unless that conversation
-is in Trash or Spam; then it stays on its own in Inbox.
+The AI files only mail that starts a conversation; replies stay with their
+conversation. A reply marked as spam is split off into its own conversation,
+and **Not spam** puts it back.
 
-**Report spam** and blocking a sender (with existing mail) do the same: the
-reported or blocked messages go to Spam on their own, and your replies and
-other people's messages in the thread stay where they are. Moving a
-conversation into or out of Spam, in the app or a mail app, counts as
-reporting it or as **Not spam**: the classifier learns from it, here and in
-the rest of the workspace, and Not spam trusts the sender.
+**Report spam** and blocking a sender move only the reported messages to Spam,
+not the whole thread. Moving mail into or out of Spam, in the app or a mail
+app, teaches the classifier for the whole workspace; **Not spam** also trusts
+the sender. A trusted sender skips AI spam checks only when their domain passed
+DMARC.
 
 ## Rules
 
-The **Rules** tab in **Folders & AI sorting** holds a mailbox's rules. You add,
-test, reorder and turn off your own mailbox's rules. A shared inbox's rules act
-on everyone's mail, so its members can read them, and only people who manage
-teams change them. **Filter
-messages like this** in a message's menu opens a new rule with its sender (and
-mailing list, for list mail) filled in. Each rule matches on the sender
-(address or domain), the recipient (To, Cc, or the address the mail was
-delivered to, so Bcc'd and forwarded mail counts), subject, mailing list or
-attachments, with all or any of its conditions. It can move mail to a custom
-folder, archive it, move it to Trash or Spam, keep it out of Spam, or mark it
-read for everyone. Rules run in order on new mail, and a rule can stop the ones
-after it. **Test on recent mail** shows how many of the last 500 incoming
-messages would match. A rule whose folder was deleted shows **Folder deleted**
-until you pick another one.
+Rules live in the **Rules** tab of **Folders & AI sorting**. Members can read
+a shared inbox's rules; only people who manage teams change them. **Filter
+messages like this** in a message's menu starts a rule from that sender.
 
-Rules don't use AI. They run before AI sorting. When a matching rule picks a
-folder, Archive, Trash or Spam, the AI only checks for spam. A rule's Spam
-always applies, and an AI spam verdict stands unless a rule says **Never send
-to Spam**. Blocked senders go to Spam whatever the rules say, and no rule runs
-for them. Like AI sorting, moving and archiving apply only to mail that
-starts a conversation, but a thread a rule archived stays in Archive when more
-of its mail matches the rule (a notification thread, say). Otherwise new mail
-brings its thread back from Archive or Trash. A message a rule puts in Spam or
-Trash gets its own conversation and goes back into the thread it answers when
-you take it out; mail that isn't spam naming a thread in Spam gets its own
-conversation in Inbox.
+A rule matches on sender (address or domain), recipient (To, Cc or the
+delivery address, so Bcc and forwarded mail count), subject, mailing list or
+attachments, with all or any of its conditions. It can move mail to a folder,
+archive it, send it to Trash or Spam, keep it out of Spam, or mark it read for
+everyone. Rules run in order on new mail, and a rule can stop the ones after
+it. **Test on recent mail** checks it against the last 500 incoming messages.
 
-A sender you trust skips AI spam sorting only when their domain's DMARC check
-passed, since anyone can put a trusted address in From.
+Rules run before AI sorting; when a rule picks a place, the AI only checks for
+spam. An AI spam verdict stands unless a rule says **Never send to Spam**.
+Blocked senders always go to Spam, and no rule runs for them. Like AI
+sorting, rules move only mail that starts a conversation, except that a thread
+a rule archived stays archived when more of its mail matches.
 
 ## Drafts
 
-What you write is saved as a draft a couple of seconds after you stop typing,
-and again when you close the composer, leave the conversation, switch tabs or
-close the page; leaving while a save is still pending asks first. A composer
-holding nothing but your signature isn't saved. Drafts are yours alone, even
-in a shared mailbox, and wait in the **Drafts** folder after Sent: a new
-message or forward opens in the composer, a reply opens its conversation with
-the reply box as you left it. Other folders show **Draft** next to a
-conversation you started a reply in. A conversation keeps one reply draft:
-replying to another message in it asks before discarding the one you started.
-The open composer is in the address (`?compose=…`), so reloading reopens it.
-Sending deletes the draft; so does the trash button in the composer, **×** on
-a reply, or selecting drafts in Drafts and discarding them. Drafts keep their
-attachments, inline images and signature images for as long as the draft
-exists, though uploads not yet finished when you close the composer are
-dropped. If the same draft is open in two windows, only the first one to save
-keeps saving. Mail apps see the same drafts in their Drafts mailbox (see
-[MCP and JMAP](mcp-and-jmap.md)).
+What you write is saved as a draft as you type and when you leave the
+composer. Drafts are yours alone, even in a shared mailbox, and wait in the
+**Drafts** folder; a reply draft opens in its conversation. A conversation
+keeps one reply draft. Sending or discarding deletes the draft. Mail apps see
+the same drafts ([MCP and JMAP](mcp-and-jmap.md)).
 
 ## Attachments
 
@@ -181,8 +139,7 @@ page in place. Scanned images can't be translated.
 Turn on push notifications under **Settings → Notifications** and choose which
 mailboxes send them. On iPhone and iPad, add OpenWorkspace to the Home Screen
 first, then turn them on from the installed app. Signing out, or revoking that
-device's session under **Settings → Sessions**, stops them there; a session that
-simply expires keeps them.
+device's session under **Settings → Sessions**, stops them there.
 
 ## Settings
 
@@ -200,24 +157,19 @@ simply expires keeps them.
 
 ## Auto-reply
 
-An address with its own mailbox can answer incoming mail automatically, from
-a start to an end you pick, or until turned off. It has two messages, each of
-which can be off: one for people at the workspace's mail domains and one for
-everyone else, or only for people the mailbox has written to. Messages can
-hold images; no signature is added. Each sender gets at most one reply every
-few days (four unless changed).
+An address with its own mailbox can answer incoming mail automatically, for
+dates you pick or until turned off. It has two messages, each optional: one
+for people at the workspace's mail domains, and one for everyone else (or only
+people the mailbox has written to). No signature is added. Each sender gets at
+most one reply every four days, unless you change that.
 
-You set your own under **Settings → Auto-reply**; while it runs, a banner in
-Mail turns it off. A shared inbox's is set in its address's editor under
-**Teams**, and anyone's under **People**, saved with **Save address**. Mail to
-an alias is answered from the alias by its mailbox's auto-reply; mail through
-a plus address is answered too. Mail the catch-all took isn't, since the reply
-would give the mailbox's own address to whoever guessed at the domain. Copies
-of mailing list posts, mail from other lists, bounces, other automatic
-replies, calendar mail, and mail in Spam or Trash never are either. The
-message for people at the workspace goes only to a sender whose domain passed
-DMARC and who gets the reply at that same domain. Replies are marked `Auto-Submitted:
-auto-replied` and aren't kept in Sent.
+Set your own under **Settings → Auto-reply**; while it runs, a banner in Mail
+turns it off. A shared inbox's is set in its address's editor under **Teams**,
+and anyone's under **People**.
+
+Mail to an alias or plus address is answered. Mail the catch-all took,
+mailing lists, bounces, other auto-replies, calendar mail, and mail in Spam or
+Trash isn't. Replies aren't kept in Sent.
 
 ## Administration
 
@@ -228,8 +180,8 @@ name and logo), [single sign-on apps](sso.md), [webhooks](webhooks.md),
 [mail archive](configuration.md#mail-archive) if it's on.
 
 You can let members manage people, teams, single sign-on apps, webhooks,
-blocked senders, mail import, or the mail archive. A member can only manage people whose
-permissions they also hold. Only administrators manage administrators, and the
+blocked senders, mail import, or the mail archive. A member can only manage
+people whose permissions they also hold. Only administrators manage administrators, and the
 last one can't be demoted.
 
 To bring in existing mail, see [Migration](migration.md).
