@@ -19,6 +19,16 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   instead of `Email({ pushContact })`.
 - Modules no longer get a `sessionsEnded` hook; core drops a device's
   notifications with its session itself.
+- Module backups stream objects instead of holding them in memory, so a
+  module can back up files larger than a Worker's memory. `putObject` takes
+  `{ body, size, sha256 }` (a stream or bytes, with the hash the module
+  recorded; `backupObject(bytes)` hashes bytes) and resolves to the object's
+  name. `restore` gets `object` as `{ body, size, sha256 }`, a stream core
+  checks against the line's hash, and `restoreScopes` sees only the line (see
+  [Modules → Backups](https://openworkspace.dev/docs/modules#backups)).
+- `import backup` streams each object from disk, and takes objects as large
+  as the workspace's Cloudflare plan lets a request be (100 MB on Free and
+  Pro), instead of 25 MiB.
 
 ### Upgrade notes
 

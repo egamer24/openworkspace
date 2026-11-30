@@ -1,4 +1,5 @@
 /* oxlint-disable eslint/no-await-in-loop -- R2 file ranges are read and written in order with bounded memory. */
+import { backupObject } from "@open-workspace/core/module";
 import type {
   BackupRestoreItem,
   BackupSnapshot,
@@ -67,8 +68,10 @@ export async function backupFileParts(
       throw new Error("Incomplete attachment range");
     }
 
-    const hash = await snapshot.putObject(bytes, binary);
-    parts.push({ object: `${hash}.bin` });
+    // The part's hash is only known once read: a range is one part in memory.
+    parts.push({
+      object: await snapshot.putObject(await backupObject(bytes), binary),
+    });
   }
 
   return { size: head.size, parts };
@@ -87,18 +90,18 @@ const partLine = z.object({
 export async function stageBackupPart(
   bucket: R2Bucket,
   userId: string,
-  { line, object: bytes }: BackupRestoreItem
+  { line, object }: BackupRestoreItem
 ) {
   const part = partLine.safeParse(line).data;
 
   if (!part) return null;
 
-  if (!bytes?.byteLength || bytes.byteLength > PART_BYTES) {
+  if (!object || object.size > PART_BYTES) {
     return { status: "skipped", reason: "damaged" } as const;
   }
 
-  const sha256 = part.object.slice(0, 64);
-  await bucket.put(stagedPart(userId, part.object), bytes, { sha256 });
+  // Core checked the stream against the part's name as R2 took it.
+  await bucket.put(stagedPart(userId, part.object), object.body);
 
   return { status: "restored" } as const;
 }

@@ -199,21 +199,36 @@ export type ModuleOauthScopes = {
  * must write the same lines again.
  *
  * `restore` gets one line back from `import backup` (in a request of an
- * administrator), with its object's bytes when the line names one, and adds
- * what the workspace is missing; it never overwrites what exists.
+ * administrator), with its object streamed in when the line names one, and
+ * adds what the workspace is missing; it never overwrites what exists.
  *
  * `restoreScopes` names the OAuth scopes a line's restore needs: those of
  * the module's routes that write the same data. Core checks them first
  * (`holdsScope`: a permission's scope needs the permission, which an
- * administrator's session holds) and skips a line the request lacks them for.
+ * administrator's session holds) and skips a line the request lacks them
+ * for. It sees the line only; a scope that depends on the object's content
+ * is `restore`'s to check, with `holdsScope`.
  */
 export type ModuleBackup = {
   export: (env: Env, snapshot: BackupSnapshot) => Promise<string | null>;
-  restoreScopes: (item: BackupRestoreItem) => string[];
+  restoreScopes: (item: Omit<BackupRestoreItem, "object">) => string[];
   restore: (
     c: Context<AppEnv>,
     item: BackupRestoreItem
   ) => Promise<BackupRestoreResult>;
+};
+
+/**
+ * An object to store, with its size and SHA-256 known up front: a module
+ * that keeps files records the hash when it stores one (`backupObject`
+ * hashes bytes already in memory). A stream goes to the bucket as it is
+ * read, so a file need not fit the Worker's memory.
+ */
+export type BackupObjectInput = {
+  body: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>;
+  size: number;
+  /** Lowercase hex. */
+  sha256: string;
 };
 
 /** One batch of a module's part of a snapshot. */
@@ -223,13 +238,15 @@ export type BackupSnapshot = {
   /** Where this batch starts: what the last one returned, null at first. */
   cursor: string | null;
   /**
-   * Stores `bytes` once under `objects/<sha256>.<extension>`, shared by
-   * every snapshot that lists it, and resolves to the sha256 (hex). A line
-   * names it as `object: "<sha256>.<extension>"`; objects no kept snapshot
-   * names are deleted.
+   * Stores the object once under `objects/<sha256>.<extension>`, shared by
+   * every snapshot that lists it, and resolves to that name, which a line
+   * gives as `object`; objects no kept snapshot names are deleted. One
+   * already stored isn't read again (its stream is cancelled). R2 checks
+   * the bytes against `sha256` and `size`: a mismatch rejects, and nothing
+   * is stored.
    */
   putObject: (
-    bytes: Uint8Array<ArrayBuffer>,
+    object: BackupObjectInput,
     type: { extension: string; contentType: string }
   ) => Promise<string>;
   /**
@@ -241,12 +258,27 @@ export type BackupSnapshot = {
   error: (message: string) => void;
 };
 
+/**
+ * The object a restored line names, streamed from the `import backup`
+ * request. Core checks it on the way: the stream errors before its last
+ * byte unless the bytes match `sha256` and `size`, so whatever reads it to
+ * the end (R2's `put`, `new Response(body).arrayBuffer()`) fails instead of
+ * keeping wrong bytes. Commit nothing from it before it has ended. It can be
+ * read once; a module that answers without reading it may leave it.
+ */
+export type BackupRestoreObject = {
+  /** Of a known length, so it can go to R2's `put` as it is. */
+  body: ReadableStream<Uint8Array>;
+  size: number;
+  /** Lowercase hex, from the name the line gives. */
+  sha256: string;
+};
+
 /** A line of the module's part, as `import backup` sends it back. */
 export type BackupRestoreItem = {
   folder: string;
   line: unknown;
-  /** The bytes of the object the line names, checked against its hash. */
-  object: Uint8Array | null;
+  object: BackupRestoreObject | null;
 };
 
 export type BackupRestoreResult =

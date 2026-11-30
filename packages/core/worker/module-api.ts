@@ -10,7 +10,9 @@
 
 // The contract.
 export type {
+  BackupObjectInput,
   BackupRestoreItem,
+  BackupRestoreObject,
   BackupRestoreResult,
   BackupSnapshot,
   McpToolRegistrar,
@@ -38,7 +40,12 @@ export type { SessionCompanion } from "./auth/session";
 
 export { oauthScope, oauthScopeAnyOf } from "./auth/oauth-scopes";
 
-export { can, requestPermissions, requirePermission } from "./auth/permissions";
+export {
+  can,
+  holdsScope,
+  requestPermissions,
+  requirePermission,
+} from "./auth/permissions";
 
 export {
   authenticateAccessToken,
@@ -79,6 +86,9 @@ export {
   restoredReaderIds,
   type BackedUpPerson,
 } from "./backups/people";
+
+// Bytes in memory as an object for a snapshot's `putObject`.
+export { backupObject } from "./backups/objects";
 
 // Answers and input.
 export { apiError, type ApiErrorCode } from "./lib/http";

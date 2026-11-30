@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 
 import { z } from "zod";
 
@@ -9,7 +9,6 @@ import { parseCliArgs } from "./args.ts";
 import {
   backupItems,
   inspectSnapshot,
-  readBackupObject,
   restoreBody,
   sha256,
 } from "./backup-snapshot.ts";
@@ -75,17 +74,12 @@ async function restoreLine(workspace: Workspace, line: BackupLine) {
   const path = `/api/admin/backups/restore/${encodeURIComponent(line.module)}?folder=${encodeURIComponent(line.folder)}`;
 
   for (const part of line.parts) {
-    const name = basename(part);
-    const data = readBackupObject(dirname(part), name);
-
-    if (!data.bytes) return { skipped: data.problem ?? "damaged" };
-
-    // oxlint-disable-next-line eslint/no-await-in-loop -- one file part in memory per concurrent restore
+    // oxlint-disable-next-line eslint/no-await-in-loop -- a line's parts go before it, in order
     const answer = await workspace.json(path, restoreAnswer, {
       method: "POST",
       raw: restoreBody(
-        JSON.stringify({ kind: "backup-part", object: name }),
-        data.bytes
+        JSON.stringify({ kind: "backup-part", object: basename(part) }),
+        part
       ),
     });
 
@@ -246,8 +240,8 @@ export async function backupCommand(args: string[], deps: CliDeps) {
     state,
     run: (onProgress) =>
       runResumable<BackupLine>({
-        // Each part is checked again on the bytes actually sent by restoreLine.
-        items: backupItems(snapshot, values.partial ? null : undefined, false),
+        // A damaged object is skipped here; the workspace checks what arrives too.
+        items: backupItems(snapshot, values.partial ? null : undefined),
         state,
         concurrency: concurrency(values),
         exclusive: (line) => !("skipped" in line) && line.ordered,

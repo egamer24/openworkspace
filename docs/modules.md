@@ -236,18 +236,46 @@ backup: {
   subrequests). A repeated batch must write the same lines again.
 - `writeLines(folder, lines)`: writes JSON lines. Use a folder for each kind of
   data that restores on its own.
-- `putObject(bytes, { extension, contentType })`: stores bytes once and
-  resolves to their hash. Refer to it in a line as
-  `object: "<sha256>.<extension>"`. Objects no snapshot refers to are deleted.
+- `putObject({ body, size, sha256 }, { extension, contentType })`: stores an
+  object once and resolves to its name, `<sha256>.<extension>`. Refer to it in
+  a line as `object`. `body` is a stream (an R2 object's `body`) or bytes;
+  give the size and SHA-256 (hex) you recorded when you stored the file, and
+  core streams it into the backup bucket, so a file needn't fit the Worker's
+  memory. R2 checks the hash: a wrong one rejects, and nothing is stored. An
+  object already stored isn't read again. For bytes in memory without a
+  hash, `backupObject(bytes)` from `@open-workspace/core/module` computes it.
+  Objects no snapshot refers to are deleted.
 - `error(message)`: shown under **Administration → Backups**.
 
+```ts
+const file = await env.FILES.get(row.r2Key);
+const object = await snapshot.putObject(
+  { body: file.body, size: row.size, sha256: row.sha256 },
+  { extension: "bin", contentType: row.contentType }
+);
+snapshot.writeLines("files", [{ id: row.id, object }]);
+```
+
 `import backup` restores core's data, then passes each of the module's lines
-to `restore`, with the bytes of the object it names. A line runs only if the
-administrator's sign-in holds the scopes `restoreScopes` returns; otherwise it's
-reported as skipped and sent again on the next run. Return the scopes of the
-routes that write the same data, so a restore can do no more than the module's
-API. A restore can run again after a failure, so add what's missing and leave
-what exists.
+to `restore`. A line that names an object gets it as `object`: `{ body, size,
+sha256 }`, with `body` streamed from the request. Core checks the bytes
+against the name as they pass, and the stream fails before its last byte if
+they don't match, so write it where reading it to the end decides, such as
+R2's `put(key, object.body)`, and commit nothing before it has ended. Core
+then refuses the line. Read small objects with
+`new Response(object.body).text()`.
+
+Each object goes in one request, so it can be as large as Cloudflare takes
+for the workspace's plan: 100 MB on Free and Pro, 200 MB on Business, 500 MB
+on Enterprise. A larger request is refused and the line reported as failed.
+
+A line runs only if the administrator's sign-in holds the scopes
+`restoreScopes` returns for the line; otherwise it's reported as skipped and
+sent again on the next run. Return the scopes of the routes that write the
+same data, so a restore can do no more than the module's API. A scope that
+depends on what the object holds is `restore`'s to check, with `holdsScope(c,
+scope)`. A restore can run again after a failure, so add what's missing and
+leave what exists.
 
 ## Screens
 

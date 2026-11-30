@@ -548,6 +548,76 @@ async function sendPushRecorded(
   return sent;
 }
 
+/** Where the files module keeps its files, in MEDIA. */
+const FILES_PREFIX = "test-files/";
+
+let installedBeforeFiles: ReturnType<typeof workspaceModules> | undefined;
+
+/**
+ * A module of files in R2, as a Drive's, each with its sha256 in its
+ * metadata: it backs them up and restores them as streams.
+ */
+const filesModule: WorkspaceModule = {
+  name: "files",
+  backup: {
+    async export(env, snapshot) {
+      const listing = await env.MEDIA.list({
+        prefix: FILES_PREFIX,
+        include: ["customMetadata"],
+      });
+
+      const lines = [];
+
+      for (const { key, size, customMetadata } of listing.objects) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one file at a time
+        const file = await env.MEDIA.get(key);
+
+        if (!file) continue;
+
+        try {
+          lines.push({
+            key,
+            // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+            object: await snapshot.putObject(
+              { body: file.body, size, sha256: customMetadata?.sha256 ?? "" },
+              { extension: "bin", contentType: "application/octet-stream" }
+            ),
+          });
+        } catch (error) {
+          snapshot.error(`${key}: ${String(error)}`);
+        }
+      }
+
+      snapshot.writeLines("files", lines);
+
+      return null;
+    },
+    restoreScopes: () => ["admin.workspace"],
+    async restore(c, { line, object }) {
+      const { key } = z.object({ key: z.string() }).parse(line);
+
+      if (!object) return { status: "skipped", reason: "no object" };
+
+      if (await c.env.MEDIA.head(key)) return { status: "exists" };
+      await c.env.MEDIA.put(key, object.body, {
+        customMetadata: { sha256: object.sha256 },
+      });
+
+      return { status: "restored" };
+    },
+  },
+};
+
+const filesModuleHooks = {
+  /** Installs the files module; false removes it. */
+  "backups.filesModule": (_, on: boolean) => {
+    installedBeforeFiles ??= workspaceModules();
+    installModules(
+      on ? [...installedBeforeFiles, filesModule] : installedBeforeFiles
+    );
+  },
+} satisfies Record<string, TestHook>;
+
 export const coreHooks = {
   "push.send": (
     { env },
@@ -563,6 +633,7 @@ export const coreHooks = {
   ...sso,
   ...addressHooks,
   ...aliasModule,
+  ...filesModuleHooks,
   /** Records a failed delivery attempt as the queue does; whether it settled. */
   "webhooks.recordFailure": ({ env }, deliveryId: string, attempt: number) =>
     recordFailure(env, deliveryId, attempt, new Error("D1 had a bad moment")),

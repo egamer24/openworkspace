@@ -8,6 +8,7 @@ import { backupRuns } from "../db/schema";
 import { workspaceModules } from "../modules";
 import type { BackupSnapshot } from "../modules";
 import { coreBackup } from "./core-data";
+import { OBJECT_NAME } from "./objects";
 
 /**
  * Scheduled backups to BACKUP_STORAGE (`OpenWorkspace({ backups })`). Each
@@ -116,14 +117,6 @@ export function backupObjectKey(name: string) {
   return `${BACKUP_PREFIX}/objects/${name}`;
 }
 
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
-    ""
-  );
-}
-
 /** The installed modules that back up, in install order. */
 function backupModules() {
   return workspaceModules().filter((module) => module.backup);
@@ -215,20 +208,37 @@ async function moduleStep(
   const snapshot: BackupSnapshot = {
     id: run.id,
     cursor: run.cursor,
-    async putObject(bytes, type) {
-      const sha256 = await sha256Hex(bytes);
-      const key = backupObjectKey(`${sha256}.${type.extension}`);
+    async putObject({ body, size, sha256 }, type) {
+      const object = `${sha256}.${type.extension}`;
 
-      if (!(await bucket.head(key))) {
-        await bucket.put(key, bytes, {
-          httpMetadata: { contentType: type.contentType },
-          sha256,
-        });
-        newObjects += 1;
-        newBytes += bytes.byteLength;
+      if (!OBJECT_NAME.test(object)) {
+        throw new Error(`Backup object ${object} is not <sha256>.<extension>`);
       }
 
-      return sha256;
+      const key = backupObjectKey(object);
+
+      if (await bucket.head(key)) {
+        if (body instanceof ReadableStream) await body.cancel();
+
+        return object;
+      }
+
+      if (body instanceof Uint8Array && body.byteLength !== size) {
+        throw new Error(`Backup object ${object} is not ${size} bytes`);
+      }
+
+      // R2 checks the hash, and the fixed length the size, before it keeps the object.
+      await bucket.put(
+        key,
+        body instanceof Uint8Array
+          ? body
+          : body.pipeThrough(new FixedLengthStream(size)),
+        { httpMetadata: { contentType: type.contentType }, sha256 }
+      );
+      newObjects += 1;
+      newBytes += size;
+
+      return object;
     },
     writeLines(folder, lines) {
       if (!/^[^/\\]+(?:\/[^/\\]+)*$/u.test(folder) || folder.includes("..")) {

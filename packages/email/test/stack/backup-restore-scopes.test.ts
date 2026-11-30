@@ -28,13 +28,20 @@ const answer = z.object({
   reason: z.string().optional(),
 });
 
-/** Sends one line and its object to mail's restore, as `import backup` does. */
+/**
+ * Sends one line and its object to mail's restore, as `import backup` does.
+ * The line's object is named for its content's hash, which core checks.
+ */
 async function restoreLine(
   auth: { cookie: string } | { token: string },
   folder: string,
   line: JsonObject,
   object: string
 ) {
+  const extension = String(line.object).split(".").at(-1);
+  const sha256 = new Bun.CryptoHasher("sha256").update(object).digest("hex");
+  const named = { ...line, object: `${sha256}.${extension}` };
+
   const response = await worker.fetch(
     new Request(
       `${origin}/api/admin/backups/restore/email?folder=${encodeURIComponent(folder)}`,
@@ -44,7 +51,7 @@ async function restoreLine(
           "cookie" in auth
             ? { cookie: auth.cookie, origin }
             : { authorization: `Bearer ${auth.token}` },
-        body: `${JSON.stringify(line)}\n${object}`,
+        body: `${JSON.stringify(named)}\n${object}`,
       }
     )
   );
@@ -68,7 +75,7 @@ const message = [
 
 const messageLine = {
   id: "eml_planted",
-  object: `${"a".repeat(64)}.eml`,
+  object: "planted.eml",
   placement: "inbox",
   folder: null,
   readers: [],
@@ -139,7 +146,7 @@ describe("restoring mail lines", () => {
       await restoreLine(
         token,
         address,
-        { kind: "settings", object: `${"b".repeat(64)}.json` },
+        { kind: "settings", object: "settings.json" },
         JSON.stringify(settings)
       )
     ).toEqual({
@@ -150,7 +157,7 @@ describe("restoring mail lines", () => {
       await restoreLine(
         token,
         "workspace",
-        { kind: "workspace", object: `${"c".repeat(64)}.json` },
+        { kind: "workspace", object: "workspace.json" },
         JSON.stringify(workspace)
       )
     ).toEqual({
@@ -195,7 +202,7 @@ describe("restoring mail lines", () => {
       await restoreLine(
         { cookie },
         address,
-        { kind: "settings", object: `${"b".repeat(64)}.json` },
+        { kind: "settings", object: "settings.json" },
         JSON.stringify(settings)
       )
     ).toMatchObject({ status: "restored" });
@@ -267,7 +274,7 @@ describe("restoring mail lines", () => {
       restoreLine(
         { cookie },
         address,
-        { kind: "settings", object: `${"b".repeat(64)}.json` },
+        { kind: "settings", object: "settings.json" },
         JSON.stringify({ ...settings, folders, rules })
       );
 
@@ -381,7 +388,7 @@ describe("restoring someone's signature", () => {
       await restoreLine(
         { cookie },
         "workspace",
-        { kind: "workspace", object: `${"d".repeat(64)}.json` },
+        { kind: "workspace", object: "workspace.json" },
         JSON.stringify({
           blockedSenders: [],
           signatures: [

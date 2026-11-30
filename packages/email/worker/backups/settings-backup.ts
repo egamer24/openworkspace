@@ -1,4 +1,6 @@
 import {
+  backupObject,
+  holdsScope,
   resolveBackedUpPeople,
   createDb,
   mailboxAddressPredicate,
@@ -8,6 +10,7 @@ import {
 import type {
   AppEnv,
   BackupRestoreItem,
+  BackupRestoreObject,
   BackupRestoreResult,
   BackupSnapshot,
   Database,
@@ -374,11 +377,10 @@ export async function writePieces(
         continue;
       }
 
-      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
-      const sha256 = await snapshot.putObject(bytes, piece.type);
       lines.push({
         ...piece.line,
-        object: `${sha256}.${piece.type.extension}`,
+        // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+        object: await snapshot.putObject(await backupObject(bytes), piece.type),
       });
     } catch (cause) {
       snapshot.error(
@@ -560,10 +562,19 @@ const pieceLine = z.discriminatedUnion("kind", [
   }),
 ]);
 
-function parseObject<T>(schema: z.ZodType<T>, object: Uint8Array) {
+/** A JSON object's content (a piece's settings, a draft), read whole: they're small. */
+async function parseObject<T>(
+  schema: z.ZodType<T>,
+  object: BackupRestoreObject | null
+) {
+  if (!object) return undefined;
+
   try {
-    return schema.safeParse(JSON.parse(new TextDecoder().decode(object))).data;
+    const text = await new Response(object.body).text();
+
+    return schema.safeParse(JSON.parse(text)).data;
   } catch {
+    // Bytes that aren't the ones named error the stream; core refuses the line.
     return undefined;
   }
 }
@@ -580,10 +591,12 @@ const TEAMS_SCOPE = "admin.teams";
  * may write there. Folders, rules, the auto-reply, AI instructions, sender
  * choices, people's signatures and notification choices: `mail.organize`;
  * drafts and their files: `mail.send`; a team address's signature:
- * `admin.teams`; the workspace's blocked senders: `admin.blocked_senders`.
- * Null for a line that is no piece (a message).
+ * `admin.teams`. The workspace's blocked senders (`admin.blocked_senders`)
+ * and signatures, and an address's own signature, are in the object, so
+ * `restorePiece` checks those (`lacking`). Null for a line that is no
+ * piece (a message).
  */
-export function pieceScopes({ line, object }: BackupRestoreItem) {
+export function pieceScopes({ line }: Pick<BackupRestoreItem, "line">) {
   const piece = pieceLine.safeParse(line).data;
 
   if (!piece) return null;
@@ -602,21 +615,11 @@ export function pieceScopes({ line, object }: BackupRestoreItem) {
     }
 
     case "settings": {
-      const data = object && parseObject(settingsObject, object);
-
-      return [
-        ...anyMailbox(MAIL_ORGANIZE_SCOPE),
-        ...(data?.signature ? [TEAMS_SCOPE] : []),
-      ];
+      return anyMailbox(MAIL_ORGANIZE_SCOPE);
     }
 
     case "workspace": {
-      const data = object && parseObject(workspaceObject, object);
-
-      return [
-        ...(data?.blockedSenders.length ? [BLOCK_SENDERS_SCOPE] : []),
-        ...(data?.signatures.length ? anyMailbox(MAIL_ORGANIZE_SCOPE) : []),
-      ];
+      return [];
     }
 
     default: {
@@ -636,6 +639,15 @@ const skipped = (reason: string) =>
     status: "skipped",
     reason,
   }) satisfies BackupRestoreResult;
+
+/** As core skips a line whose `restoreScopes` the sign-in lacks; null when it holds them. */
+function lacking(c: Context<AppEnv>, scopes: string[]) {
+  const missing = [...new Set(scopes)].filter((scope) => !holdsScope(c, scope));
+
+  return missing.length
+    ? skipped(`this sign-in lacks ${missing.join(", ")}`)
+    : null;
+}
 
 /**
  * Puts a piece back; what exists is left as it is. Null for a line that
@@ -674,9 +686,16 @@ export async function restorePiece(
   }
 
   if (piece.kind === "workspace") {
-    const data = object && parseObject(workspaceObject, object);
+    const data = await parseObject(workspaceObject, object);
 
     if (!data) return skipped("damaged");
+
+    const refused = lacking(c, [
+      ...(data.blockedSenders.length ? [BLOCK_SENDERS_SCOPE] : []),
+      ...(data.signatures.length ? anyMailbox(MAIL_ORGANIZE_SCOPE) : []),
+    ]);
+
+    if (refused) return refused;
     const actor = c.get("user").id;
 
     const blocks = await Promise.all(
@@ -765,7 +784,9 @@ export async function restorePiece(
         piece.file,
         options
       );
-    } else if (object) await env.MAIL_STORAGE.put(target, object, options);
+    } else if (object) {
+      await env.MAIL_STORAGE.put(target, object.body, options);
+    }
 
     // A draft's file goes again unless a draft holds it: its draft line
     // comes first, so a draft that was skipped (the drafts limit, one already
@@ -781,7 +802,7 @@ export async function restorePiece(
   const stub = mailboxStub(env, mailbox.id);
 
   if (piece.kind === "draft") {
-    const draft = object && parseObject(draftObject, object);
+    const draft = await parseObject(draftObject, object);
 
     if (!draft || !owner) return skipped("damaged");
     const { sourceMessageId, forwardedFiles, ...input } = draft;
@@ -814,9 +835,13 @@ export async function restorePiece(
       : restored(status === "saved");
   }
 
-  const data = object && parseObject(settingsObject, object);
+  const data = await parseObject(settingsObject, object);
 
   if (!data) return skipped("damaged");
+  // A team address's own signature is the Teams screen's to change.
+  const refused = data.signature ? lacking(c, [TEAMS_SCOPE]) : null;
+
+  if (refused) return refused;
   const { signature: own, notifications, ...settings } = data;
 
   const people = await resolveBackedUpPeople(

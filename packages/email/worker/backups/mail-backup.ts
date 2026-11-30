@@ -1,4 +1,5 @@
 import {
+  backupObject,
   createDb,
   restoredReaderIds,
   mailboxAddressSql,
@@ -431,7 +432,10 @@ async function messagePage(
 
         if (!message) continue;
         // oxlint-disable-next-line eslint/no-await-in-loop -- see above
-        sha256 = await snapshot.putObject(message.bytes, EML);
+        const object = await backupObject(message.bytes);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+        await snapshot.putObject(object, EML);
+        ({ sha256 } = object);
 
         attachments = [];
         const files: Record<string, BackupFile> = {};
@@ -545,10 +549,10 @@ export const mailBackup: ModuleBackup = {
     const piece = await restorePiece(c, item);
 
     if (piece) return piece;
-    const { folder, line, object } = item;
+    const { folder, line } = item;
     const parsed = mailBackupLine.safeParse(line);
 
-    if (!parsed.success || !object) {
+    if (!parsed.success || !item.object) {
       return { status: "skipped", reason: "not a message line" };
     }
 
@@ -556,6 +560,11 @@ export const mailBackup: ModuleBackup = {
     const mailbox = await mailboxAt(c.env, folder);
 
     if (!mailbox) return { status: "skipped", reason: `no mailbox ${folder}` };
+
+    // A message is at most 25 MiB; parsing it needs all of it anyway.
+    const object = new Uint8Array(
+      await new Response(item.object.body).arrayBuffer()
+    );
 
     const files: StoredAttachment[] = [];
     const importKey = `backup:${message.id}`;

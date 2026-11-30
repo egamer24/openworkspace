@@ -1,21 +1,40 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 
 import { z } from "zod";
 
-/** A line's object and the line: 25 MiB of mail and room for the line. */
-const MAX_OBJECT_BYTES = 25 * 1024 * 1024;
+/**
+ * The largest object a restore request carries: Cloudflare's limit on a
+ * request body on the Enterprise plan. A workspace on a plan that takes less
+ * (100 MB on Free and Pro, 200 MB on Business) refuses a larger request, and
+ * the line is reported as failed.
+ */
+const MAX_OBJECT_BYTES = 500 * 1000 * 1000;
 
 const objectName = /^([0-9a-f]{64})\.[a-z0-9]+$/u;
 
 type LinePlace = { sourceId: string; module: string; folder: string };
+
+/** A request body read from disk as it is sent, so an object needn't fit in memory. */
+export type RestoreBody = {
+  size: number;
+  stream: () => ReadableStream<Uint8Array>;
+};
 
 /** One line of a module's part, ready to send. */
 export type BackupLine = LinePlace & {
   ordered: boolean;
   parts: string[];
   bytes: number;
-  body: Uint8Array<ArrayBuffer>;
+  body: RestoreBody;
 };
 
 /** A line, or why it can't be sent. */
@@ -107,43 +126,79 @@ function locateObject(dir: string, name: string) {
   return { path, hash, size };
 }
 
-/** The preflight and the upload check the same bytes against the object name. */
-function checkedBytes(path: string, hash: string) {
-  const bytes = readFileSync(path);
+/** The file's SHA-256, read a MiB at a time. */
+function fileSha256(path: string) {
+  const hasher = new Bun.CryptoHasher("sha256");
+  const buffer = new Uint8Array(1024 * 1024);
+  const fd = openSync(path, "r");
 
-  return sha256(bytes) === hash ? { bytes } : { problem: "damaged" };
-}
-
-export function readBackupObject(dir: string, name: string) {
-  const object = locateObject(dir, name);
-
-  if (object.problem !== undefined) {
-    return { problem: object.problem, bytes: undefined };
+  try {
+    for (let read; (read = readSync(fd, buffer)) > 0;) {
+      hasher.update(buffer.subarray(0, read));
+    }
+  } finally {
+    closeSync(fd);
   }
 
-  return checkedBytes(object.path, object.hash);
-}
-
-export function restoreBody(text: string, object?: Uint8Array) {
-  const line = new TextEncoder().encode(object ? `${text}\n` : text);
-
-  if (!object) return line;
-  const body = new Uint8Array(line.length + object.length);
-  body.set(line);
-  body.set(object, line.length);
-
-  return body;
+  return hasher.digest("hex");
 }
 
 /**
- * Each module's lines in a snapshot, in order, each with its object read
- * from `../objects/` and checked against its hash.
+ * An object's file under `dir`, its bytes checked against its name, or why
+ * it can't be sent. The workspace checks them again as they arrive.
+ */
+function backupObject(dir: string, name: string) {
+  const object = locateObject(dir, name);
+
+  if (object.problem !== undefined) return object;
+
+  if (fileSha256(object.path) !== object.hash) {
+    return { problem: "damaged" };
+  }
+
+  return object;
+}
+
+/** A line, a newline and its object's file, as the restore route reads them. */
+export function restoreBody(text: string, object?: string) {
+  const line = new TextEncoder().encode(object ? `${text}\n` : text);
+
+  if (!object) {
+    return {
+      size: line.byteLength,
+      stream: () => new Blob([line]).stream(),
+    } satisfies RestoreBody;
+  }
+
+  const file = Bun.file(object);
+
+  return {
+    size: line.byteLength + file.size,
+    stream: () => {
+      const reader = file.stream().getReader();
+
+      return new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(line),
+        async pull(controller) {
+          const next = await reader.read();
+
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+      });
+    },
+  } satisfies RestoreBody;
+}
+
+/**
+ * Each module's lines in a snapshot, in order, each with its object's file
+ * in `../objects/`, checked against its hash.
  * @yields {BackupItem} Each line, or why it is skipped.
  */
 export function* backupItems(
   snapshot: string,
-  onInvalid?: ((message: string) => void) | null,
-  verifyParts = true
+  onInvalid?: ((message: string) => void) | null
 ) {
   const objects = join(snapshot, "..", "objects");
 
@@ -172,12 +227,8 @@ export function* backupItems(
     let failedObject = refs.object;
 
     for (const part of refs.parts) {
-      const partFile = locateObject(objects, part);
+      const partFile = backupObject(objects, part);
       problem = partFile.problem;
-
-      if (partFile.path && verifyParts) {
-        problem = checkedBytes(partFile.path, partFile.hash).problem;
-      }
 
       if (!partFile.path || problem) {
         failedObject = part;
@@ -188,9 +239,7 @@ export function* backupItems(
       parts.push(partFile.path);
     }
 
-    const object = refs.object
-      ? readBackupObject(objects, refs.object)
-      : undefined;
+    const object = refs.object ? backupObject(objects, refs.object) : undefined;
 
     problem ??= object?.problem;
 
@@ -209,11 +258,9 @@ export function* backupItems(
       bytes:
         partBytes +
         Buffer.byteLength(text) +
-        (object?.bytes ? 1 + object.bytes.byteLength : 0),
+        (object?.path ? 1 + object.size : 0),
       ordered: module !== "email" || refs.kind !== undefined,
-      get body() {
-        return restoreBody(text, object?.bytes);
-      },
+      body: restoreBody(text, object?.path),
     };
   }
 }

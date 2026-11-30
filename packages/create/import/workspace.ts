@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { RestoreBody } from "./backup-snapshot.ts";
 import { SignInError } from "./oauth.ts";
 import type { Fetch, TokenSource } from "./oauth.ts";
 import { importTargetSchema } from "./protocol.ts";
@@ -85,13 +86,24 @@ export class Workspace {
     this.origin = new URL(workspace).origin;
   }
 
-  /** A request with the token; a refused token is refreshed once. */
-  async request(path: string, init: RequestInit = {}) {
+  /**
+   * A request with the token; a refused token is refreshed once. A body
+   * that is a stream comes from `openBody`, opened again for that retry.
+   */
+  async request(
+    path: string,
+    init: RequestInit = {},
+    openBody?: () => ReadableStream<Uint8Array>
+  ) {
     const send = (token: string) => {
       const headers = new Headers(init.headers);
       headers.set("authorization", `Bearer ${token}`);
 
-      return this.fetchImpl(`${this.origin}${path}`, { ...init, headers });
+      return this.fetchImpl(`${this.origin}${path}`, {
+        ...init,
+        headers,
+        body: openBody ? openBody() : init.body,
+      });
     };
 
     const token = await this.auth.token();
@@ -118,12 +130,21 @@ export class Workspace {
   }
 
   private send(path: string, init: JsonRequest) {
-    if (init.raw) {
-      return this.request(path, {
-        method: init.method ?? "POST",
-        headers: { "content-type": "application/octet-stream" },
-        body: init.raw,
-      });
+    const { raw } = init;
+
+    if (raw) {
+      // Its length up front: the workspace reads an object's size from it.
+      return this.request(
+        path,
+        {
+          method: init.method ?? "POST",
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(raw.size),
+          },
+        },
+        raw.stream
+      );
     }
 
     return this.request(path, {
@@ -219,8 +240,8 @@ export class Workspace {
 type JsonRequest = {
   method?: string;
   body?: unknown;
-  /** Bytes sent as they are, instead of a JSON `body`. */
-  raw?: Uint8Array<ArrayBuffer>;
+  /** Bytes sent as they are, read as they go, instead of a JSON `body`. */
+  raw?: RestoreBody;
 };
 
 const importResponseSchema = z.object({
