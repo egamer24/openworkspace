@@ -14,7 +14,6 @@ import {
   Check,
   ChevronDown,
   LoaderCircle,
-  Paperclip,
   Reply,
   ReplyAll,
   Send,
@@ -26,6 +25,7 @@ import type { Ref } from "react";
 import { toast } from "sonner";
 
 import { normalizeExternalEmailAddress } from "../../shared/mail";
+import { ComposerAttachButton } from "./composer-attach-button";
 import { ComposerAttachmentList } from "./composer-attachment-list";
 import { ComposerEditor } from "./composer-editor";
 import type { ComposerContent } from "./composer-editor";
@@ -527,16 +527,11 @@ export function ConversationReply({
               event.target.value = "";
             }}
           />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
+          <ComposerAttachButton
             disabled={busy}
-            onClick={() => fileInput.current?.click()}
-          >
-            <Paperclip />
-            <span className="sr-only">Add attachments</span>
-          </Button>
+            onChooseFromDevice={() => fileInput.current?.click()}
+            onPick={(files) => addFiles(files, "attachment")}
+          />
           <span
             className={cn(
               "min-w-0 flex-1 text-xs",

@@ -1,12 +1,13 @@
 #!/usr/bin/env bun
 /**
  * Runs the Notes example as a deployment project outside this repository:
- * packs @open-workspace/core as npm would publish it, copies the example to
- * a temporary directory, installs the tarball and the example's other
+ * packs @open-workspace/core and @open-workspace/email as npm would publish
+ * them, copies the example to a temporary directory, installs the tarballs
+ * and the example's other
  * dependencies there with `bun install` (nothing resolves from the
  * monorepo), adds a module with the scaffold (`create module tasks`),
  * typechecks it all, and runs the example's Playwright suite, which deploys
- * core and Notes on Alchemy's local runtime.
+ * core, mail and Notes on Alchemy's local runtime.
  *
  *   bun examples/notes-module/test/outside-monorepo.ts [--keep] [-- playwright args]
  *
@@ -25,7 +26,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 const exampleDir = path.resolve(import.meta.dirname, "..");
-const coreDir = path.resolve(exampleDir, "../../packages/core");
+const packagesDir = path.resolve(exampleDir, "../../packages");
 const createCli = path.resolve(exampleDir, "../../packages/create/index.ts");
 const args = process.argv.slice(2);
 const keep = args.includes("--keep");
@@ -56,14 +57,24 @@ function run(command: string[], cwd: string, env: Record<string, string> = {}) {
 let failed = false;
 
 try {
-  // core as published: only its package.json `files`, resolved through its `exports`.
-  run(["bun", "pm", "pack", "--destination", work, "--quiet"], coreDir);
+  // The packages as published: only their package.json `files`, resolved
+  // through their `exports`.
+  const tarballs = Object.fromEntries(
+    ["core", "email"].map((name) => {
+      run(
+        ["bun", "pm", "pack", "--destination", work, "--quiet"],
+        path.join(packagesDir, name)
+      );
 
-  const tarball = new Bun.Glob("open-workspace-core-*.tgz")
-    .scanSync({ cwd: work, absolute: true })
-    .next().value;
+      const tarball = new Bun.Glob(`open-workspace-${name}-*.tgz`)
+        .scanSync({ cwd: work, absolute: true })
+        .next().value;
 
-  if (!tarball) throw new Error("bun pm pack wrote no tarball");
+      if (!tarball) throw new Error(`bun pm pack wrote no ${name} tarball`);
+
+      return [`@open-workspace/${name}`, `file:${tarball}`];
+    })
+  );
 
   const skip = new Set(["node_modules", ".alchemy", "test-results"]);
   cpSync(exampleDir, project, {
@@ -77,7 +88,7 @@ try {
     readFileSync(path.join(project, "package.json"), "utf-8")
   );
 
-  manifest.dependencies["@open-workspace/core"] = `file:${tarball}`;
+  Object.assign(manifest.dependencies, tarballs);
   writeFileSync(
     path.join(project, "package.json"),
     `${JSON.stringify(manifest, null, 2)}\n`

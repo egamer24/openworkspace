@@ -114,6 +114,7 @@ release. The doc comments in each entry file are the reference.
 | [`@open-workspace/core/testing/worker`](../packages/core/testing/worker.ts) | Test Worker   | `testWorker` and test hooks                                                                                                  |
 | [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`                                                                                                |
 | [`@open-workspace/email/module`](../packages/email/worker/module-api.ts)    | Worker        | Mail for other modules: `sendMail`, `mailEventData`, `readReceivedMessage` (see [Sending mail](#sending-mail))               |
+| [`@open-workspace/email/client`](../packages/email/src/extensions.ts)       | Browser       | Types of mail's slots (see [Mail's slots](#mails-slots))                                                                     |
 
 ## Tables and migrations
 
@@ -245,8 +246,9 @@ The Worker refuses to start, or the deploy fails, if:
 - a cron schedule is malformed, or there are more than five;
 - a protected resource is invalid (see [Protected resources](#protected-resources)).
 
-A Settings or Administration section whose id is taken is left out, with an
-error in the browser console.
+A Settings or Administration section, a `person` or `team` section or a
+`notifications` block whose id is taken is left out, with an error in the
+browser console.
 
 ## Sending mail
 
@@ -450,6 +452,72 @@ The client entry exports a `ClientModule`. Load every screen with `lazy()`.
 - To skip a request when the app opens, `bootstrap.load` on `WorkspaceModule`
   returns what the first screen needs, and `seed` on `ClientModule` puts it in
   the query cache.
+
+## People, teams and notifications
+
+More fields of `ClientModule` put a module's parts in core's screens:
+
+| Field           | What it adds                                                                                                    |
+| --------------- | --------------------------------------------------------------------------------------------------------------- |
+| `person`        | Sections in a person's card under **Administration → People**: `{ id, Component }`, which gets `{ user }`.      |
+| `team`          | Sections in a saved team's card under **Administration → Teams**, which get `{ team }`.                         |
+| `notifications` | Blocks on **Settings → Notifications**, below this device's switch, e.g. mail's choice of mailboxes.            |
+| `personErasure` | A sentence on what the module's `personErased` deletes, e.g. "Their notes are deleted.", for **Delete person**. |
+
+A `person` or `team` section saves on its own, with its own buttons, through
+routes guarded with `requirePermission("manage_people")` or
+`requirePermission("manage_teams")`.
+
+## Slots
+
+A module can let others add to its screens. It declares a slot, named
+`<module>.<slot>`, on `ClientExtensions` from `@open-workspace/core/ui`, and
+reads the entries with `moduleExtensions`, in the order the modules are listed:
+
+```ts
+declare module "@open-workspace/core/ui" {
+  interface ClientExtensions {
+    "calendar.eventActions": EventAction;
+  }
+}
+
+const actions = moduleExtensions("calendar.eventActions");
+```
+
+Other modules give entries in `extensions` on their `ClientModule`. A slot's
+types come from the module that declares it, so they need it installed.
+
+### Mail's slots
+
+Import their types from `@open-workspace/email/client`:
+
+```ts
+import type { MessageAction } from "@open-workspace/email/client";
+
+const createNote: MessageAction = {
+  id: "notes.create",
+  label: "Create note",
+  Icon: NotebookPen,
+  run: (message) => addNote(message.subject),
+};
+
+// ClientModule
+extensions: { "email.messageActions": [createNote] },
+```
+
+| Slot                      | Entry                               | Shown                                                                                                                                         |
+| ------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `email.messageActions`    | `{ id, label, Icon, run(message) }` | In a message's **More actions**. `run` gets `mailboxId`, `messageId`, `conversationId`, `subject`, `from` and `date`.                         |
+| `email.attachmentActions` | `{ id, label, Icon, run(file) }`    | In an attachment's menu. `run` gets `mailboxId`, `messageId`, the `attachment` (`id`, `filename`, `contentType`, `size`) and `content()`.     |
+| `email.messageCards`      | `{ id, contentTypes, Component }`   | Above a message's text when it has a part of one of `contentTypes`, e.g. `text/calendar`. Gets `mailboxId`, `messageId` and the `part`.       |
+| `email.composerSources`   | `{ id, label, Icon, Component }`    | In the composer's attach menu, opened in a dialog. Gets `onPick(files)`, which attaches the files like ones from the device, and `onClose()`. |
+
+- Content types are compared without parameters. A card shows once, for the
+  message's first matching part. A received invitation's `text/calendar` part
+  is one of the message's attachments.
+- `content()` downloads the attachment or part as a `Blob`.
+- A `run` that rejects shows its error to the person.
+- Prefix an entry's `id` with the module's name, so it is unique in its slot.
 
 ## Test locally
 

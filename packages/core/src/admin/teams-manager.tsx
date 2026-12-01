@@ -32,6 +32,7 @@ import {
   AdminPanelBody,
   AdminPanelFooter,
 } from "./admin-panel";
+import { TeamSections } from "./module-sections";
 import { toSlug } from "./slug";
 import { TeamAddresses } from "./team-addresses";
 import { memberCountLabel, teamMemberCount } from "./team-delivery";
@@ -450,8 +451,9 @@ function TeamEditor({
         </AdminPanelBody>
       </form>
       {team && (
-        <AdminPanelBody className="pt-0">
+        <AdminPanelBody className="space-y-5 pt-0">
           <TeamAddresses team={team} mailboxes={mailboxes} domains={domains} />
+          <TeamSections team={team} />
         </AdminPanelBody>
       )}
       <AdminPanelFooter className={team ? "justify-between" : undefined}>

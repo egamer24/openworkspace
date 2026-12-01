@@ -136,27 +136,26 @@ page in place. Scanned images can't be translated.
 
 ## Notifications
 
-Turn on push notifications for a device under **Settings → Notifications**
-(under Account), then choose which mailboxes send them under **Settings → Mail
-→ Notifications**. Every app's notifications reach the devices you turned on.
+Turn on push notifications for a device under **Settings → Notifications**,
+and choose which mailboxes send them on the same page. Every app's
+notifications reach the devices you turned on.
 On iPhone and iPad, add OpenWorkspace to the Home Screen first, then turn them
 on from the installed app. Signing out, or revoking that device's session under
 **Settings → Sessions**, stops them there.
 
 ## Settings
 
-| Page                 | What it holds                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------------ |
-| Profile              | Your profile photo (JPEG, PNG, WebP or GIF, up to 2 MB)                                                |
-| Appearance           | Light, dark, or your device's theme                                                                    |
-| Notifications        | Push notifications on this device, for every app                                                       |
-| Sessions             | Where you're signed in. Revoke a session to sign that browser out and stop its notifications.          |
-| MCP                  | How to connect an AI agent ([MCP and JMAP](mcp-and-jmap.md))                                           |
-| Connected apps       | The apps you approved ([MCP and JMAP](mcp-and-jmap.md#connected-apps))                                 |
-| Mail → Notifications | Which mailboxes send you new-mail notifications                                                        |
-| Signature            | Your signature for mail from your own addresses, and whether new messages, replies and forwards get it |
-| Auto-reply           | Automatic replies from your own mailboxes while you're away ([Auto-reply](#auto-reply))                |
-| Mail apps            | The address for mail apps ([MCP and JMAP](mcp-and-jmap.md#connect-a-jmap-mail-client))                 |
+| Page           | What it holds                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------ |
+| Profile        | Your profile photo (JPEG, PNG, WebP or GIF, up to 2 MB)                                                |
+| Appearance     | Light, dark, or your device's theme                                                                    |
+| Notifications  | Push notifications on this device, for every app, and which mailboxes send them                        |
+| Sessions       | Where you're signed in. Revoke a session to sign that browser out and stop its notifications.          |
+| MCP            | How to connect an AI agent ([MCP and JMAP](mcp-and-jmap.md))                                           |
+| Connected apps | The apps you approved ([MCP and JMAP](mcp-and-jmap.md#connected-apps))                                 |
+| Signature      | Your signature for mail from your own addresses, and whether new messages, replies and forwards get it |
+| Auto-reply     | Automatic replies from your own mailboxes while you're away ([Auto-reply](#auto-reply))                |
+| Mail apps      | The address for mail apps ([MCP and JMAP](mcp-and-jmap.md#connect-a-jmap-mail-client))                 |
 
 ## Auto-reply
 

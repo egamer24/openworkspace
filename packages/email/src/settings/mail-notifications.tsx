@@ -10,13 +10,13 @@ import {
 } from "@open-workspace/core/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, LoaderCircle } from "lucide-react";
-import { Link } from "react-router";
 import { toast } from "sonner";
 
 import { mailApi } from "../lib/mail-api";
 import { notificationPreferencesQuery } from "./settings-queries";
 
-export function MailNotificationsSettings() {
+/** Mail's block on Settings → Notifications: which mailboxes notify the person. */
+export function MailNotifications() {
   const client = useQueryClient();
   const preferences = useQuery(notificationPreferencesQuery);
 
@@ -112,15 +112,7 @@ export function MailNotificationsSettings() {
         </div>
       </AdminPanelBody>
       <AdminPanelFooter className="text-muted-foreground block text-xs leading-relaxed">
-        You won't be notified about a mailbox while it's open in a tab. Alerts
-        reach the devices you turned them on for in{" "}
-        <Link
-          to="/settings/notifications"
-          className="text-foreground font-medium underline-offset-4 hover:underline"
-        >
-          Account → Notifications
-        </Link>
-        .
+        You won't be notified about a mailbox while it's open in a tab.
       </AdminPanelFooter>
     </div>
   );

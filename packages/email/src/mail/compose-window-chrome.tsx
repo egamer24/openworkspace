@@ -4,13 +4,13 @@ import {
   ImagePlus,
   LoaderCircle,
   Minus,
-  Paperclip,
   Send,
   Trash2,
   X,
 } from "lucide-react";
 import type { Ref, RefObject } from "react";
 
+import { ComposerAttachButton } from "./composer-attach-button";
 import { formatBytes } from "./format-bytes";
 import type { MessageDetail } from "./types";
 
@@ -168,16 +168,11 @@ export function ComposeWindowFooter({
         {sending ? <LoaderCircle className="animate-spin" /> : <Send />}
         Send
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Add attachments"
+      <ComposerAttachButton
         disabled={sending}
-        onClick={() => fileInput.current?.click()}
-      >
-        <Paperclip />
-      </Button>
+        onChooseFromDevice={() => fileInput.current?.click()}
+        onPick={onAddAttachments}
+      />
       <Button
         type="button"
         variant="ghost"

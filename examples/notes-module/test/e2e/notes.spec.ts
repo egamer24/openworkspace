@@ -329,3 +329,130 @@ test("an MCP client lists and writes notes with the scopes it was granted", asyn
   expect(refused.status()).toBe(403);
   await app.dispose();
 });
+
+test("a person's card shows their notes, and deleting them says their notes go", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "Administration forms are covered once"
+  );
+  await signIn(page);
+
+  const invitation = await page.request.post("/api/admin/invitations", {
+    data: {
+      name: "Short stay",
+      email: `short-stay-${crypto.randomUUID()}@demo.example`,
+    },
+  });
+
+  expect(invitation.status()).toBe(201);
+
+  const { accessLink } = z
+    .object({ accessLink: z.object({ userId: z.string() }) })
+    .parse(await invitation.json());
+
+  await page.goto(`/admin/people/${accessLink.userId}`);
+  await expect(page.getByRole("region", { name: "Notes" })).toContainText(
+    "No notes yet."
+  );
+
+  await page.getByRole("button", { name: "Revoke invitation" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Revoke invitation" })
+    .click();
+  await page.getByRole("button", { name: "Delete person" }).click();
+
+  const confirmation = page.getByRole("alertdialog");
+  await expect(confirmation).toContainText("Their notes are deleted.");
+  await expect(confirmation).toContainText(
+    "Their mailboxes with all their mail"
+  );
+  await confirmation.getByRole("button", { name: "Delete person" }).click();
+  await expect(page.getByText("Person deleted")).toBeVisible();
+});
+
+test("mail attaches a note, and makes notes from a message and its attachment", async ({
+  page,
+}) => {
+  await signIn(page);
+  const project = test.info().project.name;
+  const title = `Weekly plan ${project}`;
+  const subject = `Trip ${project}`;
+
+  expect(
+    (
+      await page.request.post("/api/notes", {
+        data: { title, body: "Monday: standup" },
+      })
+    ).status()
+  ).toBe(201);
+
+  // The composer's attach menu offers Notes next to this device.
+  await page.goto("/");
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const to = composer.getByRole("combobox", { name: "To recipients" });
+  await to.fill("team@example.test");
+  await to.press("Enter");
+  await composer.getByPlaceholder("Subject").fill(subject);
+  await composer.getByRole("button", { name: "Add attachments" }).click();
+  await page.getByRole("menuitem", { name: "Notes" }).click();
+  await page
+    .getByRole("dialog", { name: "Notes" })
+    .getByRole("button", { name: title })
+    .click();
+  await expect(composer.getByText("Attached", { exact: true })).toBeVisible();
+
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/messages")
+  );
+
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+
+  const { conversationId } = z
+    .object({ conversationId: z.string() })
+    .parse(await (await sent).json());
+
+  await page.goto(`/mail/mbx_demo_personal/sent/${conversationId}`);
+
+  // A card for the attached note, an entry in the message's menu, and one in
+  // the attachment's.
+  const card = page.getByRole("region", { name: "Attached note" });
+  await expect(card).toContainText(title);
+  await card.getByRole("button", { name: "Add to my notes" }).click();
+  await expect(page.getByText("Note added to yours")).toBeVisible();
+
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Create note" }).click();
+  await expect(page.getByText("Note created")).toBeVisible();
+
+  await page
+    .getByRole("button", { name: `More actions for ${title}.md` })
+    .click();
+  await page.getByRole("menuitem", { name: "Save as note" }).click();
+  await expect(page.getByText("Note saved")).toBeVisible();
+
+  const listed = await page.request.get("/api/notes");
+
+  const { notes } = z
+    .object({
+      notes: z.array(z.object({ title: z.string(), body: z.string() })),
+    })
+    .parse(await listed.json());
+
+  expect(notes).toEqual(
+    expect.arrayContaining([
+      { title: subject, body: expect.stringContaining("From ") },
+      { title: `${title}.md`, body: "Monday: standup" },
+    ])
+  );
+  expect(
+    notes.filter(
+      (note) => note.title === title && note.body === "Monday: standup"
+    )
+  ).toHaveLength(2);
+});

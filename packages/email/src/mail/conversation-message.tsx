@@ -1,6 +1,6 @@
 import { Button, cn } from "@open-workspace/core/ui";
 import { ChevronDown, Ellipsis, Eye, Paperclip, RotateCw } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
+import { Suspense, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 
 import { DeliveryIndicator } from "./delivery-indicator";
@@ -20,6 +20,7 @@ import {
 } from "./message-format";
 import { MessageDetails, SenderLine } from "./message-header";
 import { TranslationBar, useMessageTranslation } from "./message-translation";
+import { attachmentContent, messageCards } from "./module-extensions";
 import { PlainMessageText } from "./plain-message-text";
 import {
   SenderAvatar,
@@ -339,6 +340,7 @@ function ExpandedMessage({
       actions={
         <MessageActions
           message={message}
+          mailboxId={mailbox?.id}
           translation={translation}
           resendPending={resendPending}
           handlers={handlers}
@@ -393,6 +395,13 @@ function ExpandedMessage({
       )}
 
       <div className={messageBodyColumnClassName}>
+        {mailbox ? (
+          <MessageCards
+            mailboxId={mailbox.id}
+            messageId={message.id}
+            attachments={message.attachments}
+          />
+        ) : null}
         <TranslationBar translation={translation} />
         <MessageBody
           subject={message.subject}
@@ -423,6 +432,33 @@ function ExpandedMessage({
       </div>
     </ExpandedMessageFrame>
   );
+}
+
+/** Other modules' cards for the message's parts (`email.messageCards`). */
+function MessageCards({
+  mailboxId,
+  messageId,
+  attachments,
+}: {
+  mailboxId: string;
+  messageId: string;
+  attachments: MessageDetail["attachments"];
+}) {
+  return messageCards(attachments).map(({ card, part }) => (
+    <Suspense key={card.id} fallback={null}>
+      <div className="mb-4">
+        <card.Component
+          mailboxId={mailboxId}
+          messageId={messageId}
+          part={{
+            contentType: part.contentType,
+            filename: part.filename,
+            content: () => attachmentContent(mailboxId, messageId, part.id),
+          }}
+        />
+      </div>
+    </Suspense>
+  ));
 }
 
 function RetryNotice({

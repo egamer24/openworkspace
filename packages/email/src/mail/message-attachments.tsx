@@ -1,12 +1,18 @@
 import {
   Dialog,
   DialogTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  moduleExtensions,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@open-workspace/core/ui";
 import {
   Download,
+  Ellipsis,
   File,
   FileArchive,
   FileImage,
@@ -20,6 +26,7 @@ import type { CSSProperties } from "react";
 import { attachmentPreview } from "../../shared/attachment-preview";
 import { AttachmentPreviewDialog } from "./attachment-preview-dialog";
 import { formatBytes } from "./format-bytes";
+import { attachmentContent, runModuleAction } from "./module-extensions";
 import type { MessageAttachment } from "./types";
 
 type FileKind = { label: string; Icon: LucideIcon; hue: number };
@@ -203,6 +210,61 @@ function AttachmentTile({
           <Download className="size-4" />
         </span>
       )}
+      {mailboxId ? (
+        <AttachmentActions
+          mailboxId={mailboxId}
+          messageId={messageId}
+          attachment={attachment}
+        />
+      ) : null}
     </li>
+  );
+}
+
+/** Other modules' actions on the attachment (`email.attachmentActions`). */
+function AttachmentActions({
+  mailboxId,
+  messageId,
+  attachment,
+}: {
+  mailboxId: string;
+  messageId: string;
+  attachment: MessageAttachment;
+}) {
+  const actions = moduleExtensions("email.attachmentActions");
+
+  if (!actions.length) return null;
+
+  const context = {
+    mailboxId,
+    messageId,
+    attachment: {
+      id: attachment.id,
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: attachment.size,
+    },
+    content: () => attachmentContent(mailboxId, messageId, attachment.id),
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={`More actions for ${attachment.filename}`}
+        className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring my-1.5 mr-1.5 -ml-1 grid w-8 shrink-0 place-items-center rounded-md transition-colors outline-none focus-visible:ring-2"
+      >
+        <Ellipsis className="size-4" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        {actions.map(({ id, label, Icon, run }) => (
+          <DropdownMenuItem
+            key={id}
+            onClick={() => void runModuleAction(() => run(context))}
+          >
+            <Icon /> {label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

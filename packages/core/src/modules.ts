@@ -6,6 +6,23 @@ import modules from "virtual:open-workspace/modules";
 
 import type { WebhookEventDeclaration } from "../shared/webhooks";
 import type { MailboxDelivery, WorkspacePermission } from "../shared/workspace";
+import type { AdminTeam, AdminUser } from "./admin/types";
+
+/**
+ * Slots a module offers the others' client parts, e.g. mail's actions on an
+ * attachment. Core declares none: the module that offers a slot adds it by
+ * declaration merging, named `<module>.<slot>`, with the type of an entry,
+ *
+ *     declare module "@open-workspace/core/ui" {
+ *       interface ClientExtensions {
+ *         "email.messageActions": MessageAction;
+ *       }
+ *     }
+ *
+ * and reads the entries with `moduleExtensions`.
+ */
+// oxlint-disable-next-line typescript/consistent-type-definitions, typescript/no-empty-interface, typescript/no-empty-object-type -- modules add the slots by declaration merging
+export interface ClientExtensions {}
 
 /**
  * A module's part of the browser app. A module's client entry default-exports
@@ -71,6 +88,48 @@ export type ClientModule = {
     id: string;
     Component: ComponentType<{ address: UserAddress }>;
   }[];
+  /**
+   * Sections in a person's card under Administration → People, below its
+   * own fields, e.g. what the module keeps for them. Only people who can
+   * manage people see them. A section saves on its own, with its own
+   * buttons and routes guarded with `requirePermission("manage_people")`.
+   */
+  person?: {
+    /** Unique among every module's person sections. */
+    id: string;
+    Component: ComponentType<{ user: AdminUser }>;
+  }[];
+  /**
+   * Sections in a saved team's card under Administration → Teams, below its
+   * addresses. Like `person`, they save on their own, through routes
+   * guarded with `requirePermission("manage_teams")`.
+   */
+  team?: {
+    /** Unique among every module's team sections. */
+    id: string;
+    Component: ComponentType<{ team: AdminTeam }>;
+  }[];
+  /**
+   * One sentence on what the module deletes with a person (its
+   * `personErased` hook), e.g. "Their notes are deleted.", added to what
+   * "Delete person" tells the administrator.
+   */
+  personErasure?: string;
+  /**
+   * Blocks on Settings → Notifications, below this device's switch: what
+   * the module notifies the person about, e.g. mail's mailboxes.
+   */
+  notifications?: {
+    /** Unique among every module's notification blocks. */
+    id: string;
+    Component: ComponentType;
+  }[];
+  /**
+   * Entries for slots other modules offer (see `ClientExtensions`), e.g.
+   * `{ "email.messageActions": [createNote] }`. Without the module that
+   * offers the slot, they are never shown.
+   */
+  extensions?: { [Slot in keyof ClientExtensions]?: ClientExtensions[Slot][] };
   /**
    * Webhook events the module sends, offered in the webhook editor before
    * core's: the same declaration as its `WorkspaceModule.webhookEvents`.
@@ -174,8 +233,9 @@ let checkedModules: readonly ClientModule[] | undefined;
 
 /**
  * The modules without a section whose id core or an earlier module already
- * took: an id is the section's URL, so a second one would never open, or
- * open as another. It is logged and left out rather than thrown: the list
+ * took: a settings or administration section's id is its URL, so a second
+ * one would never open, or open as another, and the other sections' ids
+ * are their keys. It is logged and left out rather than thrown: the list
  * is only known in the browser, where a throw would leave the whole app,
  * sign-in included, blank.
  */
@@ -183,6 +243,9 @@ function withUniqueSections(listed: readonly ClientModule[]) {
   const taken = {
     settings: new Set<string>(coreSectionIds.settings),
     admin: new Set<string>(coreSectionIds.admin),
+    person: new Set<string>(),
+    team: new Set<string>(),
+    notifications: new Set<string>(),
   };
 
   const unique = <Section extends { id: string }>(
@@ -208,6 +271,9 @@ function withUniqueSections(listed: readonly ClientModule[]) {
     ...module,
     settings: unique("settings", module, module.settings),
     admin: unique("admin", module, module.admin),
+    person: unique("person", module, module.person),
+    team: unique("team", module, module.team),
+    notifications: unique("notifications", module, module.notifications),
   }));
 }
 
@@ -243,6 +309,13 @@ export function preloadModules() {
 
 export function modulesPreloaded() {
   return preloaded;
+}
+
+/** Every module's entries for another module's slot, in the modules' order. */
+export function moduleExtensions<Slot extends keyof ClientExtensions>(
+  slot: Slot
+) {
+  return clientModules().flatMap((module) => module.extensions?.[slot] ?? []);
 }
 
 /** Lets every module start loading what `pathname` shows; failures are logged. */

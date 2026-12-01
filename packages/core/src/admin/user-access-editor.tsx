@@ -9,6 +9,7 @@ import {
   Trash2,
   UsersRound,
 } from "lucide-react";
+import { useId } from "react";
 import { Controller, useController, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -31,6 +32,7 @@ import {
   AdminPanelFooter,
   AdminPanelHeader,
 } from "./admin-panel";
+import { PersonSections, personErasureCopy } from "./module-sections";
 import type {
   AdminPermission,
   AdminTeam,
@@ -64,6 +66,7 @@ export function UserAccessEditor({
   onDelete: () => void;
 }) {
   const { confirm, dialog } = useConfirm();
+  const formId = useId();
   const saved = { name: user.name, active: user.status === "active" };
 
   const {
@@ -105,41 +108,46 @@ export function UserAccessEditor({
   });
 
   return (
-    <form className={adminPanelClass} onSubmit={submit}>
-      <AdminPanelHeader
-        title={`Manage ${user.name}`}
-        description={`Personal mailbox: ${user.personalEmail}`}
-      >
-        <Avatar className="size-10 shrink-0">
-          <AvatarImage src={avatarSrc(user)} />
-          <AvatarFallback className="text-xs">{initials(name)}</AvatarFallback>
-        </Avatar>
-      </AdminPanelHeader>
+    <div className={adminPanelClass}>
+      <form id={formId} onSubmit={submit}>
+        <AdminPanelHeader
+          title={`Manage ${user.name}`}
+          description={`Personal mailbox: ${user.personalEmail}`}
+        >
+          <Avatar className="size-10 shrink-0">
+            <AvatarImage src={avatarSrc(user)} />
+            <AvatarFallback className="text-xs">
+              {initials(name)}
+            </AvatarFallback>
+          </Avatar>
+        </AdminPanelHeader>
 
-      <AdminPanelBody className="space-y-5">
-        <div className="space-y-2">
-          <Label htmlFor={`user-name-${user.id}`}>Name</Label>
-          <Input id={`user-name-${user.id}`} required {...register("name")} />
-          <FieldError errors={[errors.name]} />
-        </div>
-        {user.status !== "invited" && (
-          <label className="bg-surface-sunken ring-border flex items-center justify-between gap-4 rounded-xl px-4 py-3 ring-1">
-            <span>
-              <span className="block text-[0.8125rem] font-semibold">
-                Account access
+        <AdminPanelBody className="space-y-5">
+          <div className="space-y-2">
+            <Label htmlFor={`user-name-${user.id}`}>Name</Label>
+            <Input id={`user-name-${user.id}`} required {...register("name")} />
+            <FieldError errors={[errors.name]} />
+          </div>
+          {user.status !== "invited" && (
+            <label className="bg-surface-sunken ring-border flex items-center justify-between gap-4 rounded-xl px-4 py-3 ring-1">
+              <span>
+                <span className="block text-[0.8125rem] font-semibold">
+                  Account access
+                </span>
+                <span className="text-muted-foreground block text-xs">
+                  Disabling signs them out on every device and revokes their
+                  OIDC tokens.
+                </span>
               </span>
-              <span className="text-muted-foreground block text-xs">
-                Disabling signs them out on every device and revokes their OIDC
-                tokens.
-              </span>
-            </span>
-            <Switch
-              checked={active.value}
-              onCheckedChange={(checked) => active.onChange(checked)}
-            />
-          </label>
-        )}
-      </AdminPanelBody>
+              <Switch
+                checked={active.value}
+                onCheckedChange={(checked) => active.onChange(checked)}
+              />
+            </label>
+          )}
+        </AdminPanelBody>
+      </form>
+      <PersonSections user={user} />
 
       <AdminPanelFooter className="justify-between">
         <Button
@@ -187,8 +195,7 @@ export function UserAccessEditor({
             onClick={async () => {
               const confirmed = await confirm({
                 title: `Delete ${user.name} for good?`,
-                description:
-                  "Their mailboxes with all their mail, their drafts, signature, passkeys and app sign-ins are deleted, and can't be restored. Teams, team addresses and apps they set up stay.",
+                description: personErasureCopy(),
                 action: "Delete person",
                 destructive: true,
               });
@@ -206,6 +213,7 @@ export function UserAccessEditor({
         )}
         <Button
           type="submit"
+          form={formId}
           disabled={pending || accessLinkPending || deletePending || !isDirty}
         >
           {pending ? <LoaderCircle className="animate-spin" /> : <Save />}
@@ -213,7 +221,7 @@ export function UserAccessEditor({
         </Button>
       </AdminPanelFooter>
       {dialog}
-    </form>
+    </div>
   );
 }
 

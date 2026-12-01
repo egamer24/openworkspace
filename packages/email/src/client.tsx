@@ -6,7 +6,6 @@ import type {
 } from "@open-workspace/core/ui";
 import {
   Archive,
-  Bell,
   Mail,
   MonitorSmartphone,
   PenLine,
@@ -27,7 +26,6 @@ import {
   adminBlockedSendersQuery,
   autoReplyMailboxesQuery,
   mailArchiveQuery,
-  notificationPreferencesQuery,
   signatureQuery,
 } from "./settings/settings-queries";
 
@@ -78,26 +76,18 @@ function AddressAutoReplySection({
   );
 }
 
+const MailNotifications = lazy(() =>
+  import("./settings/mail-notifications").then((module) => ({
+    default: module.MailNotifications,
+  }))
+);
+
 const mail: ClientModule = {
   name: EMAIL_MODULE,
   home: { label: "mail", Component: MailboxRoute },
   app: { label: "Mail", Icon: Mail, path: "/" },
   routes: [{ path: MAIL_ROUTE, Component: MailboxRoute }],
   settings: [
-    {
-      id: "mail-notifications",
-      label: "Notifications",
-      description: "Which mailboxes alert you to new mail.",
-      Icon: Bell,
-      ...preloadable(() =>
-        import("./settings/notifications-page").then(
-          (module) => module.MailNotificationsSettings
-        )
-      ),
-      prefetch: (queryClient) => {
-        void queryClient.prefetchQuery(notificationPreferencesQuery);
-      },
-    },
     {
       id: "signature",
       label: "Signature",
@@ -182,6 +172,9 @@ const mail: ClientModule = {
     { id: "auto-reply", Component: AddressAutoReplySection },
     { id: "forward-destinations", Component: ForwardDestinations },
   ],
+  notifications: [{ id: "mailboxes", Component: MailNotifications }],
+  personErasure:
+    "Their mailboxes with all their mail, their drafts and signature are deleted.",
   webhookEvents: emailWebhookEvents,
   background: mailBackground.Component,
   preload: async () => {

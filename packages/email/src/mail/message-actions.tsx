@@ -13,6 +13,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  moduleExtensions,
 } from "@open-workspace/core/ui";
 import {
   Download,
@@ -36,6 +37,7 @@ import { ReplyActionIcon } from "./conversation-reply";
 import { senderName } from "./message-format";
 import { languageName } from "./message-translation";
 import type { MessageTranslationState } from "./message-translation";
+import { runModuleAction } from "./module-extensions";
 import { printMessage } from "./print-message";
 import { ToolbarTooltip } from "./toolbar-tooltip";
 import type { MessageDetail, ReplyAction } from "./types";
@@ -98,11 +100,14 @@ export function actionButtonLabel(action: ReplyAction) {
 /** A message's reply button and its "More actions" menu. */
 export function MessageActions({
   message,
+  mailboxId,
   translation,
   resendPending,
   handlers,
 }: {
   message: MessageDetail;
+  /** The mailbox it is read in; other modules' actions need it. */
+  mailboxId?: string;
   translation: MessageTranslationState;
   resendPending: boolean;
   handlers: MessageHandlers;
@@ -110,6 +115,17 @@ export function MessageActions({
   const { send } = handlers;
   const [primaryAction, ...otherActions] = message.replyPlan.actions;
   const senderHandlers = handlers.sender;
+
+  const actionContext = mailboxId
+    ? {
+        mailboxId,
+        messageId: message.id,
+        conversationId: message.conversationId,
+        subject: message.subject,
+        from: { name: message.fromName, address: message.fromAddress },
+        date: message.timelineAt,
+      }
+    : null;
 
   return (
     <div className="-mr-1.5 flex shrink-0 items-center">
@@ -279,6 +295,20 @@ export function MessageActions({
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>,
                 ]
+              : [],
+            actionContext
+              ? moduleExtensions("email.messageActions").map(
+                  ({ id, label, Icon, run }) => (
+                    <DropdownMenuItem
+                      key={`module-${id}`}
+                      onClick={() =>
+                        void runModuleAction(() => run(actionContext))
+                      }
+                    >
+                      <Icon /> {label}
+                    </DropdownMenuItem>
+                  )
+                )
               : [],
             [
               <DropdownMenuItem

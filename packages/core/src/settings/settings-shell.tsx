@@ -43,7 +43,7 @@ const coreSections: SettingsSection[] = [
   {
     id: "notifications",
     label: "Notifications",
-    description: "Alerts on this device.",
+    description: "Alerts on this device, and what they are about.",
     Icon: Bell,
   },
   {

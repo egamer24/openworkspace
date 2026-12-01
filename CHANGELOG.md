@@ -26,12 +26,22 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   JMAP: `protectedResources` on `WorkspaceModule`, checked with
   `resourceAccessToken` and `resourceChallenge` (see
   [Modules → Protected resources](https://openworkspace.dev/docs/modules#protected-resources)).
+- Modules can add sections to a person's and a team's card under
+  Administration (`person`, `team` on `ClientModule`), blocks to **Settings →
+  Notifications** (`notifications`), and a sentence to what **Delete person**
+  says is deleted (`personErasure`).
+- Modules can extend each other's screens through typed slots
+  (`ClientExtensions`, `extensions` on `ClientModule`). Mail offers actions on
+  a message and on an attachment, cards above a message for parts such as a
+  `text/calendar` invitation, and places to attach files from in the composer
+  (see [Modules → Mail's slots](https://openworkspace.dev/docs/modules#mails-slots)).
 
 ### Changed
 
 - Push notifications belong to the workspace, not to mail: a device is turned
   on under **Settings → Notifications**, and every app's notifications reach
-  it. Which mailboxes notify you is under **Settings → Mail → Notifications**.
+  it. Which mailboxes notify you is on the same page, no longer under
+  **Settings → Mail → Notifications**.
 - A JMAP token carries only mail scopes: others an app asks for with it are
   dropped before consent.
 - `import backup` streams each object from disk, and takes objects as large

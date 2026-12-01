@@ -13,11 +13,16 @@
 
 // The contract.
 export type {
+  ClientExtensions,
   ClientModule,
   SectionScreen,
   TeamAddress,
   UserAddress,
 } from "./modules";
+
+export { moduleExtensions } from "./modules";
+
+export type { AdminTeam, AdminUser } from "./admin/types";
 
 // UI components.
 export * from "./components/ui/alert-dialog";

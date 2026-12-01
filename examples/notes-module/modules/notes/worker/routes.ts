@@ -12,7 +12,7 @@ import {
 import type { AppEnv } from "@open-workspace/core/module";
 import { users } from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, count, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -189,10 +189,35 @@ const adminNotes = new Hono<AppEnv>()
     return c.json({ ok: true as const });
   });
 
+/**
+ * A person's notes, for their card under Administration → People: whoever
+ * may manage people sees how many they wrote and may delete them. The
+ * browser's only (no OAuth scope), so tokens are refused.
+ */
+const authorNotes = new Hono<AppEnv>()
+  .use("*", requireAuth, requirePermission("manage_people"))
+  .get("/:userId", async (c) => {
+    const [row] = await createDb(c.env.DB)
+      .select({ count: count() })
+      .from(notes)
+      .where(eq(notes.authorUserId, c.req.param("userId")));
+
+    return c.json({ ok: true as const, count: row?.count ?? 0 });
+  })
+  .delete("/:userId", async (c) => {
+    const deleted = await createDb(c.env.DB)
+      .delete(notes)
+      .where(eq(notes.authorUserId, c.req.param("userId")))
+      .returning({ id: notes.id });
+
+    return c.json({ ok: true as const, deleted: deleted.length });
+  });
+
 /** Routes under /api: the browser's, and the MCP tools' backend. */
 export const notesAccountApi = new Hono<AppEnv>()
   .route("/notes", ownNotes)
-  .route("/admin", adminNotes);
+  .route("/admin", adminNotes)
+  .route("/admin/note-authors", authorNotes);
 
 /** The module's routes as the browser's typed client sees them. */
 export const notesBrowserApi = new Hono<AppEnv>().route(

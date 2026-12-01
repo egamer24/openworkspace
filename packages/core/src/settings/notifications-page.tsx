@@ -5,17 +5,18 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { Bell, BellOff, LoaderCircle, Smartphone } from "lucide-react";
+import { Suspense } from "react";
 import { toast } from "sonner";
 
 import {
   adminPanelClass,
   AdminPanelBody,
-  AdminPanelFooter,
   AdminPanelHeader,
 } from "../admin/admin-panel";
 import { useAuth } from "../auth/auth-context";
 import { Button } from "../components/ui/button";
 import { useDelayedPending } from "../hooks/use-delayed-pending";
+import { clientModules } from "../modules";
 import {
   currentPushRegistrationStatus,
   disableCurrentPushSubscription,
@@ -64,7 +65,7 @@ function deviceStatusCopy(
 /**
  * Turns this browser's notifications on or off. A browser has one push
  * subscription for the app, so every app's notifications share this switch;
- * what each app notifies about is in its own settings.
+ * below it, each module's blocks choose what it notifies about.
  */
 export function NotificationsSettings() {
   const client = useQueryClient();
@@ -151,64 +152,70 @@ export function NotificationsSettings() {
   }
 
   return (
-    <div className={adminPanelClass}>
-      <AdminPanelHeader
-        Icon={Bell}
-        title="Notifications"
-        description="Alerts from your workspace on this device, even when it's closed."
-      />
-      <AdminPanelBody>
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-          <span className="bg-primary/12 text-primary grid size-11 shrink-0 place-items-center rounded-lg">
-            <Smartphone className="size-5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">This device</p>
-            <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
-              {deviceStatusCopy(
-                deviceStatus,
-                configured,
-                config.data?.error ?? null
-              )}
-            </p>
+    <div className="space-y-6">
+      <div className={adminPanelClass}>
+        <AdminPanelHeader
+          Icon={Bell}
+          title="Notifications"
+          description="Alerts from your workspace on this device, even when it's closed."
+        />
+        <AdminPanelBody>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+            <span className="bg-primary/12 text-primary grid size-11 shrink-0 place-items-center rounded-lg">
+              <Smartphone className="size-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold">This device</p>
+              <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
+                {deviceStatusCopy(
+                  deviceStatus,
+                  configured,
+                  config.data?.error ?? null
+                )}
+              </p>
+            </div>
+            {deviceStatus === "enabled" ? (
+              <Button
+                variant="outline"
+                disabled={devicePending}
+                onClick={() => disable.mutate()}
+              >
+                {disable.isPending ? (
+                  <LoaderCircle className="animate-spin" />
+                ) : (
+                  <BellOff />
+                )}
+                Disable
+              </Button>
+            ) : (
+              <Button
+                disabled={
+                  (deviceStatus !== "error" && !configured) ||
+                  deviceStatus === "unsupported" ||
+                  deviceStatus === "denied" ||
+                  deviceStatus === "loading" ||
+                  devicePending
+                }
+                onClick={handleDeviceAction}
+              >
+                {deviceSpinner ? (
+                  <LoaderCircle className="animate-spin" />
+                ) : (
+                  <Bell />
+                )}
+                {deviceStatus === "error" ? "Retry" : "Enable"}
+              </Button>
+            )}
           </div>
-          {deviceStatus === "enabled" ? (
-            <Button
-              variant="outline"
-              disabled={devicePending}
-              onClick={() => disable.mutate()}
-            >
-              {disable.isPending ? (
-                <LoaderCircle className="animate-spin" />
-              ) : (
-                <BellOff />
-              )}
-              Disable
-            </Button>
-          ) : (
-            <Button
-              disabled={
-                (deviceStatus !== "error" && !configured) ||
-                deviceStatus === "unsupported" ||
-                deviceStatus === "denied" ||
-                deviceStatus === "loading" ||
-                devicePending
-              }
-              onClick={handleDeviceAction}
-            >
-              {deviceSpinner ? (
-                <LoaderCircle className="animate-spin" />
-              ) : (
-                <Bell />
-              )}
-              {deviceStatus === "error" ? "Retry" : "Enable"}
-            </Button>
-          )}
-        </div>
-      </AdminPanelBody>
-      <AdminPanelFooter className="text-muted-foreground justify-start text-xs">
-        Each app's settings choose what it notifies you about.
-      </AdminPanelFooter>
+        </AdminPanelBody>
+      </div>
+      {clientModules().flatMap((module) =>
+        (module.notifications ?? []).map(({ id, Component }) => (
+          <Suspense key={id} fallback={null}>
+            <Component />
+          </Suspense>
+        ))
+      )}
     </div>
   );
 }
