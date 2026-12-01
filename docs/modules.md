@@ -470,7 +470,9 @@ More fields of `ClientModule` put a module's parts in core's screens:
 
 A `person` or `team` section saves on its own, with its own buttons, through
 routes guarded with `requirePermission("manage_people")` or
-`requirePermission("manage_teams")`.
+`requirePermission("manage_teams")`. A route about a person also takes
+`guardUserTarget("<param>")`, so only administrators act on an
+administrator, as on core's own routes.
 
 ## Share targets
 

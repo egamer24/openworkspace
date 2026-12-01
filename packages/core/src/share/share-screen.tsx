@@ -61,11 +61,12 @@ export function ShareScreen() {
       target: ShareTarget;
       content: SharedContent;
     }) => {
-      await forgetSharedContent();
       await input.target.open(input.content, {
         // In place of /share, so Back skips it.
         navigate: (to) => void navigate(to, { replace: true }),
       });
+      // Kept until a target took it, so a failed one can be picked again.
+      await forgetSharedContent();
     },
     onSuccess: () => {
       if (window.location.pathname === "/share") {

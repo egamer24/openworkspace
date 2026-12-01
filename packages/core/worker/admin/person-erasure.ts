@@ -57,8 +57,14 @@ export async function erasePerson(
     return "module failed" as const;
   }
 
-  if ((await deletePersonalAddresses(env, db, userId)) !== "deleted") {
-    return "changed" as const;
+  try {
+    if ((await deletePersonalAddresses(env, db, userId)) !== "deleted") {
+      return "changed" as const;
+    }
+  } catch (error) {
+    console.error(`A module could not delete ${userId}'s mailboxes`, error);
+
+    return "module failed" as const;
   }
 
   const deleted = await db
@@ -119,14 +125,20 @@ export async function erasePerson(
 
   if (!deleted) return "changed" as const;
 
-  if (target.avatarId) {
-    await deleteStoredImage(env, avatarObjectKey(userId, target.avatarId));
-  }
-
   if (webhookUser) {
     deferWebhookTask((eventId) =>
       queueUserDeletedEvent(env, webhookUser, eventId)
     );
+  }
+
+  // They're deleted either way; a picture left behind is only logged.
+  if (target.avatarId) {
+    await deleteStoredImage(
+      env,
+      avatarObjectKey(userId, target.avatarId)
+    ).catch((error: Error) => {
+      console.error(`Could not delete ${userId}'s picture`, error);
+    });
   }
 
   return "erased" as const;

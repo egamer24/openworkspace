@@ -41,6 +41,9 @@ export type { SessionCompanion } from "./auth/session";
 
 export { oauthScope, oauthScopeAnyOf } from "./auth/oauth-scopes";
 
+// A route acting on the person it names, e.g. a section of their card.
+export { guardUserTarget } from "./admin/target-guard";
+
 export {
   can,
   holdsScope,

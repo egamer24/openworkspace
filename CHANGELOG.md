@@ -29,7 +29,8 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 - Modules can add sections to a person's and a team's card under
   Administration (`person`, `team` on `ClientModule`), blocks to **Settings →
   Notifications** (`notifications`), and a sentence to what **Delete person**
-  says is deleted (`personErasure`).
+  says is deleted (`personErasure`). A module's route about a person takes
+  `guardUserTarget`, as core's do.
 - Modules can extend each other's screens through typed slots
   (`ClientExtensions`, `extensions` on `ClientModule`). Mail offers actions on
   a message and on an attachment, cards above a message for parts such as a
@@ -126,7 +127,7 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   with the Alchemy and Effect versions that release needs, and deploys it.
   Administration's update notice points to it. A project created before this
   release gets the script by running `bunx @open-workspace/create@latest
-  update` once.
+update` once.
 
 ### Changed
 
@@ -230,7 +231,7 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 - Modules: `deferWebhookTask` takes only the task; background work uses
   `waitUntil` from `cloudflare:workers`. The `sessionRevoked(db, { userId,
-  sessionId })` hook is now `sessionsEnded(db, userId)`, called whenever a
+sessionId })` hook is now `sessionsEnded(db, userId)`, called whenever a
   person's sessions end (signed out, revoked, replaced or pushed out).
   `ClientModule.prefetch` no longer gets `search`. Core's tables (`users`,
   `teams`, `mailboxes`…) are imported from `@open-workspace/core/schema`

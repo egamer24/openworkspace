@@ -320,7 +320,15 @@ export async function deletePersonalAddresses(
     .where(and(eq(mailboxes.ownerUserId, userId), isNull(mailboxes.aliasOf)));
 
   const results = await Promise.all(
-    owned.map((mailbox) => deleteAddress(env, db, mailbox.id, true))
+    owned.map((mailbox) =>
+      deleteAddress(env, db, mailbox.id, true).catch((error: Error) => {
+        // Its row is gone, so deleting the person again won't find it.
+        console.error(
+          `Mailbox ${mailbox.id}'s storage wasn't deleted; DELETE /api/admin/mailboxes/${mailbox.id} tries again`
+        );
+        throw error;
+      })
+    )
   );
 
   return results.every((result) => result === "deleted")

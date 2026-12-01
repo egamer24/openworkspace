@@ -3,10 +3,12 @@ import {
   createDb,
   createId,
   deferWebhookTask,
+  guardUserTarget,
   oauthScope,
   queueWebhookEvent,
   requireAuth,
   requirePermission,
+  requireSessionAuth,
   zValidator,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
@@ -191,11 +193,13 @@ const adminNotes = new Hono<AppEnv>()
 
 /**
  * A person's notes, for their card under Administration → People: whoever
- * may manage people sees how many they wrote and may delete them. The
+ * may manage people sees how many they wrote and may delete them, for
+ * people they may act on (an administrator's only if they are one). The
  * browser's only (no OAuth scope), so tokens are refused.
  */
 const authorNotes = new Hono<AppEnv>()
-  .use("*", requireAuth, requirePermission("manage_people"))
+  .use("*", requireSessionAuth, requirePermission("manage_people"))
+  .use("/:userId", guardUserTarget("userId"))
   .get("/:userId", async (c) => {
     const [row] = await createDb(c.env.DB)
       .select({ count: count() })
