@@ -120,11 +120,10 @@ async function deliveryId(eventId: string, endpointId: string) {
 }
 
 async function dispatch(env: Env, job: WebhookDispatchJob) {
-  await deliverToEndpoints(env, job);
-
-  // Modules' jobs are queued last, so a dispatch retried after a failure
-  // above doesn't run their handlers twice. A test or a resend is for one
-  // endpoint, not for modules.
+  // Queued first, so an endpoint's failure never holds a module's handler
+  // back; a retried dispatch queues them again, so a handler can run twice
+  // for one event (handlers do the work once per `event.id`). A test or a
+  // resend is for one endpoint, not for modules.
   if (job.eventType !== "webhook.test" && !job.endpointId) {
     const { eventType } = job;
 
@@ -145,6 +144,8 @@ async function dispatch(env: Env, job: WebhookDispatchJob) {
         )
     );
   }
+
+  await deliverToEndpoints(env, job);
 }
 
 /** Records the event's deliveries and queues one job per endpoint that gets it. */

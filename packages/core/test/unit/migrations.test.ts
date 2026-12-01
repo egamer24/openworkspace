@@ -23,6 +23,7 @@ let root: string | undefined;
 
 afterEach(() => {
   if (root) rmSync(root, { recursive: true, force: true });
+  root = undefined;
 });
 
 /** A migrations directory with these files, and drizzle-kit's `meta/` beside them. */

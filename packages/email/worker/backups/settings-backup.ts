@@ -562,14 +562,18 @@ const pieceLine = z.discriminatedUnion("kind", [
   }),
 ]);
 
-/** A JSON object's content (a piece's settings, a draft), read whole: they're small. */
-const MAX_JSON_OBJECT_BYTES = 4 * 1024 * 1024;
+/**
+ * The largest settings or draft object read: what the restore route took
+ * whole before objects were streamed. A workspace's object holds every
+ * signature and blocked sender, so it isn't small.
+ */
+const MAX_JSON_OBJECT_BYTES = 26 * 1024 * 1024;
 
+/** A JSON object's content (a piece's settings, a draft), read whole. */
 async function parseObject<T>(
   schema: z.ZodType<T>,
   object: BackupRestoreObject | null
 ) {
-  // Settings and drafts are small JSON; a larger object isn't one of them.
   if (!object || object.size > MAX_JSON_OBJECT_BYTES) return undefined;
 
   try {

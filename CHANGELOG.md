@@ -95,9 +95,12 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   Skipping step 3 stops the deploy with `RewrittenMigrationHistoryError`,
   naming the `modules/email/…` migrations; nothing is changed, so run it and
   deploy again. After step 3, don't deploy an older release: it would try
-  to run mail's migrations again. For local development, run the same
-  command with `--local`, or delete `.alchemy` to start over with the demo
-  data.
+  to run mail's migrations again. For local development, delete `.alchemy`
+  to start over with the demo data.
+
+- `seed` files run again on every deploy that changes a migration (and on
+  the first deploy of this release), so their statements must be safe to
+  repeat, e.g. `INSERT OR IGNORE`.
 
 - Move `pushContact`, if you set it, from `Email({ … })` to
   `OpenWorkspace({ … })`.

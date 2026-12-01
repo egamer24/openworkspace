@@ -13,7 +13,7 @@ import {
   applyAlchemyFormat,
   readFlatRecords,
 } from "@alchemy.run/sql/Migrations";
-import { readSqlFile } from "@alchemy.run/sql/SqlFile";
+import { readSqlFile, splitSqliteStatements } from "@alchemy.run/sql/SqlFile";
 import * as d1 from "@distilled.cloud/cloudflare/d1";
 import { Action } from "alchemy";
 import type * as Context from "effect/Context";
@@ -158,6 +158,28 @@ export const applyMigrationHistories = (
     { discard: true }
   );
 
+/** D1 refuses a query over 100 KB: a seed file's statements, in queries below that. */
+const MAX_SEED_QUERY_LENGTH = 90_000;
+
+/** A seed file as queries D1 takes, each of whole statements. */
+function seedQueries(sql: string) {
+  const queries: string[] = [];
+  let query = "";
+
+  for (const statement of splitSqliteStatements(sql)) {
+    if (query && query.length + statement.length > MAX_SEED_QUERY_LENGTH) {
+      queries.push(query);
+      query = "";
+    }
+
+    query += `${statement};\n`;
+  }
+
+  if (query) queries.push(query);
+
+  return queries;
+}
+
 /** Core's migrations, then each module's, then the seed files. */
 const applyWorkspaceMigrations = (input: WorkspaceMigrationsInput) =>
   withExecutor(input.databaseId, (raw) =>
@@ -167,7 +189,9 @@ const applyWorkspaceMigrations = (input: WorkspaceMigrationsInput) =>
       // The seed's statements are written to run again: every run imports
       // them all.
       for (const path of Object.keys(input.seed)) {
-        yield* raw((yield* readSqlFile("/", path)).sql);
+        for (const sql of seedQueries((yield* readSqlFile("/", path)).sql)) {
+          yield* raw(sql);
+        }
       }
     })
   );
