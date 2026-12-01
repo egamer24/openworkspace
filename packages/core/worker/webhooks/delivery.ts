@@ -120,7 +120,11 @@ async function deliveryId(eventId: string, endpointId: string) {
 }
 
 async function dispatch(env: Env, job: WebhookDispatchJob) {
-  // A test or a resend is for one endpoint, not for modules.
+  await deliverToEndpoints(env, job);
+
+  // Modules' jobs are queued last, so a dispatch retried after a failure
+  // above doesn't run their handlers twice. A test or a resend is for one
+  // endpoint, not for modules.
   if (job.eventType !== "webhook.test" && !job.endpointId) {
     const { eventType } = job;
 
@@ -141,7 +145,10 @@ async function dispatch(env: Env, job: WebhookDispatchJob) {
         )
     );
   }
+}
 
+/** Records the event's deliveries and queues one job per endpoint that gets it. */
+async function deliverToEndpoints(env: Env, job: WebhookDispatchJob) {
   await syncDeclaredWebhooks(env);
   const db = createDb(env.DB);
 

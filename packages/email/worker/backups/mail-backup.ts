@@ -20,7 +20,10 @@ import {
   MAX_COMPOSER_ATTACHMENT_COUNT,
 } from "../../shared/mail";
 import type { MailboxState } from "../../shared/mail";
-import { importPlacements } from "../../shared/mail-import";
+import {
+  importPlacements,
+  MAX_IMPORT_MESSAGE_BYTES,
+} from "../../shared/mail-import";
 import { IMPORT_MAIL_SCOPE } from "../../shared/permissions";
 import {
   importCopyKey,
@@ -561,7 +564,12 @@ export const mailBackup: ModuleBackup = {
 
     if (!mailbox) return { status: "skipped", reason: `no mailbox ${folder}` };
 
-    // A message is at most 25 MiB; parsing it needs all of it anyway.
+    // Parsing a message needs all of it, and none is larger than mail
+    // delivers; a bigger object would only exhaust the Worker's memory.
+    if (item.object.size > MAX_IMPORT_MESSAGE_BYTES) {
+      return { status: "skipped", reason: "message too large" };
+    }
+
     const object = new Uint8Array(
       await new Response(item.object.body).arrayBuffer()
     );

@@ -4,7 +4,7 @@
  * `email.received` and `email.sent` events name. Anything else in this
  * package can change in any release.
  */
-import { createDb, createId, hashToken } from "@open-workspace/core/module";
+import { createDb, createId } from "@open-workspace/core/module";
 import type { ModuleEvent } from "@open-workspace/core/module";
 import { users } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
@@ -167,10 +167,14 @@ export async function sendMail(env: Env, mail: ModuleMail) {
 
 /** A UUID (`composeSchema`'s request id) that the key always gives. */
 async function requestUuid(mailboxId: string, key: string) {
-  const hex = (await hashToken(`module-mail\0${mailboxId}\0${key}`))
-    .replaceAll(/[^0-9a-f]/gu, "")
-    .padEnd(32, "0")
-    .slice(0, 32);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`module-mail\0${mailboxId}\0${key}`)
+  );
+
+  const hex = Array.from(new Uint8Array(digest).subarray(0, 16), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
@@ -192,7 +196,8 @@ async function uploadAttachment(
   await storeComposerUploadContent({
     ...owner,
     uploadId: intent.id,
-    body: attachment.content.buffer,
+    // A view into a larger buffer sends only its own bytes.
+    body: attachment.content.slice().buffer,
     contentType: intent.contentType,
     contentLength: attachment.content.byteLength,
   });

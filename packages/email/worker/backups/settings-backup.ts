@@ -563,11 +563,14 @@ const pieceLine = z.discriminatedUnion("kind", [
 ]);
 
 /** A JSON object's content (a piece's settings, a draft), read whole: they're small. */
+const MAX_JSON_OBJECT_BYTES = 4 * 1024 * 1024;
+
 async function parseObject<T>(
   schema: z.ZodType<T>,
   object: BackupRestoreObject | null
 ) {
-  if (!object) return undefined;
+  // Settings and drafts are small JSON; a larger object isn't one of them.
+  if (!object || object.size > MAX_JSON_OBJECT_BYTES) return undefined;
 
   try {
     const text = await new Response(object.body).text();

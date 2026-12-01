@@ -133,7 +133,9 @@ export const hooks = {
         ...mail,
         attachments: mail.attachments?.map(({ text, ...attachment }) => ({
           ...attachment,
-          content: new TextEncoder().encode(text),
+          // A view into a larger buffer, as a module slicing a MIME part
+          // passes one: only its own bytes are attached.
+          content: new TextEncoder().encode(`[${text}]`).subarray(1, -1),
         })),
       });
     } catch (error) {
