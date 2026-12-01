@@ -310,6 +310,19 @@ export async function webManifest(c: Context<AppEnv>) {
     theme_color: appBackground,
     icons: [...anyIcons, ...maskableIcons],
     shortcuts: [{ name: "Open inbox", short_name: "Inbox", url: "/" }],
+    // The system's share sheet posts here; the service worker takes it and
+    // opens the /share screen, where the modules' share targets pick it up.
+    share_target: {
+      action: "/share",
+      method: "POST",
+      enctype: "multipart/form-data",
+      params: {
+        title: "title",
+        text: "text",
+        url: "url",
+        files: [{ name: "files", accept: ["*/*"] }],
+      },
+    },
   };
 
   return c.body(JSON.stringify(manifest), 200, {

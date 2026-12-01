@@ -3,8 +3,9 @@ import type { StackDefinition } from "alchemy/Stack";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
-import { defineConfig, devices } from "playwright/test";
-import type { FullConfig } from "playwright/test";
+import { defineConfig, devices, expect } from "playwright/test";
+import type { FullConfig, Page } from "playwright/test";
+import { z } from "zod";
 
 import { providers } from "../alchemy/index.ts";
 import { required } from "../shared/invariant.ts";
@@ -122,4 +123,88 @@ export async function deployE2eStack(
       await close();
     }
   };
+}
+
+const manifestShareTarget = z.object({
+  share_target: z.object({
+    action: z.string(),
+    method: z.string(),
+    enctype: z.string(),
+    params: z.object({
+      title: z.string(),
+      text: z.string(),
+      url: z.string(),
+      files: z.tuple([z.object({ name: z.string() })]),
+    }),
+  }),
+});
+
+/** A file to share, as Playwright's `setInputFiles` takes one. */
+type SharedFile = { name: string; mimeType: string; buffer: Buffer };
+
+/**
+ * Shares to the installed app the way the system's share sheet does: posts
+ * the form the manifest's `share_target` describes from `page`, a signed-in
+ * page of the app, once its service worker controls it. The service worker
+ * takes the post and opens /share.
+ */
+export async function shareToApp(
+  page: Page,
+  shared: { title?: string; text?: string; url?: string; files?: SharedFile[] }
+) {
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        await navigator.serviceWorker.ready;
+
+        return navigator.serviceWorker.controller !== null;
+      })
+    )
+    .toBe(true);
+
+  const { share_target: target } = manifestShareTarget.parse(
+    await (await page.request.get("/manifest.webmanifest")).json()
+  );
+
+  const fields = (["title", "text", "url"] as const).flatMap((field) => {
+    const value = shared[field];
+
+    return value === undefined ? [] : [[target.params[field], value]];
+  });
+
+  await page.evaluate(
+    ({ action, method, enctype, filesName, values }) => {
+      const form = document.createElement("form");
+      form.id = "e2e-share";
+      form.action = action;
+      form.method = method;
+      form.enctype = enctype;
+
+      for (const [name, value] of values) {
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = name ?? "";
+        input.value = value ?? "";
+        form.append(input);
+      }
+
+      const files = document.createElement("input");
+      files.type = "file";
+      files.multiple = true;
+      files.name = filesName;
+      form.append(files);
+      document.body.append(form);
+    },
+    {
+      action: target.action,
+      method: target.method,
+      enctype: target.enctype,
+      filesName: target.params.files[0].name,
+      values: fields,
+    }
+  );
+
+  const form = page.locator("#e2e-share");
+  await form.locator("input[type=file]").setInputFiles(shared.files ?? []);
+  await form.evaluate((element: HTMLFormElement) => element.submit());
 }

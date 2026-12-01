@@ -48,6 +48,12 @@ const SamlLoginScreen = lazy(() =>
   }))
 );
 
+const ShareScreen = lazy(() =>
+  import("./share/share-screen").then((module) => ({
+    default: module.ShareScreen,
+  }))
+);
+
 const SettingsConnectedAppsPage =
   coreSettingsScreens["connected-apps"].Component;
 
@@ -212,6 +218,7 @@ export function App() {
               element={<SettingsConnectedAppsPage />}
             />
           </Route>
+          <Route path="/share" element={signedIn(<ShareScreen />)} />
           <Route path="/" element={signedIn(<Home />)} />
           {modules
             .flatMap((module) => module.routes ?? [])

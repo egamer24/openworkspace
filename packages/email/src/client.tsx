@@ -10,6 +10,7 @@ import {
   MonitorSmartphone,
   PenLine,
   Plane,
+  Send,
   ShieldBan,
 } from "lucide-react";
 import { lazy, Suspense } from "react";
@@ -173,6 +174,16 @@ const mail: ClientModule = {
     { id: "forward-destinations", Component: ForwardDestinations },
   ],
   notifications: [{ id: "mailboxes", Component: MailNotifications }],
+  shareTargets: [
+    {
+      id: "email.new-message",
+      label: "New message",
+      Icon: Send,
+      accepts: { files: ["*/*"], text: true },
+      open: async (shared, app) =>
+        (await import("./mail/shared-compose")).composeShared(shared, app),
+    },
+  ],
   personErasure:
     "Their mailboxes with all their mail, their drafts and signature are deleted.",
   webhookEvents: emailWebhookEvents,

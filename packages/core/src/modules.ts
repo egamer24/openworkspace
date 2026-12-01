@@ -131,6 +131,13 @@ export type ClientModule = {
    */
   extensions?: { [Slot in keyof ClientExtensions]?: ClientExtensions[Slot][] };
   /**
+   * Where things shared to the installed app from another app (the
+   * system's share sheet) can go, e.g. a new message. The person picks one
+   * on /share, or goes straight to the only one that accepts what was
+   * shared (see `ShareTarget`).
+   */
+  shareTargets?: ShareTarget[];
+  /**
    * Webhook events the module sends, offered in the webhook editor before
    * core's: the same declaration as its `WorkspaceModule.webhookEvents`.
    */
@@ -167,6 +174,38 @@ export type ClientModule = {
    * fails.
    */
   beforeSignOut?: () => Promise<void>;
+};
+
+/** What was shared to the installed app; any part may be missing. */
+export type SharedContent = {
+  title?: string;
+  text?: string;
+  url?: string;
+  files: File[];
+};
+
+/** Somewhere shared content can go, offered on /share. */
+export type ShareTarget = {
+  /** Unique among every module's share targets. */
+  id: string;
+  label: string;
+  Icon: LucideIcon;
+  /**
+   * What it takes. With files shared, it is offered when each matches one
+   * of `files`' content types, e.g. "image/*" or "application/pdf" (a
+   * lone "*" takes any); without, when it takes `text` (a title, text or a
+   * URL).
+   */
+  accepts: { files?: string[]; text?: boolean };
+  /**
+   * Takes over: usually opens the module's screen with the content, with
+   * `navigate`. If it resolves without leaving /share, the app opens home;
+   * a rejection is shown, and the person can pick again.
+   */
+  open: (
+    shared: SharedContent,
+    app: { navigate: (to: string) => void }
+  ) => void | Promise<void>;
 };
 
 /**
@@ -246,6 +285,7 @@ function withUniqueSections(listed: readonly ClientModule[]) {
     person: new Set<string>(),
     team: new Set<string>(),
     notifications: new Set<string>(),
+    shareTargets: new Set<string>(),
   };
 
   const unique = <Section extends { id: string }>(
@@ -274,6 +314,7 @@ function withUniqueSections(listed: readonly ClientModule[]) {
     person: unique("person", module, module.person),
     team: unique("team", module, module.team),
     notifications: unique("notifications", module, module.notifications),
+    shareTargets: unique("shareTargets", module, module.shareTargets),
   }));
 }
 

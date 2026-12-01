@@ -29,6 +29,8 @@ import {
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { ComposerInserts } from "./composer-inserts";
+
 /** A formatting toggle: pressed while the selection has the format. */
 function FormatToggle({
   label,
@@ -312,6 +314,7 @@ export function ComposerToolbar({
       >
         <RemoveFormatting />
       </EditorButton>
+      <ComposerInserts editor={editor} disabled={disabled} />
     </div>
   );
 }

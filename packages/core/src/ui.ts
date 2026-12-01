@@ -16,6 +16,8 @@ export type {
   ClientExtensions,
   ClientModule,
   SectionScreen,
+  SharedContent,
+  ShareTarget,
   TeamAddress,
   UserAddress,
 } from "./modules";

@@ -102,6 +102,66 @@ export type MessageAction = {
   run: (context: MessageActionContext) => void | Promise<void>;
 };
 
+/** An address a recipient source suggests. */
+export type RecipientSuggestion = { name?: string; address: string };
+
+/**
+ * More suggestions in the recipient fields, after mail's own, e.g. a CRM's
+ * contacts. `search` gets what is typed; `signal` aborts when the text
+ * changes. A source that fails or is slow never holds mail's suggestions.
+ */
+export type RecipientSource = {
+  id: string;
+  search: (
+    query: string,
+    options: { signal: AbortSignal }
+  ) => Promise<RecipientSuggestion[]>;
+};
+
+/** What a message panel gets: the open message and its sender. */
+export type MessagePanelProps = {
+  mailboxId: string;
+  messageId: string;
+  conversationId: string;
+  from: { name: string | null; address: string };
+};
+
+/**
+ * A side panel next to the open conversation, about the latest incoming
+ * message's sender (else the latest message's), e.g. meetings with them.
+ * Its toggle is in the conversation's toolbar; one panel is open at a time,
+ * in a sheet on phones.
+ */
+export type MessagePanel = {
+  id: string;
+  label: string;
+  Icon: LucideIcon;
+  Component: ComponentType<MessagePanelProps>;
+};
+
+/** What a composer insert puts at the cursor. */
+export type ComposerInsertContent =
+  | { text: string }
+  | { link: { url: string; text: string } };
+
+/** What a composer insert gets while it is open. */
+export type ComposerInsertProps = {
+  /** Puts the content at the cursor and closes the dialog. */
+  insert: (content: ComposerInsertContent) => void;
+  onClose: () => void;
+};
+
+/**
+ * An entry in the composer's toolbar (the new message window's and the
+ * reply's), opened in a dialog titled `label`, that inserts text or a link.
+ */
+export type ComposerInsert = {
+  id: string;
+  label: string;
+  Icon: LucideIcon;
+  Component: ComponentType<ComposerInsertProps>;
+};
+
 declare module "@open-workspace/core/ui" {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- declaration merging
   interface ClientExtensions {
@@ -109,5 +169,8 @@ declare module "@open-workspace/core/ui" {
     "email.messageCards": MessageCard;
     "email.composerSources": ComposerSource;
     "email.messageActions": MessageAction;
+    "email.recipientSources": RecipientSource;
+    "email.messagePanels": MessagePanel;
+    "email.composerInserts": ComposerInsert;
   }
 }

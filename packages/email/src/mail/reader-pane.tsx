@@ -45,6 +45,13 @@ import {
 import { ConversationView } from "./conversation-view";
 import { folderShowsUnreadCount, orderedFolders } from "./mail-folders";
 import { TranslationEnabled } from "./message-body";
+import {
+  MessagePanelToggles,
+  OpenMessagePanel,
+  panelMessage,
+  useMessagePanels,
+} from "./message-panels";
+import type { MessagePanels } from "./message-panels";
 import { useSenderActions } from "./sender-actions";
 import type { SenderActions } from "./sender-actions";
 import { ToolbarTooltip } from "./toolbar-tooltip";
@@ -263,10 +270,12 @@ function CommandBar({
   mail,
   messages,
   actions,
+  panels,
 }: {
   mail: MailController;
   messages: MessageDetail[];
   actions: SenderActions;
+  panels: MessagePanels;
 }) {
   const { conversations, conversationId, conversation } = mail;
   const pending = !conversation;
@@ -363,6 +372,7 @@ function CommandBar({
         <MoreMenu mail={mail} messages={messages} actions={actions} />
 
         <div className="ml-auto flex items-center gap-0.5 pl-2">
+          <MessagePanelToggles panels={panels} disabled={!messages.length} />
           {index !== -1 && (
             <span className="text-muted-foreground mr-1.5 hidden text-xs whitespace-nowrap tabular-nums @2xl/reader:inline">
               {index + 1} of {mail.displayedConversationCount}
@@ -508,58 +518,76 @@ export function ReaderPane({ mail }: { mail: MailController }) {
   });
 
   const messages = useSenderIntel(mailbox?.id, conversationMessages);
+  const panels = useMessagePanels(Boolean(conversationId));
+  const [reader, setReader] = useState<HTMLDivElement | null>(null);
 
   if (!conversationId) return <ReaderPlaceholder mail={mail} />;
   const pages = conversationQuery.data?.pages;
 
   return (
-    <div className="@container/reader flex min-h-0 flex-1 flex-col">
-      <CommandBar mail={mail} messages={messages} actions={senderActions} />
-      {/* One per conversation: it opens at the top, and its reply box and the draft it reopens are that conversation's. */}
-      <div
-        key={`${mailbox?.id ?? ""}:${conversationId}`}
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        <TranslationEnabled value={conversation?.translationEnabled ?? false}>
-          <ConversationView
-            messages={messages}
-            matchId={mail.matchId}
-            matchQuoted={mail.matchQuoted}
-            pinnedId={mail.pinnedId}
-            openFromDrafts={mail.folder === DRAFTS_FOLDER_ID}
-            refreshing={conversationQuery.isFetching}
-            replyDraftSource={conversation?.replyDraftSource ?? null}
-            replyDraft={
-              mailbox?.canSend ? (conversation?.replyDraft ?? null) : null
-            }
-            messageCount={conversation?.messageCount ?? messages.length}
-            hasOlderMessages={Boolean(pages?.at(-1)?.nextCursor)}
-            loadingOlder={conversationQuery.isFetchingNextPage}
-            olderMessagesError={conversationQuery.isFetchNextPageError}
-            // The mailbox list confirms the URL's mailbox; until then a failed
-            // request may just be a stale link about to be redirected.
-            loading={
-              !mailbox || (!pages?.length && conversationQuery.isPending)
-            }
-            error={
-              pages?.length || !mailbox
-                ? undefined
-                : conversationQuery.error?.message
-            }
-            summary={mail.conversations.find(
-              (item) => item.conversationId === conversationId
-            )}
-            mailbox={mailbox}
-            onRetry={() => void conversationQuery.refetch()}
-            onLoadOlder={() => void conversationQuery.fetchNextPage()}
-            onForward={mail.openForward}
-            onOpenConversation={(id) =>
-              mail.openConversation(id, "replace", "sent")
-            }
-            senderActions={senderActions}
-            reportable={mail.canReport}
-          />
-        </TranslationEnabled>
+    <div
+      ref={setReader}
+      className="@container/reader flex min-h-0 flex-1 flex-col"
+    >
+      <CommandBar
+        mail={mail}
+        messages={messages}
+        actions={senderActions}
+        panels={panels}
+      />
+      <div className="flex min-h-0 flex-1">
+        {/* One per conversation: it opens at the top, and its reply box and the draft it reopens are that conversation's. */}
+        <div
+          key={`${mailbox?.id ?? ""}:${conversationId}`}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+        >
+          <TranslationEnabled value={conversation?.translationEnabled ?? false}>
+            <ConversationView
+              messages={messages}
+              matchId={mail.matchId}
+              matchQuoted={mail.matchQuoted}
+              pinnedId={mail.pinnedId}
+              openFromDrafts={mail.folder === DRAFTS_FOLDER_ID}
+              refreshing={conversationQuery.isFetching}
+              replyDraftSource={conversation?.replyDraftSource ?? null}
+              replyDraft={
+                mailbox?.canSend ? (conversation?.replyDraft ?? null) : null
+              }
+              messageCount={conversation?.messageCount ?? messages.length}
+              hasOlderMessages={Boolean(pages?.at(-1)?.nextCursor)}
+              loadingOlder={conversationQuery.isFetchingNextPage}
+              olderMessagesError={conversationQuery.isFetchNextPageError}
+              // The mailbox list confirms the URL's mailbox; until then a failed
+              // request may just be a stale link about to be redirected.
+              loading={
+                !mailbox || (!pages?.length && conversationQuery.isPending)
+              }
+              error={
+                pages?.length || !mailbox
+                  ? undefined
+                  : conversationQuery.error?.message
+              }
+              summary={mail.conversations.find(
+                (item) => item.conversationId === conversationId
+              )}
+              mailbox={mailbox}
+              onRetry={() => void conversationQuery.refetch()}
+              onLoadOlder={() => void conversationQuery.fetchNextPage()}
+              onForward={mail.openForward}
+              onOpenConversation={(id) =>
+                mail.openConversation(id, "replace", "sent")
+              }
+              senderActions={senderActions}
+              reportable={mail.canReport}
+            />
+          </TranslationEnabled>
+        </div>
+        <OpenMessagePanel
+          panels={panels}
+          reader={reader}
+          mailboxId={mailbox?.id}
+          message={panelMessage(messages)}
+        />
       </div>
       {senderActions.dialogs}
     </div>

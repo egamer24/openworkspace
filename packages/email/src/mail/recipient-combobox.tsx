@@ -29,6 +29,7 @@ import type {
   RecipientFieldValue,
 } from "./composer-recipients";
 import { Monogram } from "./mail-primitives";
+import { useSourceSuggestions } from "./module-extensions";
 import { useRecipientSuggestions } from "./use-mail-data";
 
 /**
@@ -83,27 +84,46 @@ export function RecipientCombobox({
     focused && !disabled && queryReady
   );
 
+  const sourceSuggestions = useSourceSuggestions(
+    query,
+    focused && !disabled && queryReady
+  );
+
   const selected = new Set(
     value.recipients.map((recipient) =>
       normalizeExternalEmailAddress(recipient.address)
     )
   );
 
-  const suggestions = (suggestionsQuery.data?.suggestions ?? []).flatMap(
-    (suggestion) => {
-      const normalized = normalizeComposerRecipient(suggestion);
+  // Mail's suggestions, then other modules' (`email.recipientSources`), each
+  // address once whatever its case.
+  const listed = new Set<string>();
 
-      if (
-        !normalized ||
-        selected.has(normalized.address) ||
-        excludedAddresses.has(normalized.address)
-      ) {
-        return [];
-      }
+  const suggestions = [
+    ...(suggestionsQuery.data?.suggestions ?? []),
+    ...sourceSuggestions,
+  ].flatMap((suggestion) => {
+    const normalized = normalizeComposerRecipient({
+      address: suggestion.address,
+      name: suggestion.name ?? null,
+    });
 
-      return [normalized];
+    const key = normalized?.address.toLowerCase();
+
+    if (
+      !normalized ||
+      !key ||
+      listed.has(key) ||
+      selected.has(normalized.address) ||
+      excludedAddresses.has(normalized.address)
+    ) {
+      return [];
     }
-  );
+
+    listed.add(key);
+
+    return [normalized];
+  });
 
   const open =
     !disabled && focused && !dismissed && queryReady && suggestions.length > 0;

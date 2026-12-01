@@ -35,6 +35,12 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   a message and on an attachment, cards above a message for parts such as a
   `text/calendar` invitation, and places to attach files from in the composer
   (see [Modules → Mail's slots](https://openworkspace.dev/docs/modules#mails-slots)).
+- Mail's slots also take recipient suggestions, panels beside an open
+  conversation, and composer entries that insert text or a link at the cursor.
+- The installed app is in the system's share sheet: what is shared opens
+  **/share**, where a module's share target takes it (`shareTargets` on
+  `ClientModule`). Mail's **New message** opens the composer with the text and
+  files (see [Modules → Share targets](https://openworkspace.dev/docs/modules#share-targets)).
 
 ### Changed
 

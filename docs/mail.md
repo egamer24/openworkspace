@@ -125,6 +125,10 @@ composer. Drafts are yours alone, even in a shared mailbox, and wait in the
 keeps one reply draft. Sending or discarding deletes the draft. Mail apps see
 the same drafts ([MCP and JMAP](mcp-and-jmap.md)).
 
+Once OpenWorkspace is installed as an app, sharing text, a link or files to
+it from another app opens a new message with them, unless another app in your
+workspace can take them too; then you pick one.
+
 ## Attachments
 
 PDFs open in a built-in viewer. Word, Excel, PowerPoint, OpenDocument and RTF

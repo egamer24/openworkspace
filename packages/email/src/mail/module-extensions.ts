@@ -1,7 +1,8 @@
 import { moduleExtensions } from "@open-workspace/core/ui";
+import { useQueries } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import type { MessageCard } from "../extensions";
+import type { MessageCard, RecipientSuggestion } from "../extensions";
 import { mailApi } from "../lib/mail-api";
 import type { MessageAttachment } from "./types";
 
@@ -48,4 +49,39 @@ export async function runModuleAction(run: () => void | Promise<void>) {
       error instanceof Error ? error.message : "The action didn't work"
     );
   }
+}
+
+const NO_SUGGESTIONS: RecipientSuggestion[] = [];
+
+/**
+ * Other modules' recipient suggestions for `query` (`email.recipientSources`),
+ * each source on its own: one that fails counts as none, and one that is
+ * slow only adds its suggestions when they come.
+ */
+export function useSourceSuggestions(query: string, active: boolean) {
+  const sources = moduleExtensions("email.recipientSources");
+
+  const results = useQueries({
+    queries: sources.map((source) => ({
+      queryKey: ["recipient-source", source.id, query],
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        try {
+          const found = await source.search(query, { signal });
+
+          return Array.isArray(found) ? found : NO_SUGGESTIONS;
+        } catch (error) {
+          if (!signal.aborted) {
+            console.warn(`Recipient source ${source.id} failed`, error);
+          }
+
+          return NO_SUGGESTIONS;
+        }
+      },
+      enabled: active,
+      staleTime: 30_000,
+      retry: false,
+    })),
+  });
+
+  return results.flatMap((result) => result.data ?? NO_SUGGESTIONS);
 }

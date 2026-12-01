@@ -3,7 +3,13 @@ import type { ClientModule } from "@open-workspace/core/ui";
 // installed, its entries are never shown.
 // oxlint-disable-next-line import/no-empty-named-blocks, unicorn/require-module-specifiers -- imported for its slot declarations
 import type {} from "@open-workspace/email/client";
-import { FilePlus2, NotebookPen, ScrollText } from "lucide-react";
+import {
+  FilePlus2,
+  Link2,
+  NotebookPen,
+  NotebookTabs,
+  ScrollText,
+} from "lucide-react";
 import { lazy } from "react";
 
 import {
@@ -67,6 +73,17 @@ const notes: ClientModule = {
       ),
     },
   ],
+  // Where the system's share sheet can send things (the installed app).
+  shareTargets: [
+    {
+      id: "notes.save",
+      label: "Save as note",
+      Icon: NotebookPen,
+      accepts: { text: true, files: ["text/*"] },
+      open: async (shared, app) =>
+        (await import("./mail-actions")).noteFromShare(shared, app),
+    },
+  ],
   // What the `notes` table's cascade deletes with a person.
   personErasure: "Their notes are deleted.",
   extensions: {
@@ -96,6 +113,37 @@ const notes: ClientModule = {
         Component: lazy(() =>
           import("./mail-parts").then((module) => ({
             default: module.NotePicker,
+          }))
+        ),
+      },
+    ],
+    "email.recipientSources": [
+      {
+        id: "notes.mentioned",
+        search: async (query, options) =>
+          (await import("./mail-actions")).mentionedRecipients(query, options),
+      },
+    ],
+    "email.messagePanels": [
+      {
+        id: "notes.sender",
+        label: "Notes about sender",
+        Icon: NotebookTabs,
+        Component: lazy(() =>
+          import("./mail-parts").then((module) => ({
+            default: module.SenderNotes,
+          }))
+        ),
+      },
+    ],
+    "email.composerInserts": [
+      {
+        id: "notes.link",
+        label: "Link to a note",
+        Icon: Link2,
+        Component: lazy(() =>
+          import("./mail-parts").then((module) => ({
+            default: module.NoteLinkPicker,
           }))
         ),
       },

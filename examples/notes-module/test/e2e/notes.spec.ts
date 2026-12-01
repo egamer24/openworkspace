@@ -1,4 +1,5 @@
 import { required } from "@open-workspace/core/shared";
+import { shareToApp } from "@open-workspace/core/testing/e2e";
 import { expect, request, test } from "playwright/test";
 import type { APIRequestContext, Page } from "playwright/test";
 import { z } from "zod";
@@ -455,4 +456,157 @@ test("mail attaches a note, and makes notes from a message and its attachment", 
       (note) => note.title === title && note.body === "Monday: standup"
     )
   ).toHaveLength(2);
+});
+
+test("mail suggests addresses notes mention, shows notes about the sender, and links notes", async ({
+  page,
+}) => {
+  const project = test.info().project.name;
+
+  // Wide enough on desktop for the panel beside the conversation; a phone
+  // gets it in a sheet.
+  if (project === "desktop") {
+    await page.setViewportSize({ width: 1720, height: 960 });
+  }
+
+  await signIn(page);
+  const title = `Contacts ${project}`;
+
+  expect(
+    (
+      await page.request.post("/api/notes", {
+        data: {
+          title,
+          body: "Kai: kai@lumen.example\nElena: Elena@Harborlight.example, elena.notes@partner.example",
+        },
+      })
+    ).status()
+  ).toBe(201);
+
+  // A panel about the sender of the open conversation.
+  await page.goto("/");
+  await page
+    .getByRole("button", {
+      name: "Open The craft behind fast software from Kai Lindqvist",
+    })
+    .click();
+
+  const toggle = page.getByRole("button", {
+    name: "Notes about sender",
+    exact: true,
+  });
+
+  await toggle.click();
+
+  const panel =
+    project === "mobile"
+      ? page.getByRole("dialog", { name: "Notes about sender" })
+      : page.getByRole("complementary", { name: "Notes about sender" });
+
+  await expect(
+    panel.getByRole("list", { name: "Notes mentioning the sender" })
+  ).toContainText(title);
+
+  if (project === "mobile") {
+    await page.keyboard.press("Escape");
+  } else {
+    await panel
+      .getByRole("button", { name: "Close Notes about sender" })
+      .click();
+  }
+
+  await expect(panel).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+  // A note linked where the reply's cursor is.
+  await page.getByRole("button", { name: "Reply", exact: true }).click();
+  const reply = page.getByRole("textbox", { name: "Reply" });
+  await reply.click();
+  await page.keyboard.type("See ");
+  await page.getByRole("button", { name: "Link to a note" }).click();
+  await page
+    .getByRole("dialog", { name: "Link to a note" })
+    .getByRole("button", { name: title })
+    .click();
+  await expect(reply.getByRole("link", { name: title })).toHaveAttribute(
+    "href",
+    /\/notes#note_/u
+  );
+  // Back in the text after the link, typing plain text.
+  await expect(reply).toBeFocused();
+  await page.keyboard.type(" for details");
+  await expect(reply).toContainText(`See ${title} for details`);
+  await expect(reply.getByRole("link", { name: title })).toHaveText(title);
+  await page.getByRole("button", { name: "Discard reply" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Discard reply" })
+    .click();
+  await expect(reply).toHaveCount(0);
+
+  // Addresses notes mention join mail's suggestions, each once whatever its
+  // case, and links go into a new message too.
+  await page.goto("/");
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  const to = composer.getByRole("combobox", { name: "To recipients" });
+  await to.fill("elena");
+  await expect(
+    page.getByRole("option", { name: /elena\.notes@partner\.example/u })
+  ).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: /elena@harborlight\.example/iu })
+  ).toHaveCount(1);
+  await to.press("Escape");
+
+  await composer.getByRole("textbox", { name: "Message body" }).click();
+  await composer.getByRole("button", { name: "Link to a note" }).click();
+  await page
+    .getByRole("dialog", { name: "Link to a note" })
+    .getByRole("button", { name: title })
+    .click();
+  await expect(
+    composer
+      .getByRole("textbox", { name: "Message body" })
+      .getByRole("link", { name: title })
+  ).toBeVisible();
+});
+
+test("the share sheet saves a note or starts a message", async ({ page }) => {
+  await signIn(page);
+  const title = `Shared ${test.info().project.name}`;
+
+  // Text: both Notes and mail take it, so /share asks.
+  await shareToApp(page, { title, text: "From another app" });
+  await expect(page.getByRole("heading", { name: "Share to" })).toBeVisible();
+  const targets = page.getByRole("list", { name: "Share targets" });
+  await expect(targets.getByRole("button")).toHaveText([
+    "New message",
+    "Save as note",
+  ]);
+  await targets.getByRole("button", { name: "Save as note" }).click();
+  await expect(page.getByText("Note saved")).toBeVisible();
+  await expect(page).toHaveURL(/\/notes$/u);
+  await expect(
+    page.getByRole("listitem").filter({ hasText: title })
+  ).toContainText("From another app");
+
+  // Handed over, it is gone.
+  await page.goto("/share");
+  await expect(
+    page.getByRole("heading", { name: "Nothing to share" })
+  ).toBeVisible();
+
+  // A photo: only mail takes it, so it opens a new message at once.
+  await shareToApp(page, {
+    files: [
+      {
+        name: "photo.png",
+        mimeType: "image/png",
+        buffer: Buffer.from("not really a png"),
+      },
+    ],
+  });
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await expect(composer.getByText("Attached", { exact: true })).toBeVisible();
 });

@@ -7,11 +7,60 @@ const NOTIFICATION_ICON = "/api/workspace-logo/icon/192";
 // to a silhouette, which a full-color logo doesn't survive.
 const NOTIFICATION_BADGE = "/icons/app-icon-192.png";
 
-self.addEventListener("install", () => self.skipWaiting());
+// What the share sheet posts to /share (the manifest's share_target) is
+// kept here for the /share screen, which reads and clears it: keep in step
+// with src/share/shared-content.ts.
+const SHARE_CACHE = "open-workspace-share";
+const SHARE_ENTRY = "/share/pending";
+
+self.addEventListener("install", (event) => {
+  // Every request but the share sheet's goes straight to the network, not
+  // through the fetch handler below, where the Static Routing API exists.
+  // Elsewhere the handler lets them through.
+  event
+    .addRoutes?.({
+      condition: {
+        not: { requestMethod: "POST", urlPattern: { pathname: "/share" } },
+      },
+      source: "network",
+    })
+    ?.catch((error) => console.warn("Could not add the routes", error));
+  self.skipWaiting();
+});
 
 self.addEventListener("activate", (event) =>
   event.waitUntil(self.clients.claim())
 );
+
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+
+  if (
+    event.request.method !== "POST" ||
+    url.origin !== self.location.origin ||
+    url.pathname !== "/share"
+  ) {
+    return;
+  }
+
+  event.respondWith(
+    (async () => {
+      const form = await event.request.formData();
+      // Only the latest share is kept.
+      await caches.delete(SHARE_CACHE);
+      const cache = await caches.open(SHARE_CACHE);
+      await cache.put(
+        SHARE_ENTRY,
+        new Response(form, { headers: { "x-shared-at": String(Date.now()) } })
+      );
+
+      return Response.redirect(
+        new URL("/share", self.location.origin).href,
+        303
+      );
+    })()
+  );
+});
 
 self.addEventListener("push", (event) => {
   let payload = { title: "New email", url: "/" };

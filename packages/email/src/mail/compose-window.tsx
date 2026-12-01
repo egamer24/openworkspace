@@ -33,6 +33,7 @@ import {
 import type { RecipientFieldValue } from "./composer-recipients";
 import { notifyOutboundResult } from "./outbound-notification";
 import { ReplyToWarning } from "./reply-to-warning";
+import { forgetSharedMessage, sharedMessage } from "./shared-compose";
 import type { Mailbox } from "./types";
 import { useComposerAttachmentPreflight } from "./use-composer-attachment-preflight";
 import { useComposerCore } from "./use-composer-core";
@@ -98,6 +99,14 @@ export function ComposeWindow({
   /** It closed; `ended` when its draft is gone (sent or discarded), not just put away. */
   onClose: (ended?: boolean) => void;
 }) {
+  // What another app shared, when the composer opened for it (/share).
+  // oxlint-disable-next-line react/hook-use-state -- read once; nothing sets it
+  const [shared] = useState(() => (draft ? undefined : sharedMessage(draftId)));
+
+  useEffect(() => {
+    forgetSharedMessage(draftId);
+  }, [draftId]);
+
   const [to, setTo] = useState<RecipientFieldValue>(() =>
     draft ? recipientField(draft.to) : EMPTY_RECIPIENT_FIELD
   );
@@ -115,7 +124,9 @@ export function ComposeWindow({
   const [subject, setSubject] = useState(
     () =>
       draft?.subject ??
-      (forwardedMessage ? forwardSubject(forwardedMessage.subject) : "")
+      (forwardedMessage
+        ? forwardSubject(forwardedMessage.subject)
+        : (shared?.subject ?? ""))
   );
 
   const [minimized, setMinimized] = useState(false);
@@ -476,7 +487,7 @@ export function ComposeWindow({
                 </>
               ) : null}
 
-              <ComposerEditor ref={editor} {...editorProps} />
+              <ComposerEditor ref={editor} {...editorProps} shared={shared} />
 
               <ComposerAttachmentList
                 {...attachmentListProps}

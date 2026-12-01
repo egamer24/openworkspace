@@ -1,7 +1,9 @@
 import { responseJson } from "@open-workspace/core/ui";
+import type { SharedContent } from "@open-workspace/core/ui";
 import type {
   AttachmentActionContext,
   MessageActionContext,
+  RecipientSuggestion,
 } from "@open-workspace/email/client";
 import { toast } from "sonner";
 
@@ -43,4 +45,53 @@ export async function noteFromAttachment(context: AttachmentActionContext) {
 
   await addNote(attachment.filename, body);
   toast.success("Note saved");
+}
+
+const ADDRESS = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gu;
+
+/** The addresses a note's text mentions. */
+export function mentionedAddresses(text: string) {
+  return text.match(ADDRESS) ?? [];
+}
+
+/** Mail's recipient source: addresses your notes mention that match `query`. */
+export async function mentionedRecipients(
+  query: string,
+  { signal }: { signal: AbortSignal }
+) {
+  const { notes } = await responseJson(
+    await notesApi.api.notes.$get({}, { init: { signal } })
+  );
+
+  const wanted = query.toLowerCase();
+
+  const addresses = new Set(
+    notes
+      .flatMap((note) => mentionedAddresses(`${note.title}\n${note.body}`))
+      .filter((address) => address.toLowerCase().includes(wanted))
+  );
+
+  return [...addresses].map(
+    (address) => ({ address }) satisfies RecipientSuggestion
+  );
+}
+
+/** The share target "Save as note": the title, text, link and text files. */
+export async function noteFromShare(
+  shared: SharedContent,
+  app: { navigate: (to: string) => void }
+) {
+  const files = await Promise.all(shared.files.map((file) => file.text()));
+
+  const body = [shared.text, shared.url, ...files].filter(Boolean).join("\n\n");
+
+  const title =
+    shared.title ??
+    shared.text?.split("\n")[0] ??
+    shared.files[0]?.name ??
+    "Shared";
+
+  await addNote(title, body);
+  toast.success("Note saved");
+  app.navigate("/notes");
 }

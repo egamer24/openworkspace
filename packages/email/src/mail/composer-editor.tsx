@@ -16,6 +16,7 @@ import {
 } from "./composer-asset-bookmarks";
 import { composerContent } from "./composer-editor-document";
 import type { ComposerContent } from "./composer-editor-document";
+import { textNodes } from "./composer-inserts";
 import type {
   ComposerAsset as ComposerAssetRecord,
   ComposerSession,
@@ -56,6 +57,8 @@ export const ComposerEditor = forwardRef<
     label?: string;
     /** Read once. */
     placeholder?: string;
+    /** Shared from another app: text put first, files attached; read once. */
+    shared?: { text: string; files: File[] };
   }
 >(function ComposerEditor(
   {
@@ -72,6 +75,7 @@ export const ComposerEditor = forwardRef<
     originalBody,
     label = "Message body",
     placeholder = "Write a message",
+    shared,
   },
   ref
 ) {
@@ -222,6 +226,19 @@ export const ComposerEditor = forwardRef<
     },
     []
   );
+
+  // As edits, so the composer counts as written and saves a draft.
+  const sharedAdded = useRef(false);
+  useEffect(() => {
+    if (!shared || sharedAdded.current) return;
+    sharedAdded.current = true;
+
+    if (shared.text) {
+      editor.commands.insertContentAt(1, textNodes(shared.text));
+    }
+
+    if (shared.files.length) onAddAttachmentFiles(shared.files);
+  });
 
   useImperativeHandle(
     ref,

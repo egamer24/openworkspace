@@ -112,7 +112,7 @@ release. The doc comments in each entry file are the reference.
 | [`@open-workspace/core/dev`](../packages/core/dev/stack.ts)                 | Local         | `devWorkspaceStack`, `demoSeed`                                                                                              |
 | [`@open-workspace/core/testing`](../packages/core/testing/index.ts)         | `bun test`    | `testWorkspaceStack`, `deployTestStack`, `useFreshWorkspace`, MCP token helpers                                              |
 | [`@open-workspace/core/testing/worker`](../packages/core/testing/worker.ts) | Test Worker   | `testWorker` and test hooks                                                                                                  |
-| [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`                                                                                                |
+| [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`, `shareToApp`                                                                                  |
 | [`@open-workspace/email/module`](../packages/email/worker/module-api.ts)    | Worker        | Mail for other modules: `sendMail`, `mailEventData`, `readReceivedMessage` (see [Sending mail](#sending-mail))               |
 | [`@open-workspace/email/client`](../packages/email/src/extensions.ts)       | Browser       | Types of mail's slots (see [Mail's slots](#mails-slots))                                                                     |
 
@@ -246,9 +246,9 @@ The Worker refuses to start, or the deploy fails, if:
 - a cron schedule is malformed, or there are more than five;
 - a protected resource is invalid (see [Protected resources](#protected-resources)).
 
-A Settings or Administration section, a `person` or `team` section or a
-`notifications` block whose id is taken is left out, with an error in the
-browser console.
+A Settings or Administration section, a `person` or `team` section, a
+`notifications` block or a share target whose id is taken is left out, with an
+error in the browser console.
 
 ## Sending mail
 
@@ -468,6 +468,37 @@ A `person` or `team` section saves on its own, with its own buttons, through
 routes guarded with `requirePermission("manage_people")` or
 `requirePermission("manage_teams")`.
 
+## Share targets
+
+The installed app is in the system's share sheet. What is shared opens
+**/share**, which lists the `shareTargets` on `ClientModule` that take it, or
+goes straight to the only one:
+
+```ts
+shareTargets: [
+  {
+    id: "notes.save",
+    label: "Save as note",
+    Icon: NotebookPen,
+    accepts: { text: true, files: ["text/*"] },
+    open: async (shared, { navigate }) => {
+      await addNote(shared.title ?? "Shared", shared.text ?? "");
+      navigate("/notes");
+    },
+  },
+],
+```
+
+- `shared` has `title`, `text`, `url` (each may be missing) and `files`.
+- With files shared, a target is offered if each file matches one of its
+  `files` patterns (`"image/*"`, `"application/pdf"`, `"*/*"`); without, if it
+  takes `text`.
+- The shared content is dropped once a target's `open` has it. If `open`
+  doesn't navigate, the app opens home; if it rejects, the error shows and the
+  person can pick again.
+- In Playwright, `shareToApp(page, shared)` from
+  `@open-workspace/core/testing/e2e` shares the way the share sheet does.
+
 ## Slots
 
 A module can let others add to its screens. It declares a slot, named
@@ -505,18 +536,23 @@ const createNote: MessageAction = {
 extensions: { "email.messageActions": [createNote] },
 ```
 
-| Slot                      | Entry                               | Shown                                                                                                                                         |
-| ------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `email.messageActions`    | `{ id, label, Icon, run(message) }` | In a message's **More actions**. `run` gets `mailboxId`, `messageId`, `conversationId`, `subject`, `from` and `date`.                         |
-| `email.attachmentActions` | `{ id, label, Icon, run(file) }`    | In an attachment's menu. `run` gets `mailboxId`, `messageId`, the `attachment` (`id`, `filename`, `contentType`, `size`) and `content()`.     |
-| `email.messageCards`      | `{ id, contentTypes, Component }`   | Above a message's text when it has a part of one of `contentTypes`, e.g. `text/calendar`. Gets `mailboxId`, `messageId` and the `part`.       |
-| `email.composerSources`   | `{ id, label, Icon, Component }`    | In the composer's attach menu, opened in a dialog. Gets `onPick(files)`, which attaches the files like ones from the device, and `onClose()`. |
+| Slot                      | Entry                               | Shown                                                                                                                                                                                                |
+| ------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `email.messageActions`    | `{ id, label, Icon, run(message) }` | In a message's **More actions**. `run` gets `mailboxId`, `messageId`, `conversationId`, `subject`, `from` and `date`.                                                                                |
+| `email.attachmentActions` | `{ id, label, Icon, run(file) }`    | In an attachment's menu. `run` gets `mailboxId`, `messageId`, the `attachment` (`id`, `filename`, `contentType`, `size`) and `content()`.                                                            |
+| `email.messageCards`      | `{ id, contentTypes, Component }`   | Above a message's text when it has a part of one of `contentTypes`, e.g. `text/calendar`. Gets `mailboxId`, `messageId` and the `part`.                                                              |
+| `email.composerSources`   | `{ id, label, Icon, Component }`    | In the composer's attach menu, opened in a dialog. Gets `onPick(files)`, which attaches the files like ones from the device, and `onClose()`.                                                        |
+| `email.composerInserts`   | `{ id, label, Icon, Component }`    | In the composer's toolbar (a menu when there are several), opened in a dialog. Gets `insert({ text })` or `insert({ link: { url, text } })`, which puts it at the cursor, and `onClose()`.           |
+| `email.recipientSources`  | `{ id, search(query, { signal }) }` | In the recipient fields' suggestions, after mail's own, each address once. `search` resolves to `{ name?, address }[]`.                                                                              |
+| `email.messagePanels`     | `{ id, label, Icon, Component }`    | A toggle in the conversation's toolbar opens it beside the conversation, or in a sheet on narrow screens. Gets `mailboxId`, `messageId`, `conversationId` and `from` of the latest incoming message. |
 
 - Content types are compared without parameters. A card shows once, for the
   message's first matching part. A received invitation's `text/calendar` part
   is one of the message's attachments.
 - `content()` downloads the attachment or part as a `Blob`.
-- A `run` that rejects shows its error to the person.
+- A `run` that rejects shows its error to the person. A recipient source that
+  rejects or is slow adds nothing, and never holds mail's suggestions.
+- A link is inserted only for `http:`, `https:` and `mailto:` addresses.
 - Prefix an entry's `id` with the module's name, so it is unique in its slot.
 
 ## Test locally
