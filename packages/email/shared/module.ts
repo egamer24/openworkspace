@@ -1,6 +1,6 @@
 /**
  * The mail module's id: its `Email()` infrastructure (its migrations are
- * recorded as `modules/email/…`, so it never changes), its server part
+ * recorded in `__alchemy_migrations_email`, so it never changes), its server part
  * (`WorkspaceModule.name`, the key of its bootstrap data) and its part of the
  * browser app (`ClientModule.name`).
  */

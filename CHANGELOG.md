@@ -65,8 +65,39 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 - Uploading an attachment whose content type has parameters, such as
   `text/calendar; method=REQUEST`, no longer fails.
+- Updating a workspace no longer fails when core or a module brings a new
+  migration, or when a module is added: each module's D1 migrations are
+  their own history, in `__alchemy_migrations_<module>`.
 
 ### Upgrade notes
+
+- A workspace deployed before this release needs one manual step, right
+  before its first deploy of this release:
+  1. Update the project: `bunx @open-workspace/create@latest update`.
+  2. Find the workspace's D1 database name: `bunx wrangler d1 list`, or
+     **D1** in the Cloudflare dashboard.
+  3. Move mail's migration history to its own table:
+
+     ```sh
+     bunx wrangler d1 execute <database> --remote --command "
+     CREATE TABLE \"__alchemy_migrations_email\" (id INTEGER PRIMARY KEY, hash text NOT NULL, created_at numeric, name text, applied_at TEXT);
+     INSERT INTO \"__alchemy_migrations_email\" (hash, created_at, name, applied_at)
+       SELECT hash, created_at, substr(name, length('modules/email/') + 1), applied_at
+       FROM __alchemy_migrations WHERE name GLOB 'modules/email/*' ORDER BY id;
+     DELETE FROM __alchemy_migrations WHERE name GLOB 'modules/email/*';"
+     ```
+
+     Run it again for every other module with migrations, with `email`
+     replaced by the module's name.
+
+  4. Deploy.
+
+  Skipping step 3 stops the deploy with `RewrittenMigrationHistoryError`,
+  naming the `modules/email/…` migrations; nothing is changed, so run it and
+  deploy again. After step 3, don't deploy an older release: it would try
+  to run mail's migrations again. For local development, run the same
+  command with `--local`, or delete `.alchemy` to start over with the demo
+  data.
 
 - Move `pushContact`, if you set it, from `Email({ … })` to
   `OpenWorkspace({ … })`.

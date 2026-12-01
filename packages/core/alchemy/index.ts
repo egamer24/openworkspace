@@ -1,5 +1,4 @@
 /* oxlint-disable oxc/no-barrel-file -- the package's public Alchemy entry point */
-import { cpSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import * as Cloudflare from "@alchemy.run/cloudflare";
@@ -36,6 +35,11 @@ import {
   SigningCertificate,
   VapidKeys,
 } from "./keys.ts";
+import {
+  migrationHistories,
+  seedHashes,
+  WorkspaceMigrations,
+} from "./migrations.ts";
 import { workspaceOrigin } from "./origin.ts";
 import { ssoProviders, workspaceEndpoints } from "./sso.ts";
 import { webhookProviders } from "./webhooks.ts";
@@ -90,7 +94,10 @@ export type WorkspaceModuleInfra = {
    * Worker before static assets.
    */
   routes?: string[];
-  /** Directory of the module's D1 migrations, applied after core's. */
+  /**
+   * Directory of the module's D1 migrations: their own history, recorded in
+   * `__alchemy_migrations_<name>`, applied after core's.
+   */
   migrations?: string;
   /** The module's part of the browser app, built into it on every deploy. */
   client?: WorkspaceModuleClient;
@@ -181,7 +188,11 @@ export type OpenWorkspaceProps = {
    * answers only on localhost or 127.0.0.1 (`ALLOW_MOCK_AUTH`).
    */
   mockAuth?: boolean;
-  /** SQL files imported into D1 after migrations, e.g. demo data. */
+  /**
+   * SQL files run on D1 after the migrations, core's and the modules', e.g.
+   * demo data: all of them again whenever one of them or a migration
+   * changes, so their statements must be safe to repeat (`INSERT OR IGNORE`).
+   */
   seed?: string[];
   /** Local dev server settings for `alchemy dev`. */
   dev?: { host?: string; port?: number };
@@ -195,8 +206,8 @@ export type OpenWorkspaceProps = {
 };
 
 /**
- * Where a deployment keeps what it generates (the Worker entry, migrations,
- * and the browser app): under Alchemy's runtime directory, next to its state
+ * Where a deployment keeps what it generates (the Worker entry and the
+ * browser app): under Alchemy's runtime directory, next to its state
  * and local data, by stack and stage.
  */
 const workDir = Effect.gen(function* () {
@@ -206,44 +217,6 @@ const workDir = Effect.gen(function* () {
 
   return resolve(dotAlchemy, "openworkspace", stack.name, stage);
 });
-
-/**
- * Copies core's and each module's D1 migrations into one directory:
- * `core/<file>` and `modules/<module>/<file>`. Alchemy orders the files by
- * their relative paths, and those paths are the names recorded in
- * `__alchemy_migrations`, so core's always run first and a module's names
- * never depend on its place in `modules`. Modules depend only on core.
- */
-function collectMigrations(dir: string, modules: WorkspaceModuleInfra[]) {
-  const target = join(dir, "migrations");
-  rmSync(target, { recursive: true, force: true });
-
-  const sources = [
-    { into: join(target, "core"), dir: join(packageDir, "migrations") },
-    ...modules.flatMap((module) =>
-      module.migrations
-        ? [
-            {
-              into: join(target, "modules", module.name),
-              dir: module.migrations,
-            },
-          ]
-        : []
-    ),
-  ];
-
-  for (const source of sources) {
-    mkdirSync(source.into, { recursive: true });
-
-    for (const file of readdirSync(source.dir)) {
-      if (file.endsWith(".sql")) {
-        cpSync(join(source.dir, file), join(source.into, file));
-      }
-    }
-  }
-
-  return target;
-}
 
 /** The values of `outputs`, in order, once all resolve. */
 function allOutputs<Value>(outputs: Output.Output<Value>[]) {
@@ -385,7 +358,6 @@ const workspaceBindings = (
     | "pushContact"
   >,
   origin: string,
-  dir: string,
   modules: WorkspaceModuleInfra[]
 ) =>
   Effect.gen(function* () {
@@ -394,14 +366,26 @@ const workspaceBindings = (
       // the visitor (worker/lib/d1-session.ts); code without a session, and
       // every write, still reaches the primary.
       readReplication: { mode: "auto" },
-      migrations: collectMigrations(dir, modules),
     };
 
-    if (props.seed?.length) {
-      databaseProps.importFiles = props.seed.map((file) => resolve(file));
-    }
-
     const database = Cloudflare.D1.Database("Database", databaseProps);
+
+    // Core's migrations and each module's, each its own history, then the
+    // seed. The Action's body runs outside the stack, so it takes the
+    // stack's context along.
+    const migrated = yield* WorkspaceMigrations(yield* Effect.context<never>())(
+      {
+        databaseId: (yield* database).databaseId,
+        histories: yield* migrationHistories(
+          join(packageDir, "migrations"),
+          modules
+        ),
+        seed: yield* seedHashes(
+          (props.seed ?? []).map((file) => resolve(file))
+        ),
+        run: (yield* isDev) ? crypto.randomUUID() : undefined,
+      }
+    );
 
     const webhooks = Cloudflare.Queues.Queue("Webhooks", {});
     const identitySync = Cloudflare.Queues.Queue("IdentitySync", {});
@@ -490,9 +474,11 @@ const workspaceBindings = (
 
     const roles = [...queueNames.keys()];
 
+    // Waits for the migrations too, so the Worker isn't deployed before
+    // the schema its code reads.
     const queueNamesJson = Output.map(
-      allOutputs([...queueNames.values()]),
-      (names: string[]) =>
+      Output.all(allOutputs([...queueNames.values()]), migrated),
+      ([names]: [string[], string]) =>
         JSON.stringify(
           Object.fromEntries(roles.map((role, index) => [role, names[index]]))
         )
@@ -735,7 +721,7 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
     );
 
     const { env, moduleEnv, consumers, samlCertificate } =
-      yield* workspaceBindings(props, origin, dir, modules);
+      yield* workspaceBindings(props, origin, modules);
 
     const secrets = {
       ...(yield* readAiSecrets(config)),

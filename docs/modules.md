@@ -124,6 +124,10 @@ reference core's tables such as `users.id` (import them from
 generate migrations with `drizzle-kit generate`. Read and write with
 `createDb(c.env.DB)`.
 
+Each module's migrations are a history of their own, recorded in
+`__alchemy_migrations_<name>` and applied after core's, so a module added
+later or a new core migration never conflicts with them.
+
 Once you've deployed, keep these stable:
 
 - The module's `name`. Renaming it makes every migration run again.
