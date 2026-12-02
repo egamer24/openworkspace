@@ -80,7 +80,10 @@ export function SectionShell({
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col">
-        <header className="border-border bg-surface flex h-14 shrink-0 items-center gap-3 border-b px-4 sm:px-6 lg:px-8">
+        <header
+          data-status-bar="surface"
+          className="border-border bg-surface flex h-14 shrink-0 items-center gap-3 border-b px-4 sm:px-6 lg:px-8"
+        >
           <SectionMenu area={area} renderNavigation={renderNavigation} />
           <div className="min-w-0">
             <h1 className="truncate text-base leading-tight font-semibold tracking-[-0.015em] sm:text-lg">

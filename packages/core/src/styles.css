@@ -32,6 +32,11 @@ body {
   background-clip: text;
 }
 
+/* A screen whose top bar is the surface colour (Settings, Administration). */
+body:has([data-status-bar="surface"]) .status-bar-edge {
+  background-color: var(--surface);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
