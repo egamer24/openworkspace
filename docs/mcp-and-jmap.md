@@ -53,7 +53,9 @@ differently from other servers:
 ## Scopes
 
 An app gets only the scopes it asks for and you approve, and only as far as
-your own role allows.
+your own role allows. The consent screen lets you uncheck any of them;
+`admin.*` scopes start unchecked. Next time the app asks, it starts from
+your earlier answers.
 
 | Scope                                                                                                       | Lets the app                                                                                   |
 | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |

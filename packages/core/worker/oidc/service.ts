@@ -115,23 +115,66 @@ export async function grantableScopes(
   return user ? coveredScopes(user, scopes) : [];
 }
 
-export async function hasGrant(
+/** A person's standing answer to an app: the scopes they allowed and those they declined. */
+export type OidcGrant = { scopes: string[]; declinedScopes: string[] };
+
+export async function findGrant(
   db: Database,
   clientId: string,
-  userId: string,
-  scopes: string[]
+  userId: string
 ) {
   const [grant] = await db
-    .select({ scopes: oidcGrants.scopes })
+    .select({
+      scopes: oidcGrants.scopes,
+      declinedScopes: oidcGrants.declinedScopes,
+    })
     .from(oidcGrants)
     .where(
       and(eq(oidcGrants.clientId, clientId), eq(oidcGrants.userId, userId))
     )
     .limit(1);
 
+  const found: OidcGrant | null = grant ?? null;
+
+  return found;
+}
+
+/** Whether the person already answered for each of `scopes`, allowing or declining it. */
+export function grantDecides(grant: OidcGrant | null, scopes: string[]) {
   return Boolean(
-    grant && scopes.every((scope) => grant.scopes.includes(scope))
+    grant &&
+    scopes.every(
+      (scope) =>
+        grant.scopes.includes(scope) || grant.declinedScopes.includes(scope)
+    )
   );
+}
+
+/** Of `scopes`, those the person did not decline: what a request that skips consent gets. */
+function withoutDeclined(grant: OidcGrant | null, scopes: string[]) {
+  return scopes.filter((scope) => !grant?.declinedScopes.includes(scope));
+}
+
+/**
+ * Whether a request may skip the consent screen: the person did not ask to
+ * see it, and the client's rules let it (`consentMaySkip`) with every scope
+ * it may get already answered. Its code then carries what the person did
+ * not decline.
+ */
+export function consentSkip(
+  client: OidcClient,
+  input: {
+    requested: readonly string[];
+    grantable: string[];
+    grant: OidcGrant | null;
+  }
+) {
+  const skips = clientRules(client).consentMaySkip(
+    input.requested,
+    grantDecides(input.grant, input.grantable)
+  );
+
+  return skips ? withoutDeclined(input.grant, input.grantable) : null;
 }
 
 export async function createAuthorizationRequest(
@@ -211,7 +254,8 @@ export async function finishAuthorizationRequest(
   input: {
     requestId: string;
     userId: string;
-    approved: boolean;
+    /** The scopes the person allowed, or null when they denied the request. */
+    allowed: string[] | null;
   }
 ) {
   const [request] = await db
@@ -244,7 +288,7 @@ export async function finishAuthorizationRequest(
     );
   }
 
-  if (!input.approved) {
+  if (!input.allowed) {
     await insertOidcAudit(db, {
       eventType: "authorization.denied",
       subjectUserId: input.userId,
@@ -262,10 +306,12 @@ export async function finishAuthorizationRequest(
   // to it as an OAuth error (RFC 6749 4.1.2.1) rather than leave it waiting
   // for an answer that never comes.
   try {
-    return await approveAuthorizationRequest(db, client, {
-      ...request,
-      userId: input.userId,
-    });
+    return await approveAuthorizationRequest(
+      db,
+      client,
+      { ...request, userId: input.userId },
+      input.allowed
+    );
   } catch (error) {
     const failed = oidcError(error);
 
@@ -278,11 +324,17 @@ export async function finishAuthorizationRequest(
   }
 }
 
-/** An approved request's consent and code, once its app is known to take the answer. */
+/**
+ * An approved request's consent and code, once its app is known to take the
+ * answer. The person allowed `allowed` of the scopes it asked for, and
+ * declined the rest; `openid` is not a choice. The grant remembers both, on
+ * top of what they answered before.
+ */
 async function approveAuthorizationRequest(
   db: Database,
   client: OidcClient,
-  request: typeof oidcAuthorizationRequests.$inferSelect & { userId: string }
+  request: typeof oidcAuthorizationRequests.$inferSelect & { userId: string },
+  allowed: readonly string[]
 ) {
   if (!request.authTime) {
     throw new OidcError(
@@ -293,28 +345,47 @@ async function approveAuthorizationRequest(
 
   await assertUserCanUseClient(db, client, request.userId);
 
+  const requested = clientRules(client).requestedScopes(request.scopes);
+
+  if (allowed.some((scope) => !requested.includes(scope))) {
+    throw new OidcError(
+      "invalid_scope",
+      "Only scopes the app asked for can be allowed"
+    );
+  }
+
   // What the person may not grant was shown to them as unavailable, and is left out.
-  const scopes = await grantableScopes(
-    db,
-    request.userId,
-    clientRules(client).requestedScopes(request.scopes)
+  const available = await grantableScopes(db, request.userId, requested);
+
+  const scopes = available.filter(
+    (scope) => scope === "openid" || allowed.includes(scope)
   );
 
-  const now = new Date();
+  const declined = available.filter((scope) => !scopes.includes(scope));
 
-  const [existingGrant] = await db
-    .select({ scopes: oidcGrants.scopes })
-    .from(oidcGrants)
-    .where(
-      and(
-        eq(oidcGrants.clientId, request.clientId),
-        eq(oidcGrants.userId, request.userId)
-      )
-    )
-    .limit(1);
+  if (!scopes.length) {
+    throw new OidcError("access_denied", "No permission was allowed");
+  }
+
+  const now = new Date();
+  const existingGrant = await findGrant(db, request.clientId, request.userId);
 
   const grantedScopes = [
-    ...new Set([...(existingGrant?.scopes ?? []), ...scopes]),
+    ...new Set([
+      ...(existingGrant?.scopes ?? []).filter(
+        (scope) => !declined.includes(scope)
+      ),
+      ...scopes,
+    ]),
+  ];
+
+  const declinedScopes = [
+    ...new Set([
+      ...(existingGrant?.declinedScopes ?? []).filter(
+        (scope) => !scopes.includes(scope)
+      ),
+      ...declined,
+    ]),
   ];
 
   await db
@@ -323,12 +394,13 @@ async function approveAuthorizationRequest(
       clientId: request.clientId,
       userId: request.userId,
       scopes: grantedScopes,
+      declinedScopes,
       grantedAt: now,
       updatedAt: now,
     })
     .onConflictDoUpdate({
       target: [oidcGrants.clientId, oidcGrants.userId],
-      set: { scopes: grantedScopes, updatedAt: now },
+      set: { scopes: grantedScopes, declinedScopes, updatedAt: now },
     });
 
   const redirectTo = await issueAuthorizationCode(db, {
@@ -400,12 +472,13 @@ export async function resumeAuthorizationRequest(
     clientRules(client).requestedScopes(request.scopes)
   );
 
-  const existingGrant = await hasGrant(db, client.id, request.userId, scopes);
+  const skipped = consentSkip(client, {
+    requested: request.scopes,
+    grantable: scopes,
+    grant: await findGrant(db, client.id, request.userId),
+  });
 
-  if (
-    !request.forceConsent &&
-    clientRules(client).consentMaySkip(request.scopes, existingGrant)
-  ) {
+  if (!request.forceConsent && skipped) {
     const [consumed] = await db
       .delete(oidcAuthorizationRequests)
       .where(
@@ -423,7 +496,7 @@ export async function resumeAuthorizationRequest(
       );
     }
 
-    return issueAuthorizationCode(db, { ...request, scopes });
+    return issueAuthorizationCode(db, { ...request, scopes: skipped });
   }
 
   const [continued] = await db

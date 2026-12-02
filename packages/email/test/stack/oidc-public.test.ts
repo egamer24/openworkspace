@@ -212,7 +212,10 @@ describe("public OIDC clients", () => {
         new Request(`${issuer}/api/oidc/consent/${requestId}`, {
           method: "POST",
           headers: { cookie, "content-type": "application/json" },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({
+            approved: true,
+            scopes: ["openid", "profile"],
+          }),
         })
       ),
       redirectBody
@@ -270,7 +273,10 @@ describe("public OIDC clients", () => {
         new Request(`${issuer}/api/oidc/consent/${emailRequestId}`, {
           method: "POST",
           headers: { cookie, "content-type": "application/json" },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({
+            approved: true,
+            scopes: ["openid", "email"],
+          }),
         })
       ),
       anyBody

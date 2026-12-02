@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { required } from "@open-workspace/core/shared";
+import { approveConsent } from "@open-workspace/core/testing";
 import { main, mboxCommand } from "@open-workspace/create/import/cli.ts";
 import { OAuthSession } from "@open-workspace/create/import/oauth.ts";
 import { z } from "zod";
@@ -51,13 +52,7 @@ function deps(log: string[]) {
         "authorize redirects to the consent screen"
       );
 
-      const approved = await worker.fetch(
-        new Request(`${origin}/api/oidc/consent/${consent}`, {
-          method: "POST",
-          headers: { cookie, origin, "content-type": "application/json" },
-          body: JSON.stringify({ approved: true }),
-        })
-      );
+      const approved = await approveConsent(cookie, consent, { origin });
 
       const { redirectTo } = await readJson(
         approved,

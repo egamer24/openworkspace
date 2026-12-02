@@ -854,6 +854,11 @@ export const oidcGrants = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     scopes: text("scopes", { mode: "json" }).$type<string[]>().notNull(),
+    /** Scopes the app asked for and the person left unchecked; asked again, they stay unchecked. */
+    declinedScopes: text("declined_scopes", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
     grantedAt: integer("granted_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(unixepoch() * 1000)`),

@@ -79,11 +79,11 @@ test("Settings → Connected apps lists the apps you approved and disconnects th
   await expect(app).toContainText("Connected");
   await expect(app).toContainText("Not used yet");
 
-  // What it may do, in plain words and by area.
+  // What it may do, in plain words and by area: administration, asked for
+  // but left unchecked on the consent screen, is not among it.
   const granted = app.getByLabel(`What ${name} may do`);
   await expect(granted.getByRole("term")).toHaveText([
     "People",
-    "Administration",
     "Your profile",
   ]);
   await expect(granted).toContainText(

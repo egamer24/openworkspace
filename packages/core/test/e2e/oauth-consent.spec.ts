@@ -52,7 +52,9 @@ async function authorize(page: Page, scope: string) {
   await expect(page).toHaveURL(/\/oidc\/consent\//u);
 }
 
-test("the consent screen lists each scope by area", async ({ page }) => {
+test("the consent screen lists each scope by area, administration off", async ({
+  page,
+}) => {
   await signIn(page);
   await authorize(page, "people.read admin.teams offline_access");
   await expect(
@@ -61,15 +63,32 @@ test("the consent screen lists each scope by area", async ({ page }) => {
   await expect(page.getByText("Returns you to")).toBeVisible();
   await expect(page.getByText("127.0.0.1:33418")).toBeVisible();
   const permissions = page.getByLabel("Requested permissions");
+
+  // Each scope reads as what it does; its name is only a tooltip.
+  const people = permissions.getByRole("region", { name: "People" });
   await expect(
-    permissions.getByRole("region", { name: "People" })
-  ).toContainText("people.read");
+    people.getByTitle("people.read").getByRole("checkbox")
+  ).toBeChecked();
+  await expect(people).not.toContainText("people.read");
   await expect(
-    permissions.getByRole("region", { name: "Administration" })
-  ).toContainText("admin.teams");
+    permissions
+      .getByRole("region", { name: "Your profile" })
+      .getByTitle("offline_access")
+      .getByRole("checkbox")
+  ).toBeChecked();
+
+  // Administration starts folded, and off.
+  const administration = permissions.getByRole("region", {
+    name: "Administration",
+  });
+
+  const fold = administration.getByRole("button", { name: /Administration/u });
+  await expect(fold).toContainText("0 of 1");
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await fold.click();
   await expect(
-    permissions.getByRole("region", { name: "Your profile" })
-  ).toContainText("offline_access");
+    administration.getByTitle("admin.teams").getByRole("checkbox")
+  ).not.toBeChecked();
   await expect(
     page.getByRole("note", { name: "Account takeover risk" })
   ).toHaveCount(0);
@@ -82,21 +101,60 @@ test("the consent screen lists each scope by area", async ({ page }) => {
   await expect(page).toHaveURL(/127\.0\.0\.1:33418\/callback\?code=/u);
 });
 
+test("a section's checkbox allows or clears all of it, and Allow needs one", async ({
+  page,
+}) => {
+  await signIn(page);
+  await authorize(page, "people.read offline_access");
+
+  const allow = page.getByRole("button", { name: "Allow" });
+
+  const profile = page.getByRole("checkbox", {
+    name: "Allow everything under Your profile",
+  });
+
+  const people = page.getByRole("checkbox", {
+    name: "Allow everything under People",
+  });
+
+  await expect(allow).toBeEnabled();
+  await profile.click();
+  await people.click();
+  await expect(profile).not.toBeChecked();
+  await expect(people).not.toBeChecked();
+  await expect(page.getByRole("button", { name: /People/u })).toContainText(
+    "0 of 1"
+  );
+  await expect(allow).toBeDisabled();
+
+  await people.click();
+  await expect(page.getByRole("button", { name: /People/u })).toContainText(
+    "1 of 1"
+  );
+  await expect(allow).toBeEnabled();
+});
+
 test("the consent screen warns plainly about admin.access", async ({
   page,
 }) => {
   await signIn(page);
   await authorize(page, "people.read admin.people admin.access");
   const warning = page.getByRole("note", { name: "Account takeover risk" });
+  await expect(warning).toHaveCount(0);
+
+  // Allowing all of Administration allows it, and the warning says what that means.
+  const administration = page.getByRole("checkbox", {
+    name: "Allow everything under Administration",
+  });
+
+  await administration.click();
+  await expect(administration).toBeChecked();
+  await expect(
+    page.getByRole("button", { name: /Administration/u })
+  ).toContainText("2 of 2");
   await expect(warning).toBeVisible();
   await expect(warning).toContainText("Full control over people's access");
   await expect(warning).toContainText("take over their accounts");
-  // It is not listed among the ordinary administration scopes.
-  await expect(
-    page
-      .getByLabel("Requested permissions")
-      .getByRole("region", { name: "Administration" })
-  ).not.toContainText("admin.access");
 
   await page.route(`${callback}**`, (route) =>
     route.fulfill({ body: "Denied" })

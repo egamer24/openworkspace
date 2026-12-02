@@ -43,6 +43,41 @@ export async function registerMcpClient(name = "Test agent") {
 }
 
 /**
+ * Answers a consent screen as its person would by pressing Allow: with
+ * `scopes`, or everything the screen offers. The response, as the screen
+ * gets it (`redirectTo`).
+ */
+export async function approveConsent(
+  cookie: string,
+  requestId: string,
+  options: { origin?: string; scopes?: string[] } = {}
+) {
+  const origin = options.origin ?? MCP_TEST_ORIGIN;
+  const url = `${origin}/api/oidc/consent/${requestId}`;
+  let { scopes } = options;
+
+  if (!scopes) {
+    const view = await worker.fetch(new Request(url, { headers: { cookie } }));
+
+    expect(view.status).toBe(200);
+    scopes = z
+      .object({
+        request: z.object({ scopes: z.array(z.object({ id: z.string() })) }),
+      })
+      .parse(await view.json())
+      .request.scopes.map((scope) => scope.id);
+  }
+
+  return worker.fetch(
+    new Request(url, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json", origin },
+      body: JSON.stringify({ approved: true, scopes }),
+    })
+  );
+}
+
+/**
  * Signs an MCP client in the way a real one does: register, authorize with
  * PKCE and a resource indicator, approve consent as the session's user, and
  * exchange the code.
@@ -79,17 +114,7 @@ export async function mcpAccessToken(
   const consent = location.match(/\/oidc\/consent\/([^/?#]+)/u)?.[1];
 
   if (consent) {
-    const approved = await worker.fetch(
-      new Request(`${MCP_TEST_ORIGIN}/api/oidc/consent/${consent}`, {
-        method: "POST",
-        headers: {
-          cookie,
-          "content-type": "application/json",
-          origin: MCP_TEST_ORIGIN,
-        },
-        body: JSON.stringify({ approved: true }),
-      })
-    );
+    const approved = await approveConsent(cookie, consent);
 
     expect(approved.status).toBe(200);
     callback = new URL(

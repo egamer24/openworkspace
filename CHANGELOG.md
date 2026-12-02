@@ -5,6 +5,16 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Changed
+
+- The consent screen is a compact list of checkboxes, by area: you choose
+  which permissions an app gets, and it gets only those. Administration
+  starts unchecked. Asked again, the screen starts from your earlier answers
+  and marks what the app never asked for before as **New**; an app asking
+  only for what you already answered goes straight back.
+
 ## 0.6.2 — 2026-12-02
 
 ### Fixed

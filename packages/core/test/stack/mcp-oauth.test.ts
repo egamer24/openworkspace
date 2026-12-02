@@ -6,6 +6,7 @@ import { required } from "../../shared/invariant.ts";
 import { env, hooks, useFreshWorkspace, worker } from "../../testing/client.ts";
 import { internet } from "../../testing/internet.ts";
 import {
+  approveConsent,
   mcpAccessToken,
   MCP_TEST_ORIGIN,
   MCP_TEST_REDIRECT,
@@ -440,17 +441,9 @@ describe("MCP OAuth clients", () => {
 
     for (const { table, rows } of remaining) expect(rows, table).toBe(0);
 
-    const approve = await worker.fetch(
-      new Request(`${MCP_TEST_ORIGIN}/api/oidc/consent/${requestId}`, {
-        method: "POST",
-        headers: {
-          cookie,
-          "content-type": "application/json",
-          origin: MCP_TEST_ORIGIN,
-        },
-        body: JSON.stringify({ approved: true }),
-      })
-    );
+    const approve = await approveConsent(cookie, requestId, {
+      scopes: ["people.read"],
+    });
 
     expect(approve.status).toBe(400);
   });

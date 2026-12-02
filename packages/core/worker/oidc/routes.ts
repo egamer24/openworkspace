@@ -44,8 +44,9 @@ import {
   findEnabledClient,
   finishAuthorizationRequest,
   getAuthorizationRequest,
+  consentSkip,
+  findGrant,
   grantableScopes,
-  hasGrant,
   issueAuthorizationCode,
   resumeAuthorizationRequest,
   revokeToken,
@@ -511,7 +512,7 @@ export const oidcRoutes = new Hono<AppEnv>()
       if (
         registersRedirect(client.redirectUris, request.redirectUri) &&
         (!clientRules(client).selfRegistered ||
-          (await hasGrant(db, client.id, session.user.id, [])))
+          (await findGrant(db, client.id, session.user.id)))
       ) {
         redirectUri = request.redirectUri;
       }
@@ -587,7 +588,7 @@ export const oidcRoutes = new Hono<AppEnv>()
 
       if (
         !clientRules(client).selfRegistered ||
-        (session && (await hasGrant(db, client.id, session.user.id, [])))
+        (session && (await findGrant(db, client.id, session.user.id)))
       ) {
         redirectUri = validRedirect;
       }
@@ -638,26 +639,18 @@ export const oidcRoutes = new Hono<AppEnv>()
         parameters.scopes
       );
 
-      const existingGrant = await hasGrant(
-        db,
-        client.id,
-        session.user.id,
-        grantable
-      );
-
-      const forceConsent = parameters.prompts.has("consent");
-
-      const skipsConsent = clientRules(client).consentMaySkip(
-        parameters.scopes,
-        existingGrant
-      );
+      const skipped = consentSkip(client, {
+        requested: parameters.scopes,
+        grantable,
+        grant: await findGrant(db, client.id, session.user.id),
+      });
 
       // Thrown, so it reaches the app only where errors may (redirectUri).
-      if (parameters.prompts.has("none") && !skipsConsent) {
+      if (parameters.prompts.has("none") && !skipped) {
         throw new OidcError("consent_required", "Consent is required");
       }
 
-      if (!forceConsent && skipsConsent) {
+      if (!parameters.prompts.has("consent") && skipped) {
         return c.redirect(
           withIssuer(
             c,
@@ -665,7 +658,7 @@ export const oidcRoutes = new Hono<AppEnv>()
               clientId: client.id,
               userId: session.user.id,
               redirectUri: parameters.redirectUri,
-              scopes: grantable,
+              scopes: skipped,
               resource: parameters.resource,
               state: parameters.state,
               nonce: parameters.nonce,
@@ -1075,20 +1068,37 @@ async function resolveLogoutRequest(
 export const oidcConsentRoutes = new Hono<AppEnv>()
   .use("*", requireSessionAuth)
   .get("/:id", async (c) => {
+    const db = createDb(c.env.DB);
+    const user = c.get("user");
+
     const request = await getAuthorizationRequest(
-      createDb(c.env.DB),
+      db,
       c.req.param("id"),
-      c.get("user").id
+      user.id
     );
 
     return c.json({
       ok: true as const,
-      request: consentView(request, c.get("user")),
+      request: consentView(
+        request,
+        user,
+        await findGrant(db, request.clientId, user.id)
+      ),
     });
   })
   .post(
     "/:id",
-    zValidator("json", z.object({ approved: z.boolean() })),
+    zValidator(
+      "json",
+      z.discriminatedUnion("approved", [
+        z.object({ approved: z.literal(false) }),
+        z.object({
+          approved: z.literal(true),
+          /** The scopes the person allowed, of those asked for. */
+          scopes: z.array(z.string().max(100)).max(MAX_SCOPE_COUNT),
+        }),
+      ])
+    ),
     async (c) => {
       const body = c.req.valid("json");
 
@@ -1097,7 +1107,7 @@ export const oidcConsentRoutes = new Hono<AppEnv>()
         await finishAuthorizationRequest(createDb(c.env.DB), {
           requestId: c.req.param("id"),
           userId: c.get("user").id,
-          approved: body.approved,
+          allowed: body.approved ? body.scopes : null,
         })
       );
 

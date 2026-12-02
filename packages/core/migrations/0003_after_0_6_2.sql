@@ -1,0 +1,1 @@
+ALTER TABLE `oidc_grants` ADD `declined_scopes` text DEFAULT '[]' NOT NULL;

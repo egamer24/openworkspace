@@ -285,7 +285,7 @@ describe("consent for workspace access", () => {
 
     const approved = await call(adminCookie, `/api/oidc/consent/${consent}`, {
       method: "POST",
-      json: { approved: true },
+      json: { approved: true, scopes: ["openid", "people.read"] },
     });
 
     expect(approved.status).toBe(200);
@@ -326,7 +326,7 @@ describe("an administrator's app with workspace scopes", () => {
 
     const approved = await call(adminCookie, `/api/oidc/consent/${consent}`, {
       method: "POST",
-      json: { approved: true },
+      json: { approved: true, scopes: ["openid", "people.read"] },
     });
 
     const code = new URL(
@@ -392,7 +392,7 @@ describe("approving consent that can no longer be given", () => {
 
     const approved = await call(adminCookie, `/api/oidc/consent/${consent}`, {
       method: "POST",
-      json: { approved: true },
+      json: { approved: true, scopes: ["openid", "people.read"] },
     });
 
     expect(approved.status).toBe(200);

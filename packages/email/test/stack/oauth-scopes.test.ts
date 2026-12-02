@@ -359,7 +359,16 @@ describe("OAuth scopes", () => {
           "content-type": "application/json",
           origin,
         },
-        body: JSON.stringify({ approved: true }),
+        // Allowing what the role doesn't cover leaves it out.
+        body: JSON.stringify({
+          approved: true,
+          scopes: [
+            "mail.read",
+            "admin.people",
+            "admin.access",
+            "offline_access",
+          ],
+        }),
       })
     );
 

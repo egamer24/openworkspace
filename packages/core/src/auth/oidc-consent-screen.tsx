@@ -1,18 +1,27 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Ban,
+  ChevronDown,
   LoaderCircle,
   ShieldAlert,
-  ShieldCheck,
   TriangleAlert,
 } from "lucide-react";
+import { useState } from "react";
 import { useParams } from "react-router";
 import { toast } from "sonner";
 
 import { ACCESS_SCOPE, groupScopes } from "../../shared/oidc";
 import type { ScopeInfo } from "../../shared/oidc";
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "../components/ui/collapsible";
 import { api, responseJson } from "../lib/api";
+import { cn } from "../lib/utils";
 import {
   AuthHeading,
   AuthLoading,
@@ -21,35 +30,131 @@ import {
   authAction,
 } from "./auth-shell";
 
-/** The scopes asked for, under Your profile, the modules' groups (e.g. Mail), People and Administration. */
-function ScopeList({ scopes }: { scopes: ScopeInfo[] }) {
-  return groupScopes(scopes.filter((scope) => scope.id !== ACCESS_SCOPE)).map(
-    ({ group, title, scopes: inGroup }) => (
-      <section key={group} className="mt-4 first:mt-0" aria-label={title}>
-        <h2 className="text-muted-foreground mb-1.5 text-[0.6875rem] font-semibold tracking-wide uppercase">
-          {title}
-        </h2>
-        <ul className="divide-border bg-surface ring-border divide-y rounded-lg text-left ring-1">
-          {inGroup.map((scope) => (
-            <li key={scope.id} className="flex gap-3 px-3.5 py-2">
-              <ShieldCheck className="text-success mt-0.5 size-4 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-[0.8125rem] leading-5 font-medium text-pretty">
-                  {scope.label}
-                </p>
-                <p className="text-muted-foreground font-mono text-[0.6875rem]">
-                  {scope.id}
-                </p>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>
-    )
+/** A scope the app asked for, as the person may answer it. */
+type ConsentScope = ScopeInfo & {
+  /** Not a choice: `openid`, which the sign-in itself is. */
+  required: boolean;
+  /** Allowed to begin with: as answered before, or by default. */
+  allowed: boolean;
+  /** Asked for now, but never before by this app. */
+  isNew: boolean;
+};
+
+/**
+ * One area of the scopes asked for (e.g. Mail), collapsible, its header
+ * saying how many are allowed and checking or clearing all of them.
+ */
+function ScopeSection({
+  title,
+  scopes,
+  chosen,
+  onChange,
+}: {
+  title: string;
+  scopes: ConsentScope[];
+  chosen: readonly string[];
+  onChange: (ids: readonly string[], allowed: boolean) => void;
+}) {
+  const choices = scopes.filter((scope) => !scope.required);
+  const count = scopes.filter((scope) => chosen.includes(scope.id)).length;
+  const all = count === scopes.length;
+  const anyNew = scopes.some((scope) => scope.isNew);
+
+  return (
+    <section aria-label={title}>
+      {/* Administration starts folded, its scopes off: the count says so. */}
+      <Collapsible defaultOpen={scopes[0]?.group !== "administration"}>
+        <div className="flex items-center gap-3 px-3.5 py-2">
+          <Checkbox
+            aria-label={`Allow everything under ${title}`}
+            checked={all}
+            indeterminate={count > 0 && !all}
+            disabled={!choices.length}
+            onCheckedChange={() =>
+              onChange(
+                choices.map((scope) => scope.id),
+                !all
+              )
+            }
+          />
+          <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-2 text-left">
+            <span className="truncate text-[0.8125rem] font-semibold">
+              {title}
+            </span>
+            {anyNew ? <Badge variant="info">New</Badge> : null}
+            <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
+              {count} of {scopes.length}
+            </span>
+            <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[panel-open]:rotate-180" />
+          </CollapsibleTrigger>
+        </div>
+        <CollapsibleContent>
+          <ul className="pb-1.5">
+            {scopes.map((scope) => (
+              <li key={scope.id}>
+                {/* The scope's name only as a tooltip: people read what it does. */}
+                <label
+                  title={scope.id}
+                  className="hover:bg-accent/40 flex cursor-pointer items-start gap-3 py-1.5 pr-3.5 pl-10 text-[0.8125rem] leading-5 transition-colors has-disabled:cursor-default has-disabled:hover:bg-transparent"
+                >
+                  <Checkbox
+                    className="mt-px"
+                    checked={chosen.includes(scope.id)}
+                    disabled={scope.required}
+                    onCheckedChange={(checked) => onChange([scope.id], checked)}
+                  />
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 text-pretty",
+                      scope.dangerous && "text-destructive font-medium"
+                    )}
+                  >
+                    {scope.label}
+                  </span>
+                  {scope.isNew ? (
+                    <Badge variant="info" className="mt-px">
+                      New
+                    </Badge>
+                  ) : null}
+                </label>
+              </li>
+            ))}
+          </ul>
+        </CollapsibleContent>
+      </Collapsible>
+    </section>
   );
 }
 
-/** admin.access, set apart: it is enough to take over accounts. */
+/** The scopes asked for, under Your profile, the modules' groups (e.g. Mail), People and Administration. */
+function ScopeChooser({
+  scopes,
+  chosen,
+  onChange,
+}: {
+  scopes: ConsentScope[];
+  chosen: readonly string[];
+  onChange: (ids: readonly string[], allowed: boolean) => void;
+}) {
+  return (
+    <div
+      aria-label="Requested permissions"
+      className="divide-border bg-surface ring-border divide-y rounded-lg text-left ring-1"
+    >
+      {groupScopes(scopes).map(({ group, title }) => (
+        <ScopeSection
+          key={group}
+          title={title}
+          scopes={scopes.filter((scope) => scope.group === group)}
+          chosen={chosen}
+          onChange={onChange}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Shown while admin.access is allowed: it is enough to take over accounts. */
 function AccessWarning({ clientName }: { clientName: string }) {
   return (
     <div
@@ -87,12 +192,17 @@ export function OidcConsentScreen() {
       ),
   });
 
+  // Null until the person changes something: until then, the defaults.
+  const [choice, setChoice] = useState<readonly string[] | null>(null);
+
   const decision = useMutation({
-    mutationFn: async (approved: boolean) =>
+    mutationFn: async (scopes: readonly string[] | null) =>
       responseJson(
         await api.api.oidc.consent[":id"].$post({
           param: { id: requestId },
-          json: { approved },
+          json: scopes
+            ? { approved: true, scopes: [...scopes] }
+            : { approved: false },
         })
       ),
     onSuccess: ({ redirectTo }) => window.location.assign(redirectTo),
@@ -127,6 +237,17 @@ export function OidcConsentScreen() {
   );
 
   const nothingToGrant = consent.scopes.length === 0;
+
+  const chosen =
+    choice ??
+    consent.scopes.filter((scope) => scope.allowed).map((scope) => scope.id);
+
+  const choose = (ids: readonly string[], allowed: boolean) =>
+    setChoice(
+      allowed
+        ? [...new Set([...chosen, ...ids])]
+        : chosen.filter((id) => !ids.includes(id))
+    );
 
   return (
     <AuthShell>
@@ -196,12 +317,14 @@ export function OidcConsentScreen() {
       ) : (
         <>
           <p className="text-muted-foreground mt-6 mb-2 text-xs font-medium">
-            {consent.clientName} will be able to
+            Choose what {consent.clientName} may do
           </p>
-          <div aria-label="Requested permissions">
-            <ScopeList scopes={consent.scopes} />
-          </div>
-          {consent.scopes.some((scope) => scope.id === ACCESS_SCOPE) ? (
+          <ScopeChooser
+            scopes={consent.scopes}
+            chosen={chosen}
+            onChange={choose}
+          />
+          {chosen.includes(ACCESS_SCOPE) ? (
             <AccessWarning clientName={consent.clientName} />
           ) : null}
         </>
@@ -235,7 +358,7 @@ export function OidcConsentScreen() {
           variant="outline"
           size="lg"
           disabled={decision.isPending}
-          onClick={() => decision.mutate(false)}
+          onClick={() => decision.mutate(null)}
         >
           Back to the app
         </Button>
@@ -246,15 +369,15 @@ export function OidcConsentScreen() {
             variant="outline"
             size="lg"
             disabled={decision.isPending}
-            onClick={() => decision.mutate(false)}
+            onClick={() => decision.mutate(null)}
           >
             Deny
           </Button>
           <Button
             className={authAction}
             size="lg"
-            disabled={decision.isPending}
-            onClick={() => decision.mutate(true)}
+            disabled={decision.isPending || !chosen.length}
+            onClick={() => decision.mutate(chosen)}
           >
             {decision.isPending ? (
               <LoaderCircle className="animate-spin" />

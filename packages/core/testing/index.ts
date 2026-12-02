@@ -27,6 +27,7 @@ export {
 } from "./internet";
 
 export {
+  approveConsent,
   MCP_TEST_ORIGIN,
   MCP_TEST_REDIRECT,
   mcpAccessToken,
