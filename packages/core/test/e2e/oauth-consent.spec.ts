@@ -101,7 +101,7 @@ test("the consent screen lists each scope by area, administration off", async ({
   await expect(page).toHaveURL(/127\.0\.0\.1:33418\/callback\?code=/u);
 });
 
-test("a section's checkbox allows or clears all of it, and Allow needs one", async ({
+test("a section's checkbox allows or clears all of it, and Allow needs a workspace permission", async ({
   page,
 }) => {
   await signIn(page);
@@ -118,8 +118,13 @@ test("a section's checkbox allows or clears all of it, and Allow needs one", asy
   });
 
   await expect(allow).toBeEnabled();
-  await profile.click();
+
+  // Staying connected alone gives the app nothing to work with.
   await people.click();
+  await expect(profile).toBeChecked();
+  await expect(allow).toBeDisabled();
+
+  await profile.click();
   await expect(profile).not.toBeChecked();
   await expect(people).not.toBeChecked();
   await expect(page.getByRole("button", { name: /People/u })).toContainText(

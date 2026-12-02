@@ -71,6 +71,22 @@ export function isPrivilegedScope(scope: string) {
 }
 
 /**
+ * Whether allowing `chosen` of the `offered` scopes gives an app something to
+ * work with: at least one besides signing in (`openid`) and staying
+ * connected (`offline_access`), when it was offered one.
+ */
+export function allowsEnough(
+  offered: readonly string[],
+  chosen: readonly string[]
+) {
+  const useful = offered.filter(
+    (scope) => scope !== "openid" && scope !== "offline_access"
+  );
+
+  return !useful.length || chosen.some((scope) => useful.includes(scope));
+}
+
+/**
  * Core's scope groups, with what each is called where people read it.
  * Modules add theirs (`WorkspaceModule.oauthScopes`), listed after Your
  * profile.

@@ -18,6 +18,9 @@ const redirectUri = "https://rp.example.test/callback";
 let cookie = "";
 let clientId = "";
 
+/** The refresh token the first approval's tokens last rotated to. */
+let refreshToken = "";
+
 const consentView = z.object({
   request: z.object({
     scopes: z.array(
@@ -32,6 +35,7 @@ const consentView = z.object({
 });
 
 const tokenResponse = z.object({
+  access_token: z.string(),
   scope: z.string(),
   refresh_token: z.string().optional(),
 });
@@ -113,6 +117,41 @@ async function token(body: Record<string, string>) {
   expect(response.status).toBe(200);
 
   return tokenResponse.parse(await response.json());
+}
+
+/**
+ * Whether an access token still reads userinfo, and what a refresh token
+ * rotates to: null when it no longer refreshes.
+ */
+async function stillValid(tokens: { refresh: string; access: string }) {
+  const [refreshed, userinfo] = await Promise.all([
+    worker.fetch(
+      new Request(`${origin}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: clientId,
+          grant_type: "refresh_token",
+          refresh_token: tokens.refresh,
+        }),
+      })
+    ),
+    worker.fetch(
+      new Request(`${origin}/oauth/userinfo`, {
+        headers: { authorization: `Bearer ${tokens.access}` },
+      })
+    ),
+  ]);
+
+  await userinfo.body?.cancel();
+
+  return {
+    access: userinfo.status === 200,
+    refresh:
+      refreshed.status === 200
+        ? (tokenResponse.parse(await refreshed.json()).refresh_token ?? null)
+        : null,
+  };
 }
 
 const exchange = (callback: URL, verifier: string) =>
@@ -231,22 +270,44 @@ describe("choosing what an app gets", () => {
     });
 
     expect(sorted(refreshed.scope)).toEqual(sorted(tokens.scope));
+    refreshToken = required(refreshed.refresh_token, "refreshing rotates");
     expect(await grant()).toEqual({
       scopes: ["offline_access", "openid", "people.read", "profile"],
       declined: ["admin.teams", "email"],
     });
   });
 
-  it("refuses to allow what the app did not ask for", async () => {
-    const { consent } = await authorize("openid groups");
+  it("refuses, before using the request, an answer the screen cannot give", async () => {
+    const { consent } = await authorize("openid groups offline_access");
+    const requestId = required(consent, "consent is asked");
 
-    const back = await allow(required(consent, "consent is asked"), [
-      "groups",
-      "people.read",
-    ]);
+    for (const scopes of [
+      // Not asked for.
+      ["groups", "people.read"],
+      // Nothing besides signing in and staying connected.
+      ["openid", "offline_access"],
+    ]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one answer at a time
+      const refused = await approveConsent(cookie, requestId, { scopes });
 
-    expect(back.searchParams.get("error")).toBe("invalid_scope");
-    expect(back.searchParams.get("code")).toBeNull();
+      expect(refused.status, scopes.join(" ")).toBe(400);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      expect(await refused.json()).toMatchObject({
+        error: { code: "invalid_scope" },
+      });
+    }
+
+    // The request is still there to deny.
+    const denied = await worker.fetch(
+      new Request(`${origin}/api/oidc/consent/${requestId}`, {
+        method: "POST",
+        headers: { cookie, origin, "content-type": "application/json" },
+        body: JSON.stringify({ approved: false }),
+      })
+    );
+
+    expect(denied.status).toBe(200);
+    await denied.body?.cancel();
   });
 
   it("asks again only for what was never answered, as answered before", async () => {
@@ -262,9 +323,28 @@ describe("choosing what an app gets", () => {
       prompt: "consent",
     });
 
-    expect(
-      (await shown(required(forced.consent, "prompt=consent asks"))).allowed
-    ).toEqual({ openid: true, profile: true, email: false });
+    const forcedId = required(forced.consent, "prompt=consent asks");
+
+    expect((await shown(forcedId)).allowed).toEqual({
+      openid: true,
+      profile: true,
+      email: false,
+    });
+
+    // Allowing more keeps the tokens the app has.
+    await allow(forcedId, ["profile", "email"]);
+
+    const kept = await stillValid({
+      refresh: refreshToken,
+      access: tokens.access_token,
+    });
+
+    expect(kept.access).toBe(true);
+
+    const held = {
+      refresh: required(kept.refresh, "the refresh token still works"),
+      access: tokens.access_token,
+    };
 
     // A scope never asked before is asked, and marked new.
     const silent = await authorize("openid profile email groups", {
@@ -277,12 +357,14 @@ describe("choosing what an app gets", () => {
     const requestId = required(widened.consent, "a new scope asks");
 
     expect(await shown(requestId)).toMatchObject({
-      allowed: { openid: true, profile: true, email: false, groups: true },
+      allowed: { openid: true, profile: true, email: true, groups: true },
       isNew: ["groups"],
     });
 
-    // Changing an answer moves the scope between granted and declined.
+    // Taking profile back ends the app's tokens; the answer moves the scope
+    // from granted to declined.
     await allow(requestId, ["email"]);
+    expect(await stillValid(held)).toEqual({ refresh: null, access: false });
     expect(await grant()).toEqual({
       scopes: ["email", "offline_access", "openid", "people.read"],
       declined: ["admin.teams", "groups", "profile"],

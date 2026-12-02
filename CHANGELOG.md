@@ -14,6 +14,10 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   starts unchecked. Asked again, the screen starts from your earlier answers
   and marks what the app never asked for before as **New**; an app asking
   only for what you already answered goes straight back.
+- Unchecking a permission an app already had ends its tokens, so it signs in
+  again with less. Allowing more keeps them.
+- **Allow** needs at least one permission besides signing in and staying
+  connected, when the app asks for one.
 
 ## 0.6.2 — 2026-12-02
 

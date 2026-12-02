@@ -10,7 +10,7 @@ import { useState } from "react";
 import { useParams } from "react-router";
 import { toast } from "sonner";
 
-import { ACCESS_SCOPE, groupScopes } from "../../shared/oidc";
+import { ACCESS_SCOPE, allowsEnough, groupScopes } from "../../shared/oidc";
 import type { ScopeInfo } from "../../shared/oidc";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -376,7 +376,13 @@ export function OidcConsentScreen() {
           <Button
             className={authAction}
             size="lg"
-            disabled={decision.isPending || !chosen.length}
+            disabled={
+              decision.isPending ||
+              !allowsEnough(
+                consent.scopes.map((scope) => scope.id),
+                chosen
+              )
+            }
             onClick={() => decision.mutate(chosen)}
           >
             {decision.isPending ? (

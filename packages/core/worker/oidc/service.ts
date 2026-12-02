@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm";
 
 import { required } from "../../shared/invariant";
+import { allowsEnough } from "../../shared/oidc";
 import { avatarUrl } from "../auth/avatar";
 import type { Database } from "../db/client";
 import type { OidcAuditDetail } from "../db/json";
@@ -258,6 +259,10 @@ export async function finishAuthorizationRequest(
     allowed: string[] | null;
   }
 ) {
+  if (input.allowed) {
+    await assertChoice(db, { ...input, allowed: input.allowed });
+  }
+
   const [request] = await db
     .delete(oidcAuthorizationRequests)
     .where(
@@ -325,6 +330,46 @@ export async function finishAuthorizationRequest(
 }
 
 /**
+ * Refuses, before the request is used, an answer the consent screen cannot
+ * give: a scope the app did not ask for, or none it can work with
+ * (`allowsEnough`) of those the person may grant.
+ */
+async function assertChoice(
+  db: Database,
+  input: { requestId: string; userId: string; allowed: string[] }
+) {
+  const [request] = await db
+    .select({ scopes: oidcAuthorizationRequests.scopes })
+    .from(oidcAuthorizationRequests)
+    .where(
+      and(
+        eq(oidcAuthorizationRequests.id, input.requestId),
+        eq(oidcAuthorizationRequests.userId, input.userId)
+      )
+    )
+    .limit(1);
+
+  // A missing request is refused as such when it is used.
+  if (!request) return;
+
+  if (input.allowed.some((scope) => !request.scopes.includes(scope))) {
+    throw new OidcError(
+      "invalid_scope",
+      "Only scopes the app asked for can be allowed"
+    );
+  }
+
+  const offered = await grantableScopes(db, input.userId, request.scopes);
+
+  if (!allowsEnough(offered, input.allowed)) {
+    throw new OidcError(
+      "invalid_scope",
+      "Allow at least one permission besides signing in and staying connected"
+    );
+  }
+}
+
+/**
  * An approved request's consent and code, once its app is known to take the
  * answer. The person allowed `allowed` of the scopes it asked for, and
  * declined the rest; `openid` is not a choice. The grant remembers both, on
@@ -346,13 +391,6 @@ async function approveAuthorizationRequest(
   await assertUserCanUseClient(db, client, request.userId);
 
   const requested = clientRules(client).requestedScopes(request.scopes);
-
-  if (allowed.some((scope) => !requested.includes(scope))) {
-    throw new OidcError(
-      "invalid_scope",
-      "Only scopes the app asked for can be allowed"
-    );
-  }
 
   // What the person may not grant was shown to them as unavailable, and is left out.
   const available = await grantableScopes(db, request.userId, requested);
@@ -378,6 +416,35 @@ async function approveAuthorizationRequest(
       ...scopes,
     ]),
   ];
+
+  // Taking back what the app held ends its tokens, so the narrower set
+  // applies at once; the app signs in again for it.
+  const narrowed = existingGrant?.scopes.some((scope) =>
+    declined.includes(scope)
+  );
+
+  if (narrowed) {
+    await db.batch([
+      db
+        .update(oidcRefreshTokens)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(oidcRefreshTokens.clientId, request.clientId),
+            eq(oidcRefreshTokens.userId, request.userId),
+            isNull(oidcRefreshTokens.revokedAt)
+          )
+        ),
+      db
+        .delete(oidcAccessTokens)
+        .where(
+          and(
+            eq(oidcAccessTokens.clientId, request.clientId),
+            eq(oidcAccessTokens.userId, request.userId)
+          )
+        ),
+    ]);
+  }
 
   const declinedScopes = [
     ...new Set([
