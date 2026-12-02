@@ -118,7 +118,9 @@ bun run update
 It moves `@open-workspace/core` and `email` to the latest release, with the
 Alchemy and Effect versions that release needs, installs them and deploys.
 Read the release's upgrade notes first; **Administration** shows them when an
-update is available. Add `--no-deploy` to deploy later yourself.
+update is available. Add `--no-deploy` to deploy later yourself. If the
+install or the deploy fails, fix the cause and run it again: it installs and
+deploys the same release.
 
 A project created before 0.5.2 has no `update` script yet. Run
 `bunx @open-workspace/create@latest update` once; it adds the script.

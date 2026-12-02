@@ -84,7 +84,8 @@ export type UpdateDeps = {
 const usage = `Usage: bunx @open-workspace/create update [--no-deploy]   (or bun run update), in your workspace's project
 
 Moves @open-workspace/core and email to the latest release, with the Alchemy
-and Effect versions it needs, installs them and deploys.`;
+and Effect versions it needs, installs them and deploys. Run again after a
+failed install or deploy, it installs and deploys the same versions again.`;
 
 /**
  * `bunx @open-workspace/create update`, run in a deployment project. Returns
@@ -123,21 +124,23 @@ export async function main(
   const latest = await deps.latest();
   const updated = updatedManifest(text, latest);
 
-  if (!updated.changes.length) {
-    if (updated.addsScript) writeFileSync(path, updated.text);
+  if (updated.changes.length) {
+    for (const change of updated.changes) {
+      deps.log(`${change.name} ${change.from} → ${change.to}`);
+    }
+
+    deps.log(
+      `What changed: https://github.com/iivankin/openworkspace/releases/tag/v${latest.version}`
+    );
+  } else {
+    // Installed and deployed again all the same: an earlier run may have
+    // moved package.json and then failed to install or deploy.
     deps.log(`Already on OpenWorkspace ${latest.version}.`);
-
-    return 0;
   }
 
-  for (const change of updated.changes) {
-    deps.log(`${change.name} ${change.from} → ${change.to}`);
+  if (updated.changes.length || updated.addsScript) {
+    writeFileSync(path, updated.text);
   }
-
-  deps.log(
-    `What changed: https://github.com/iivankin/openworkspace/releases/tag/v${latest.version}`
-  );
-  writeFileSync(path, updated.text);
 
   if (!(await deps.run([process.execPath, "install"]))) return 1;
 

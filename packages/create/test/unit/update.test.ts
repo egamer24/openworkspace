@@ -130,6 +130,16 @@ describe("bunx @open-workspace/create update", () => {
     expect(noDeploy.ran).toEqual([["install"]]);
   });
 
+  it("finishes on a second run what a failed one started", async () => {
+    const dir = inProject(project);
+
+    expect(await main([], dir, deps([true, false]).deps)).toBe(1);
+
+    const again = deps();
+    expect(await main([], dir, again.deps)).toBe(0);
+    expect(again.ran).toEqual([["install"], ["run", "deploy"]]);
+  });
+
   it("does nothing outside an OpenWorkspace project", async () => {
     const run = deps();
 
