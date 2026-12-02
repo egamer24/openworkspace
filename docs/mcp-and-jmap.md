@@ -19,6 +19,11 @@ mailbox, the app loses it too.
 
 **Settings → MCP** shows ready-made setups for common clients.
 
+A client identifies itself with a metadata document at its own URL, as
+Claude Code and ChatGPT do, or registers itself. A client whose document
+names `private_key_jwt` signs its token requests with the keys the document
+lists.
+
 Agents can read, send, reply to and organize mail, including attachments. With
 an `admin.*` scope, they can also use the administration tools that match your
 own permissions.

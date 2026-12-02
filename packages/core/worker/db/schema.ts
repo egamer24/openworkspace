@@ -20,6 +20,7 @@ import type { WorkspacePermission } from "../../shared/workspace";
 import type { JsonObject } from "../lib/json";
 import type {
   ChallengePayload,
+  ClientAssertionKeys,
   OidcAuditDetail,
   WebhookEventSource,
 } from "./json";
@@ -446,6 +447,14 @@ export const oidcClients = sqliteTable(
     /** When a metadata-document client's document was last fetched. */
     metadataFetchedAt: integer("metadata_fetched_at", { mode: "timestamp_ms" }),
     /**
+     * A metadata-document client that authenticates with a signed JWT
+     * (`private_key_jwt`): the keys its document names, as last fetched.
+     * Null for a public client.
+     */
+    assertionKeys: text("assertion_keys", {
+      mode: "json",
+    }).$type<ClientAssertionKeys>(),
+    /**
      * Whether authorization requests must carry PKCE (S256). On for every new
      * client; turned off only for apps that cannot send it.
      */
@@ -808,6 +817,25 @@ export const oidcAuthorizationRequests = sqliteTable(
     index("oidc_authorization_requests_expiry_idx").on(table.expiresAt),
     index("oidc_authorization_requests_user_idx").on(table.userId),
     index("oidc_authorization_requests_status_idx").on(table.status),
+  ]
+);
+
+/**
+ * The `jti` of each client assertion an app signed in with
+ * (`private_key_jwt`), kept until it expires so it is used once.
+ */
+export const oidcClientAssertions = sqliteTable(
+  "oidc_client_assertions",
+  {
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oidcClients.id, { onDelete: "cascade" }),
+    jti: text("jti").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.clientId, table.jti] }),
+    index("oidc_client_assertions_expires_idx").on(table.expiresAt),
   ]
 );
 

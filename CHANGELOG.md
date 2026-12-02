@@ -5,6 +5,15 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Fixed
+
+- ChatGPT can connect to the MCP server: apps whose metadata document signs
+  token requests with a key (`private_key_jwt`) are accepted.
+- A refused sign-in from an AI app no longer makes the browser ask for a user
+  name and password.
+
 ## 0.6.4 — 2026-12-02
 
 ### Added

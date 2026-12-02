@@ -456,6 +456,7 @@ describe("optional PKCE and client_secret_post", () => {
     expect(discovery.token_endpoint_auth_methods_supported).toEqual([
       "client_secret_basic",
       "client_secret_post",
+      "private_key_jwt",
       "none",
     ]);
   });

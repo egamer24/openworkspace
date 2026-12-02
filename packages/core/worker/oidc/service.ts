@@ -22,6 +22,7 @@ import {
   teams,
   mailboxes,
   oidcAccessTokens,
+  oidcClientAssertions,
   oidcAuditEvents,
   oidcAuthorizationCodes,
   oidcAuthorizationRequests,
@@ -1484,6 +1485,9 @@ export async function cleanupExpiredOidcArtifacts(db: Database) {
       ),
     db.delete(oidcAccessTokens).where(lte(oidcAccessTokens.expiresAt, now)),
     db.delete(oidcRefreshTokens).where(lte(oidcRefreshTokens.expiresAt, now)),
+    db
+      .delete(oidcClientAssertions)
+      .where(lte(oidcClientAssertions.expiresAt, now)),
     // Self-registered clients nobody authorized within a day are abandoned
     // registrations (or spam); everything they own cascades with them.
     db.delete(oidcClients).where(

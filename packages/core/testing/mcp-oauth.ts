@@ -84,7 +84,13 @@ export async function approveConsent(
  */
 export async function mcpAccessToken(
   cookie: string,
-  options: { clientId?: string; scope?: string; resource?: string } = {}
+  options: {
+    clientId?: string;
+    scope?: string;
+    resource?: string;
+    /** Form fields that authenticate the client at the token endpoint, e.g. a client assertion. */
+    clientAuth?: () => Promise<Record<string, string>>;
+  } = {}
 ) {
   const clientId = options.clientId ?? (await registerMcpClient()).client_id;
   const pkce = await pkcePair();
@@ -141,6 +147,7 @@ export async function mcpAccessToken(
         code_verifier: pkce.verifier,
         client_id: clientId,
         resource: options.resource ?? `${MCP_TEST_ORIGIN}/mcp`,
+        ...(await options.clientAuth?.()),
       }),
     })
   );

@@ -16,6 +16,12 @@ import { clientAddress, overRateLimit } from "../lib/rate-limit";
 import type { RateLimitBinding } from "../lib/rate-limit";
 import { zValidator } from "../lib/validator";
 import {
+  assertionIssuer,
+  CLIENT_ASSERTION_TYPE,
+  verifyClientAssertion,
+  withSwitchedAuthentication,
+} from "./client-assertion";
+import {
   clientRules,
   parseResource,
   registersRedirect,
@@ -27,6 +33,7 @@ import { OidcError, oidcError } from "./errors";
 import { claimsFromIdTokenHint, oidcIssuer, publicJwks } from "./keys";
 import {
   assertSelfRegistrationAllowed,
+  CLIENT_ASSERTION_ALGS,
   isMetadataDocumentClientId,
   moduleResourceMetadata,
   protectedResourceMetadata,
@@ -91,7 +98,12 @@ const oauthErrorResponse: ErrorHandler<AppEnv> = (error, c) => {
   const normalized = oidcError(error);
   noStore(c);
 
-  if (normalized.code === "invalid_client") {
+  // RFC 6749 section 5.2: only a client that authenticated with HTTP Basic
+  // is challenged; anywhere else a browser would ask for a password.
+  if (
+    normalized.code === "invalid_client" &&
+    c.req.header("authorization")?.startsWith("Basic ")
+  ) {
     c.header("www-authenticate", 'Basic realm="OIDC token endpoint"');
   }
 
@@ -274,6 +286,8 @@ const formText = z.string().optional().catch(undefined);
 const oauthFormSchema = z.object({
   client_id: formText,
   client_secret: formText,
+  client_assertion_type: formText,
+  client_assertion: formText,
   grant_type: formText,
   code: formText,
   redirect_uri: formText,
@@ -285,12 +299,36 @@ const oauthFormSchema = z.object({
 
 type OAuthForm = z.infer<typeof oauthFormSchema>;
 
+/**
+ * The client a token or revocation request comes from, authenticated as it
+ * registered: a secret (HTTP Basic or in the form), a signed assertion
+ * (`private_key_jwt`, for metadata-document clients whose document says
+ * so; `audiences` are what it may be addressed to), or nothing for a
+ * public client.
+ */
 async function authenticateClient(
   db: Database,
   request: Request,
-  body: Pick<OAuthForm, "client_id" | "client_secret">
+  body: Pick<
+    OAuthForm,
+    "client_id" | "client_secret" | "client_assertion_type" | "client_assertion"
+  >,
+  audiences: string[]
 ) {
-  let clientId = body.client_id;
+  const assertion =
+    body.client_assertion_type === undefined &&
+    body.client_assertion === undefined
+      ? null
+      : body.client_assertion_type === CLIENT_ASSERTION_TYPE &&
+          body.client_assertion
+        ? body.client_assertion
+        : failedClientAuthentication();
+
+  // RFC 7523 section 3: the assertion names its client when the form does not.
+  let clientId =
+    body.client_id ??
+    (assertion ? assertionIssuer(assertion) : null) ??
+    undefined;
 
   // client_secret_post sends the secret in the form body.
   let secret = body.client_secret;
@@ -343,6 +381,25 @@ async function authenticateClient(
     throw new OidcError("invalid_client", "Client authentication failed", 401);
   }
 
+  client = await withSwitchedAuthentication(db, client, Boolean(assertion));
+
+  if (client.assertionKeys) {
+    if (!assertion || secret !== undefined || authorization) {
+      failedClientAuthentication();
+    }
+
+    await verifyClientAssertion(
+      db,
+      { ...client, assertionKeys: client.assertionKeys },
+      assertion,
+      audiences
+    );
+
+    return client;
+  }
+
+  if (assertion) failedClientAuthentication();
+
   if (client.clientType === "confidential") {
     if (!secret || !client.secretHash) {
       throw new OidcError(
@@ -370,6 +427,22 @@ async function authenticateClient(
   }
 
   return client;
+}
+
+function failedClientAuthentication(): never {
+  throw new OidcError("invalid_client", "Client authentication failed", 401);
+}
+
+/** What a client may address its assertion to: this endpoint, the token endpoint or the issuer. */
+function assertionAudiences(c: Context<AppEnv>) {
+  const issuer = oidcIssuer(c.env);
+  const here = new URL(c.req.url);
+
+  return [
+    endpoint(issuer, OIDC_ISSUER_PATHS.token),
+    issuer,
+    `${here.origin}${here.pathname}`,
+  ];
 }
 
 function constantTimeEqual(left: string, right: string) {
@@ -428,7 +501,11 @@ function authorizationServerMetadata(issuer: string) {
     token_endpoint_auth_methods_supported: [
       "client_secret_basic",
       "client_secret_post",
+      "private_key_jwt",
       "none",
+    ],
+    token_endpoint_auth_signing_alg_values_supported: [
+      ...CLIENT_ASSERTION_ALGS,
     ],
     code_challenge_methods_supported: ["S256"],
     // MCP clients identify themselves with a metadata document URL, or register.
@@ -735,9 +812,17 @@ export const oidcRoutes = new Hono<AppEnv>()
       binding: "RATE_LIMIT_60",
       message: "Too many token requests",
     });
+
     const body = oauthFormSchema.parse(await c.req.parseBody());
     const db = createDb(c.env.DB);
-    const client = await authenticateClient(db, c.req.raw, body);
+
+    const client = await authenticateClient(
+      db,
+      c.req.raw,
+      body,
+      assertionAudiences(c)
+    );
+
     allowClientOrigin(c, client);
     await enforceRateLimit(c, {
       action: "oidc-token-client",
@@ -855,9 +940,17 @@ export const oidcRoutes = new Hono<AppEnv>()
       binding: "RATE_LIMIT_60",
       message: "Too many revocation requests",
     });
+
     const body = oauthFormSchema.parse(await c.req.parseBody());
     const db = createDb(c.env.DB);
-    const client = await authenticateClient(db, c.req.raw, body);
+
+    const client = await authenticateClient(
+      db,
+      c.req.raw,
+      body,
+      assertionAudiences(c)
+    );
+
     allowClientOrigin(c, client);
     await enforceRateLimit(c, {
       action: "oidc-revoke-client",

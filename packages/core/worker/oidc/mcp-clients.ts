@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { isAllowedOidcRedirectUri } from "../../shared/sso-fields";
 import type { Database } from "../db/client";
+import type { ClientAssertionKeys } from "../db/json";
 import {
   oidcAccessTokens,
   oidcClients,
@@ -12,6 +13,8 @@ import {
 } from "../db/schema";
 import type { AppEnv, SessionUser } from "../env";
 import { createId } from "../lib/ids";
+import { jsonObjectSchema } from "../lib/json";
+import type { JsonObject } from "../lib/json";
 import { readBounded } from "../lib/stream";
 import { protectedResourceAt } from "../modules";
 import { mcpResourceUri, selfRegisteredScopes } from "./client-rules";
@@ -24,7 +27,7 @@ import {
 } from "./scopes";
 import { findEnabledClient, validAccessToken } from "./service";
 
-const METADATA_DOCUMENT_TTL_MS = 24 * 60 * 60 * 1000;
+export const METADATA_DOCUMENT_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** A cached document still serves while its host is briefly unreachable. */
 const METADATA_DOCUMENT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -339,82 +342,152 @@ function isIpLiteral(hostname: string) {
 /** The body, read until `maxBytes`; a longer one is cut off and refused. */
 async function readLimited(
   body: ReadableStream<Uint8Array> | null,
-  maxBytes: number
+  maxBytes: number,
+  what: string
 ) {
   const { bytes, complete } = await readBounded(body, maxBytes);
 
   if (!complete) {
-    throw new OidcError(
-      "invalid_client",
-      "The client metadata document is too large",
-      401
-    );
+    throw new OidcError("invalid_client", `${what} is too large`, 401);
   }
 
   return new TextDecoder().decode(bytes);
 }
 
-const metadataDocumentSchema = z.object({
-  client_id: z.string(),
-  client_name: clientNameSchema.optional(),
-  redirect_uris: redirectUrisSchema,
-  token_endpoint_auth_method: z.literal("none").optional(),
+/** The algorithms a client may sign its assertions with; never none or HMAC. */
+export const CLIENT_ASSERTION_ALGS = ["RS256", "PS256", "ES256"] as const;
+
+const jwksSchema = z.object({
+  keys: z.array(jsonObjectSchema).min(1).max(20),
 });
 
-async function fetchMetadataDocument(clientId: string) {
+/** What only signing clients use: a public client's document is read without it. */
+const KEY_FIELDS = new Set([
+  "token_endpoint_auth_signing_alg",
+  "jwks_uri",
+  "jwks",
+]);
+
+function withoutUnusedKeyFields(document: JsonObject) {
+  if ((document.token_endpoint_auth_method ?? "none") !== "none") {
+    return document;
+  }
+
+  return Object.fromEntries(
+    Object.entries(document).filter(([key]) => !KEY_FIELDS.has(key))
+  );
+}
+
+const metadataDocumentSchema = z
+  .object({
+    client_id: z.string(),
+    client_name: clientNameSchema.optional(),
+    redirect_uris: redirectUrisSchema,
+    token_endpoint_auth_method: z
+      .enum(["none", "private_key_jwt"])
+      .default("none"),
+    token_endpoint_auth_signing_alg: z.enum(CLIENT_ASSERTION_ALGS).optional(),
+    jwks_uri: z
+      .string()
+      .refine(
+        isMetadataDocumentClientId,
+        "jwks_uri must be an HTTPS URL with a path on a named host"
+      )
+      .optional(),
+    jwks: jwksSchema.optional(),
+  })
+  .refine(
+    (document) =>
+      document.token_endpoint_auth_method === "none" ||
+      Boolean(document.jwks_uri) !== Boolean(document.jwks),
+    {
+      message: "private_key_jwt needs either jwks_uri or jwks",
+      path: ["jwks_uri"],
+    }
+  );
+
+/**
+ * A JSON document a client publishes (its metadata, its keys): fetched
+ * without following redirects, within a time and size limit, and nothing
+ * about the other server's answer goes back to whoever named it.
+ */
+async function fetchClientJson(url: string, what: string) {
   let response: Response;
 
   try {
-    response = await fetch(clientId, {
+    response = await fetch(url, {
       headers: { accept: "application/json" },
       // Workers have no "error" mode; a redirect fails the status check below.
       redirect: "manual",
       signal: AbortSignal.timeout(METADATA_FETCH_TIMEOUT_MS),
     });
   } catch {
-    throw new OidcError(
-      "invalid_client",
-      "The client metadata document could not be fetched",
-      401
-    );
+    throw new OidcError("invalid_client", `${what} could not be fetched`, 401);
   }
 
   if (!response.ok) {
     await response.body?.cancel();
-    // Nothing about the other server's answer goes back to whoever named it.
-    throw new OidcError(
-      "invalid_client",
-      "The client metadata document could not be fetched",
-      401
-    );
+    throw new OidcError("invalid_client", `${what} could not be fetched`, 401);
   }
 
   const declared = Number(response.headers.get("content-length") ?? 0);
 
   if (declared > METADATA_DOCUMENT_MAX_BYTES) {
     await response.body?.cancel();
-    throw new OidcError(
-      "invalid_client",
-      "The client metadata document is too large",
-      401
-    );
+    throw new OidcError("invalid_client", `${what} is too large`, 401);
   }
 
   // Counted in bytes as they arrive, whatever the length header said.
-  const text = await readLimited(response.body, METADATA_DOCUMENT_MAX_BYTES);
-  let json: unknown;
+  const text = await readLimited(
+    response.body,
+    METADATA_DOCUMENT_MAX_BYTES,
+    what
+  );
 
   try {
-    json = JSON.parse(text);
+    const parsed: unknown = JSON.parse(text);
+
+    return parsed;
   } catch {
-    throw new OidcError(
-      "invalid_client",
-      "The client metadata document is not JSON",
-      401
-    );
+    throw new OidcError("invalid_client", `${what} is not JSON`, 401);
+  }
+}
+
+/** The keys a client publishes at its `jwks_uri`. */
+export async function fetchClientKeys(jwksUri: string) {
+  const parsed = jwksSchema.safeParse(
+    await fetchClientJson(jwksUri, "The client's keys")
+  );
+
+  if (!parsed.success) {
+    throw new OidcError("invalid_client", "The client's keys are invalid", 401);
   }
 
-  const parsed = metadataDocumentSchema.safeParse(json);
+  return parsed.data.keys;
+}
+
+/** How a document's client signs its assertions, its keys read; null for a public client. */
+async function assertionKeys(document: z.infer<typeof metadataDocumentSchema>) {
+  if (document.token_endpoint_auth_method === "none") return null;
+  const jwksUri = document.jwks_uri ?? null;
+
+  return {
+    alg: document.token_endpoint_auth_signing_alg ?? null,
+    jwksUri,
+    keys: jwksUri
+      ? await fetchClientKeys(jwksUri)
+      : (document.jwks?.keys ?? []),
+    fetchedAt: Date.now(),
+  } satisfies ClientAssertionKeys;
+}
+
+async function fetchMetadataDocument(clientId: string) {
+  const json = await fetchClientJson(clientId, "The client metadata document");
+  const object = jsonObjectSchema.safeParse(json);
+
+  const parsed = metadataDocumentSchema.safeParse(
+    object.success ? withoutUnusedKeyFields(object.data) : json
+  );
 
   if (!parsed.success) {
     const error = clientMetadataError(parsed.error);
@@ -436,7 +509,11 @@ async function fetchMetadataDocument(clientId: string) {
   return parsed.data;
 }
 
-async function resolveMetadataDocumentClient(db: Database, clientId: string) {
+async function resolveMetadataDocumentClient(
+  db: Database,
+  clientId: string,
+  options: { refetch?: boolean } = {}
+) {
   const [cached] = await db
     .select()
     .from(oidcClients)
@@ -459,7 +536,9 @@ async function resolveMetadataDocumentClient(db: Database, clientId: string) {
     ? Date.now() - cached.metadataFetchedAt.getTime()
     : Infinity;
 
-  if (cached && age < METADATA_DOCUMENT_TTL_MS) return cached;
+  if (cached && age < METADATA_DOCUMENT_TTL_MS && !options.refetch) {
+    return cached;
+  }
 
   let document: Awaited<ReturnType<typeof fetchMetadataDocument>>;
 
@@ -475,6 +554,7 @@ async function resolveMetadataDocumentClient(db: Database, clientId: string) {
   const values = {
     name: document.client_name ?? new URL(clientId).hostname,
     redirectUris: document.redirect_uris,
+    assertionKeys: await assertionKeys(document),
     metadataFetchedAt: now,
     updatedAt: now,
   };
@@ -504,6 +584,14 @@ async function resolveMetadataDocumentClient(db: Database, clientId: string) {
     .onConflictDoNothing();
 
   return findEnabledClient(db, clientId);
+}
+
+/**
+ * Reads a metadata-document client's document again now, for keys it may
+ * have rotated; the stored client while it can't be read.
+ */
+export function refetchMetadataDocumentClient(db: Database, clientId: string) {
+  return resolveMetadataDocumentClient(db, clientId, { refetch: true });
 }
 
 /** Looks up a client, fetching and caching it first when its ID is a metadata document URL. */
