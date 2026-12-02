@@ -116,7 +116,8 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 - A workspace deployed before this release needs one manual step, right
   before its first deploy of this release:
-  1. Update the project: `bunx @open-workspace/create@latest update`.
+  1. Update the project without deploying:
+     `bunx @open-workspace/create@latest update --no-deploy`.
   2. Find the workspace's D1 database name: `bunx wrangler d1 list`, or
      **D1** in the Cloudflare dashboard.
   3. Move mail's migration history to its own table:
@@ -133,7 +134,7 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
      Run it again for every other module with migrations, with `email`
      replaced by the module's name.
 
-  4. Deploy.
+  4. Deploy: `bun run deploy`.
 
   Skipping step 3 stops the deploy with `RewrittenMigrationHistoryError`,
   naming the `modules/email/…` migrations; nothing is changed, so run it and
