@@ -7,6 +7,14 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 ## Unreleased
 
+### Added
+
+- AI agents can subscribe to workspace events over MCP (the Events
+  extension): new mail, mail sent, and changes to people and addresses. They
+  poll, keep a stream open, or register a webhook, and resume from where they
+  left off for up to a week. See
+  [MCP and JMAP → Events](https://openworkspace.dev/docs/mcp-and-jmap#events).
+
 ### Fixed
 
 - On iOS, pulling down Settings or Administration no longer drags the whole

@@ -867,7 +867,10 @@ export const oidcRoutes = new Hono<AppEnv>()
     });
     const token = body.token ?? "";
 
-    if (token) await revokeToken(db, token, client.id);
+    if (token) {
+      await revokeToken(c.env, db, token, client.id);
+    }
+
     noStore(c);
 
     return c.body(null, 200);
@@ -1104,7 +1107,7 @@ export const oidcConsentRoutes = new Hono<AppEnv>()
 
       const redirectTo = withIssuer(
         c,
-        await finishAuthorizationRequest(createDb(c.env.DB), {
+        await finishAuthorizationRequest(c.env, createDb(c.env.DB), {
           requestId: c.req.param("id"),
           userId: c.get("user").id,
           allowed: body.approved ? body.scopes : null,

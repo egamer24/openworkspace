@@ -546,6 +546,7 @@ export async function authenticateAccessToken(
     clientId: token.clientId,
     familyId: token.familyId,
     tokenHash: token.tokenHash,
+    expiresAt: token.expiresAt,
     scopes: coveredScopes(token.user, token.scopes),
   };
 }

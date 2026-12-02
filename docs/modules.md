@@ -223,6 +223,27 @@ on: {
   run twice for one event, so use `event.id` to do the work once.
 - The Worker refuses to start if a module handles an event no module sends.
 
+`mcpEvents` offers the module's own events to MCP clients
+([Events](mcp-and-jmap.md#events)), each made with `mcpEvent`: the scope a
+client needs, the arguments a subscription may narrow it by, and the small
+payload it carries, built once from the event's webhook source.
+
+```ts
+mcpEvents: {
+  "invoice.paid": mcpEvent({
+    description: "An invoice was paid.",
+    scope: "billing.read",
+    arguments: z.object({ customer: z.string().optional() }),
+    payload: z.object({ invoiceId: z.string(), customer: z.string() }),
+    data: async (env, source) => invoiceSummary(env, source),
+    matches: (data, args) => !args.customer || data.customer === args.customer,
+  }),
+},
+```
+
+For a mailbox event, core adds a `mailboxes` argument and delivers only to
+people who can open the event's mailbox.
+
 ### Cron
 
 `scheduled(controller, env, ctx)` runs on core's hourly cron (`17 * * * *`).

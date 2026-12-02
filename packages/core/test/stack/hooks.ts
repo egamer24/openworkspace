@@ -18,6 +18,8 @@ import { startBackupRun } from "../../worker/backups/job.ts";
 import { createDb } from "../../worker/db/client.ts";
 import type { Database } from "../../worker/db/client.ts";
 import { mailboxes, scimConnections, users } from "../../worker/db/schema.ts";
+import { consumeMcpEvents } from "../../worker/events/queue.ts";
+import type { JsonObject } from "../../worker/lib/json.ts";
 import { installModules, workspaceModules } from "../../worker/modules.ts";
 import type { WorkspaceModule } from "../../worker/modules.ts";
 import {
@@ -470,6 +472,67 @@ const eventListener = {
     );
   },
   "modules.handledEvents": () => handledEvents.splice(0),
+  /**
+   * Runs the webhooks consumer, or the MCP events one for `event-*` jobs,
+   * on these jobs (with their attempt counts), recording the jobs they
+   * queue on either queue instead of sending them, so the live consumers
+   * never race the test: each message's outcome, and the jobs.
+   */
+  "webhooks.consume": async (
+    { env },
+    messages: { body: JsonObject; attempts?: number }[]
+  ) => {
+    const sent: unknown[] = [];
+    const noBacklog = { backlogCount: 0, backlogBytes: 0 };
+
+    const recorder: Env["WEBHOOKS"] & Env["MCP_EVENTS"] = {
+      metrics: () => Promise.resolve(noBacklog),
+      send: (body) => {
+        sent.push(body);
+
+        return Promise.resolve({ metadata: { metrics: noBacklog } });
+      },
+      sendBatch: (batch) => {
+        sent.push(...Array.from(batch, (message) => message.body));
+
+        return Promise.resolve({ metadata: { metrics: noBacklog } });
+      },
+    };
+
+    const outcomes = messages.map(() => ({ ack: false, retry: false }));
+    const recorded = { ...env, WEBHOOKS: recorder, MCP_EVENTS: recorder };
+
+    const batch = (eventJobs: boolean) =>
+      ({
+        queue: eventJobs ? "mcp-events" : "webhooks",
+        metadata: { metrics: noBacklog },
+        messages: messages.flatMap((message, index) =>
+          String(message.body.type).startsWith("event-") === eventJobs
+            ? [
+                {
+                  id: `msg_${index}`,
+                  timestamp: new Date(),
+                  body: message.body,
+                  attempts: message.attempts ?? 1,
+                  ack: () => {
+                    outcomes[index] = { ack: true, retry: false };
+                  },
+                  retry: () => {
+                    outcomes[index] = { ack: false, retry: true };
+                  },
+                },
+              ]
+            : []
+        ),
+        ackAll: () => {},
+        retryAll: () => {},
+      }) satisfies MessageBatch;
+
+    await consumeWebhooks(batch(false), recorded);
+    await consumeMcpEvents(batch(true), recorded);
+
+    return { outcomes, sent };
+  },
   /** Runs the webhooks consumer on a dispatch job; the jobs it queued. */
   "modules.dispatch": async ({ env }, job: WebhookDispatchJob) => {
     const sent: unknown[] = [];

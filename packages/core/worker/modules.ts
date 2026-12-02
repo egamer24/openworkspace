@@ -16,6 +16,7 @@ import type { SessionCompanion } from "./auth/session";
 import type { Database } from "./db/client";
 import type { ModuleWebhookSource } from "./db/json";
 import type { AppEnv } from "./env";
+import type { McpEventDefinition } from "./events/definition";
 import type { BatchStatement } from "./lib/batch";
 import type { AccountApiClient } from "./mcp/account-client";
 import { coreScopeIds } from "./oidc/scopes";
@@ -52,6 +53,11 @@ export type WorkspaceModule = {
    * the same declaration as its `ClientModule.webhookEvents`.
    */
   webhookEvents?: Record<string, WebhookEventDeclaration>;
+  /**
+   * Which of the module's `webhookEvents` MCP clients may subscribe to (the
+   * MCP Events extension), and how: made with `mcpEvent`.
+   */
+  mcpEvents?: Record<string, McpEventDefinition>;
   /**
    * Handlers for webhook events (core's, this module's or another's, e.g.
    * "email.received"), run from the webhook queue after the change is
@@ -445,6 +451,14 @@ export function installModules(modules: readonly WorkspaceModule[]) {
       }
 
       events.add(event);
+    }
+
+    for (const event of Object.keys(module.mcpEvents ?? {})) {
+      if (!Object.hasOwn(module.webhookEvents ?? {}, event)) {
+        throw new Error(
+          `Module ${module.name} offers ${event} to MCP clients, which it does not send`
+        );
+      }
     }
 
     for (const kind of Object.keys(module.webhookSources ?? {})) {

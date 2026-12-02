@@ -3,6 +3,8 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { McpToolRegistrar } from "../modules";
 import type { AccountApiClient } from "./account-client";
 import { registerAdminTools } from "./admin-tools";
+import { registerEvents } from "./events";
+import type { EventsContext } from "./events";
 import { scopedTools } from "./scoped-tools";
 
 export function createAccountMcpServer(input: {
@@ -14,6 +16,11 @@ export function createAccountMcpServer(input: {
   scopes: readonly string[];
   /** The installed modules' tools (`WorkspaceModule.mcpTools`), loaded. */
   moduleTools: readonly McpToolRegistrar[];
+  /**
+   * For the Events extension, which needs protocol revision 2026-07-28:
+   * left out for older clients.
+   */
+  events?: EventsContext;
 }) {
   const server = new McpServer(
     {
@@ -31,6 +38,8 @@ export function createAccountMcpServer(input: {
   }
 
   registerAdminTools(tool, input.api);
+
+  if (input.events) registerEvents(server, input.events);
 
   return server;
 }

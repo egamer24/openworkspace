@@ -43,6 +43,9 @@ export type WorkspaceServerEntry = {
 /** Core's runtime: `createWorkspace`. */
 const coreEntry = resolve(import.meta.dirname, "..", "worker", "index.ts");
 
+/** The Durable Object classes core's runtime exports, which core's bindings name. */
+export const coreClasses = { EVENT_HUB: "EventHub" } as const;
+
 /**
  * An import specifier for `entry`: absolute paths by their real location,
  * so a module the entry and a package both import is bundled once (module
@@ -83,9 +86,16 @@ export function workerEntrySource(props: {
   wrap?: WorkspaceServerEntry;
 }) {
   const classes = new Map<string, WorkspaceServerEntry>();
+  const core = new Set<string>(Object.values(coreClasses));
 
   for (const { name, server } of props.modules) {
     for (const className of server.classes ?? []) {
+      if (core.has(className)) {
+        throw new Error(
+          `Module ${name} exports ${className}, which core exports`
+        );
+      }
+
       if (classes.has(className)) {
         throw new Error(
           `Module ${name} exports ${className}, which another module exports`
@@ -130,6 +140,7 @@ export function workerEntrySource(props: {
     "// The workspace's Worker entry, written by OpenWorkspace on every deploy",
     "// from alchemy.run.ts. Do not edit; it is replaced.",
     `import { createWorkspace } from ${specifier(coreEntry)};`,
+    `export { ${[...core].join(", ")} } from ${specifier(coreEntry)};`,
     ...props.modules.map(({ server }, index) =>
       importLine(server, `module${index}`)
     ),

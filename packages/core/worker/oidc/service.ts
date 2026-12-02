@@ -1,3 +1,4 @@
+import { waitUntil } from "cloudflare:workers";
 import {
   and,
   eq,
@@ -32,6 +33,7 @@ import {
   users,
 } from "../db/schema";
 import type { AppEnv } from "../env";
+import { pokeEventAccess } from "../events/hub";
 import { hashToken, randomToken } from "../lib/crypto";
 import { createId } from "../lib/ids";
 import { groupValues } from "../sso/access";
@@ -251,6 +253,7 @@ export async function getAuthorizationRequest(
 }
 
 export async function finishAuthorizationRequest(
+  env: Env,
   db: Database,
   input: {
     requestId: string;
@@ -312,6 +315,7 @@ export async function finishAuthorizationRequest(
   // for an answer that never comes.
   try {
     return await approveAuthorizationRequest(
+      env,
       db,
       client,
       { ...request, userId: input.userId },
@@ -376,6 +380,7 @@ async function assertChoice(
  * top of what they answered before.
  */
 async function approveAuthorizationRequest(
+  env: Env,
   db: Database,
   client: OidcClient,
   request: typeof oidcAuthorizationRequests.$inferSelect & { userId: string },
@@ -469,6 +474,9 @@ async function approveAuthorizationRequest(
       target: [oidcGrants.clientId, oidcGrants.userId],
       set: { scopes: grantedScopes, declinedScopes, updatedAt: now },
     });
+
+  // Its open event streams may have lost what they listen to.
+  if (narrowed) waitUntil(pokeEventAccess(env));
 
   const redirectTo = await issueAuthorizationCode(db, {
     ...request,
@@ -673,7 +681,7 @@ export async function exchangeAuthorizationCode(
   }
 
   if (authorizationCode.usedAt) {
-    await revokeAuthorizationCodeIssuance(db, authorizationCode);
+    await revokeAuthorizationCodeIssuance(env, db, authorizationCode);
     throw new OidcError("invalid_grant", "Authorization code was already used");
   }
 
@@ -773,7 +781,7 @@ export async function exchangeAuthorizationCode(
       .limit(1);
 
     if (current?.usedAt) {
-      await revokeAuthorizationCodeIssuance(db, current);
+      await revokeAuthorizationCodeIssuance(env, db, current);
       throw new OidcError(
         "invalid_grant",
         "Authorization code was already used"
@@ -1128,6 +1136,7 @@ function conditionalTokenInsert(
 }
 
 async function revokeAuthorizationCodeIssuance(
+  env: Env,
   db: Database,
   code: {
     clientId: string;
@@ -1136,7 +1145,7 @@ async function revokeAuthorizationCodeIssuance(
   }
 ) {
   if (code.issuedRefreshFamilyId) {
-    await revokeTokenFamily(db, code.issuedRefreshFamilyId);
+    await revokeTokenFamily(env, db, code.issuedRefreshFamilyId);
 
     return;
   }
@@ -1150,10 +1159,12 @@ async function revokeAuthorizationCodeIssuance(
           eq(oidcAccessTokens.clientId, code.clientId)
         )
       );
+    waitUntil(pokeEventAccess(env));
   }
 }
 
-async function revokeTokenFamily(db: Database, familyId: string) {
+/** Revokes a token family; an event stream opened with one of its tokens ends now. */
+async function revokeTokenFamily(env: Env, db: Database, familyId: string) {
   await db.batch([
     db
       .update(oidcRefreshTokens)
@@ -1161,6 +1172,7 @@ async function revokeTokenFamily(db: Database, familyId: string) {
       .where(eq(oidcRefreshTokens.familyId, familyId)),
     db.delete(oidcAccessTokens).where(eq(oidcAccessTokens.familyId, familyId)),
   ]);
+  waitUntil(pokeEventAccess(env));
 }
 
 async function recordTokenUsage(
@@ -1219,7 +1231,7 @@ export async function exchangeRefreshToken(
   }
 
   if (stored.usedAt || stored.revokedAt) {
-    await revokeTokenFamily(db, stored.familyId);
+    await revokeTokenFamily(env, db, stored.familyId);
     throw new OidcError("invalid_grant", "Refresh token reuse was detected");
   }
 
@@ -1290,7 +1302,7 @@ export async function exchangeRefreshToken(
       throw new OidcError("invalid_grant", "Refresh token is expired");
     }
 
-    await revokeTokenFamily(db, current.familyId);
+    await revokeTokenFamily(env, db, current.familyId);
     throw new OidcError("invalid_grant", "Refresh token was already used");
   }
 
@@ -1324,6 +1336,7 @@ export async function validAccessToken(
       familyId: oidcAccessTokens.familyId,
       scopes: oidcAccessTokens.scopes,
       resource: oidcAccessTokens.resource,
+      expiresAt: oidcAccessTokens.expiresAt,
       user: {
         id: users.id,
         name: users.name,
@@ -1356,6 +1369,22 @@ export async function validAccessToken(
   }
 }
 
+/** Whether the access token with this hash is still unexpired and not revoked. */
+export async function accessTokenLive(db: Database, tokenHash: string) {
+  const [token] = await db
+    .select({ tokenHash: oidcAccessTokens.tokenHash })
+    .from(oidcAccessTokens)
+    .where(
+      and(
+        eq(oidcAccessTokens.tokenHash, tokenHash),
+        gt(oidcAccessTokens.expiresAt, new Date())
+      )
+    )
+    .limit(1);
+
+  return Boolean(token);
+}
+
 /** OIDC UserInfo: the claims an access token for the person's identity (`openid`) reads. */
 export async function userInfoForAccessToken(
   db: Database,
@@ -1386,6 +1415,7 @@ export async function userInfoForAccessToken(
 }
 
 export async function revokeToken(
+  env: Env,
   db: Database,
   rawToken: string,
   clientId: string
@@ -1407,7 +1437,7 @@ export async function revokeToken(
     .limit(1);
 
   if (refresh) {
-    await revokeTokenFamily(db, refresh.familyId);
+    await revokeTokenFamily(env, db, refresh.familyId);
   } else {
     await db
       .delete(oidcAccessTokens)
@@ -1417,6 +1447,8 @@ export async function revokeToken(
           eq(oidcAccessTokens.clientId, clientId)
         )
       );
+    // An event stream opened with it ends now.
+    waitUntil(pokeEventAccess(env));
   }
 
   await insertOidcAudit(db, {

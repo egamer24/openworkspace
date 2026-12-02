@@ -5,6 +5,8 @@ import { createDb } from "../db/client";
 import { webhookSourceSchema } from "../db/json";
 import type { WebhookEventSource } from "../db/json";
 import { webhookDeliveries, webhookEndpoints } from "../db/schema";
+import { offeredEvent } from "../events/catalog";
+import type { EventJournalJob } from "../events/queue";
 import { nonEmptyBatch } from "../lib/batch";
 import { hashToken } from "../lib/crypto";
 import { jsonObjectSchema } from "../lib/json";
@@ -25,6 +27,7 @@ import {
   cleanupExpiredWebhookDeliveries,
   webhookMayDeliverMailbox,
 } from "./service";
+import { standardWebhookSignature } from "./signature";
 
 const MAX_DELIVERY_ATTEMPTS = 5;
 const RESPONSE_EXCERPT_BYTES = 2048;
@@ -122,10 +125,22 @@ async function deliveryId(eventId: string, endpointId: string) {
 async function dispatch(env: Env, job: WebhookDispatchJob) {
   // Queued first, so an endpoint's failure never holds a module's handler
   // back; a retried dispatch queues them again, so a handler can run twice
-  // for one event (handlers do the work once per `event.id`). A test or a
-  // resend is for one endpoint, not for modules.
+  // for one event (handlers do the work once per `event.id`). MCP clients
+  // get it through the journal, on its own queue, which a retry journals
+  // once. A test or a resend is for one endpoint, not for modules or MCP
+  // clients.
   if (job.eventType !== "webhook.test" && !job.endpointId) {
     const { eventType } = job;
+
+    if (offeredEvent(eventType)) {
+      await env.MCP_EVENTS.send({
+        type: "event-journal",
+        eventId: job.eventId,
+        eventType,
+        occurredAt: job.occurredAt,
+        source: job.source,
+      } satisfies EventJournalJob);
+    }
 
     await sendInBatches(
       env.WEBHOOKS,
@@ -213,33 +228,6 @@ async function deliverToEndpoints(env: Env, job: WebhookDispatchJob) {
   } catch (error) {
     console.error("Could not clean up expired webhook deliveries", error);
   }
-}
-
-/**
- * Standard Webhooks (standardwebhooks.com): HMAC-SHA256 with the secret's
- * base64 bytes over `id.timestamp.body`, sent as `v1,<base64>`.
- */
-async function standardWebhookSignature(
-  secret: string,
-  id: string,
-  timestamp: string,
-  body: string
-) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    Uint8Array.fromBase64(secret.replace(/^whsec_/u, "")),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(`${id}.${timestamp}.${body}`)
-  );
-
-  return `v1,${new Uint8Array(signature).toBase64()}`;
 }
 
 async function responseExcerpt(response: Response) {
@@ -463,11 +451,19 @@ export function consumeWebhooks(batch: MessageBatch, env: Env) {
     queueName: "webhook",
     schema: webhookQueueJobSchema,
     run: (job, attempts) => {
-      if (job.type === "dispatch") return dispatch(env, job);
+      switch (job.type) {
+        case "dispatch": {
+          return dispatch(env, job);
+        }
 
-      if (job.type === "module") return runModuleEvent(env, job);
+        case "module": {
+          return runModuleEvent(env, job);
+        }
 
-      return deliver(env, job, attempts);
+        default: {
+          return deliver(env, job, attempts);
+        }
+      }
     },
     // A delivery records each failure; its last attempt is final. A
     // module's handler gets as many attempts.

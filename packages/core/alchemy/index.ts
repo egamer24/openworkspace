@@ -27,7 +27,7 @@ import {
 import type { RateLimitBinding } from "../worker/lib/rate-limit-bindings.ts";
 import { buildClient } from "./client.ts";
 import type { WorkspaceModuleClient } from "./client.ts";
-import { workerEntrySource, writeWorkerEntry } from "./entry.ts";
+import { coreClasses, workerEntrySource, writeWorkerEntry } from "./entry.ts";
 import type { WorkspaceServerEntry } from "./entry.ts";
 import {
   keyProviders,
@@ -390,6 +390,9 @@ const workspaceBindings = (
     const webhooks = Cloudflare.Queues.Queue("Webhooks", {});
     const identitySync = Cloudflare.Queues.Queue("IdentitySync", {});
     const webPush = Cloudflare.Queues.Queue("WebPush", {});
+    // MCP clients' event webhooks, apart from WEBHOOKS: a slow endpoint a
+    // member registered holds up only these.
+    const mcpEvents = Cloudflare.Queues.Queue("McpEvents", {});
 
     const oidcKey = yield* OidcSigningKey("OidcSigningKey", {});
     const vapid = yield* VapidKeys("VapidKeys", {});
@@ -461,6 +464,12 @@ const workspaceBindings = (
         queue: webPush,
         settings,
       },
+      {
+        id: "McpEventsConsumer",
+        role: coreQueueRoles.mcpEvents,
+        queue: mcpEvents,
+        settings,
+      },
       ...modules.flatMap((module) => module.consumers ?? []),
     ];
 
@@ -511,6 +520,12 @@ const workspaceBindings = (
       // Crops them to the sizes served, from the bytes read from MEDIA.
       IMAGES: Cloudflare.Images.Images("IMAGES"),
       WEBHOOKS: webhooks,
+      // Passes over the event journal and POSTs for MCP clients' event webhooks (worker/events).
+      MCP_EVENTS: mcpEvents,
+      /** Wakes MCP clients' event streams when an event is journaled (worker/events/hub.ts). */
+      EVENT_HUB: Cloudflare.DurableObject("EVENT_HUB", {
+        className: coreClasses.EVENT_HUB,
+      }),
       IDENTITY_SYNC: identitySync,
       // Push notifications to people's devices, one job per device (`sendPush`).
       WEB_PUSH: webPush,

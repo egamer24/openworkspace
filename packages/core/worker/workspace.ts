@@ -20,6 +20,13 @@ import { reportUnlistedMailboxDomains } from "./config/mail-domains";
 import type { WorkspaceConfigInput } from "./config/schema";
 import { createDb } from "./db/client";
 import type { AppEnv } from "./env";
+import { cleanupEventJournal } from "./events/journal";
+import { consumeMcpEvents } from "./events/queue";
+import {
+  cleanupEventSubscriptions,
+  pumpAllSubscriptions,
+  queueStrandedDeliveries,
+} from "./events/subscriptions";
 import { consumeIdentitySync, scheduledIdentitySync } from "./identity-sync";
 import {
   requestD1Session,
@@ -120,6 +127,7 @@ const coreQueues = new Map<string, QueueConsumer>([
     (batch, env) => consumeIdentitySync(batch, env),
   ],
   [coreQueueRoles.webPush, (batch, env) => consumeWebPush(batch, env)],
+  [coreQueueRoles.mcpEvents, (batch, env) => consumeMcpEvents(batch, env)],
 ] satisfies [CoreQueueRole, QueueConsumer][]);
 
 /** `QUEUE_NAMES`: each queue role's deployed queue name. */
@@ -237,6 +245,16 @@ export function createWorkspace(options: WorkspaceOptions) {
         ctx.waitUntil(
           cleanupExpiredOidcArtifacts(createDb(env.DB)).catch(
             (cause: unknown) => console.error("OIDC cleanup failed", cause)
+          )
+        );
+        ctx.waitUntil(
+          Promise.all([
+            cleanupEventJournal(createDb(env.DB)),
+            cleanupEventSubscriptions(createDb(env.DB)),
+            pumpAllSubscriptions(env),
+            queueStrandedDeliveries(env),
+          ]).catch((cause: unknown) =>
+            console.error("MCP event cleanup failed", cause)
           )
         );
         // Starts the day's backup, or continues one; nothing without `backups`.

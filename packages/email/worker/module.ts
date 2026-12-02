@@ -24,6 +24,7 @@ import {
 } from "./mail/forward-destinations";
 import { mailImportRoutes } from "./mail/import-routes";
 import { deleteMailboxStorage } from "./mail/mailbox-deletion";
+import { emailMcpEvents } from "./mail/mcp-events";
 import { consumeOfficePreviews } from "./mail/office-preview-queue";
 import { erasePersonMail } from "./mail/person-erasure";
 import {
@@ -93,6 +94,7 @@ export function email() {
     mcpTools: () =>
       import("./mcp/tools").then((tools) => tools.registerMailTools),
     webhookEvents: emailWebhookEvents,
+    mcpEvents: emailMcpEvents,
     webhookSources: { [EMAIL_WEBHOOK_SOURCE]: emailWebhookData },
     backup: mailBackup,
     hooks: {

@@ -12,6 +12,7 @@ import {
   oidcGrants,
   oidcRefreshTokens,
 } from "../db/schema";
+import { pokeEventAccess } from "../events/hub";
 import { sendInBatches } from "../lib/queue";
 import { accessTeamStatements } from "../sso/access-team-statements";
 import { signLogoutToken } from "./keys";
@@ -44,12 +45,16 @@ export class BackchannelLogoutError extends Error {
  * The one way the logouts of ended sessions (`endOidcSessions`) are sent,
  * once the batch that ended them ran. A request hands it to `waitUntil`,
  * so the response needn't wait. A failure is logged: the sessions ended
- * either way.
+ * either way. Open MCP event streams check their access at once, since an
+ * ended grant, or the change that ended it, may take events away.
  */
 export async function sendBackchannelLogouts(
   env: Env,
   logouts: BackchannelLogout[]
 ) {
+  // Not awaited: some callers wait for this, and the hub needn't hold them up.
+  waitUntil(pokeEventAccess(env));
+
   if (!logouts.length) return;
 
   await queueBackchannelLogouts(env, logouts).catch((error) =>

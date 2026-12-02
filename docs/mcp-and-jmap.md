@@ -23,6 +23,31 @@ Agents can read, send, reply to and organize mail, including attachments. With
 an `admin.*` scope, they can also use the administration tools that match your
 own permissions.
 
+## Events
+
+An agent can also wait for things to happen instead of asking, with the MCP
+[Events](https://modelcontextprotocol.io/extensions/events/overview)
+extension. It needs a client on protocol revision 2026-07-28.
+
+| Event                                                   | Who gets it                                  |
+| ------------------------------------------------------- | -------------------------------------------- |
+| `email.received`, `email.sent`                          | `mail.read`, for the mailboxes you can open  |
+| `user.joined`, `user.updated`, `user.deleted`           | `people.read`, if you manage people          |
+| `mailbox.created`, `mailbox.updated`, `mailbox.deleted` | `people.read`, if you manage people or teams |
+
+An event carries only enough to tell what happened, such as the sender and
+subject of a message; the agent reads the rest with tools. `email.received`
+leaves out mail in Spam unless the subscription sets `includeSpam`, and can
+be narrowed to `mailboxes` and a sender (`from`, an address or a domain).
+
+All three delivery modes work: polling, a stream (push), and webhooks the
+client registers. Events are kept for a week, so a client away for less
+resumes from its cursor without losing any. A webhook subscription lasts up
+to a day unless refreshed; its URL must answer the verification challenge
+first, and one person may hold 20. Losing access ends a subscription; a
+stream also ends when its access token expires or is revoked, and the
+client reconnects with a new one.
+
 ## Connect a JMAP mail client
 
 The JMAP session URL is:

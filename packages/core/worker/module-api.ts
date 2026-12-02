@@ -28,6 +28,9 @@ export type {
 
 export type { AppEnv, SessionUser } from "./env";
 
+// A module's events as MCP clients subscribe to them (`mcpEvents`).
+export { mcpEvent, type McpEventDefinition } from "./events/definition";
+
 // Signed-in requests: sessions, OAuth scopes, and permissions.
 export {
   bearerToken,

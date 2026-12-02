@@ -17,6 +17,7 @@ import { webhookDeliveryStatuses } from "../../shared/webhooks";
 import type { WebhookEventType } from "../../shared/webhooks";
 import { listPostingPolicies, mailboxDeliveries } from "../../shared/workspace";
 import type { WorkspacePermission } from "../../shared/workspace";
+import type { JsonObject } from "../lib/json";
 import type {
   ChallengePayload,
   OidcAuditDetail,
@@ -999,5 +1000,156 @@ export const backupRuns = sqliteTable(
     uniqueIndex("backup_runs_one_running")
       .on(table.status)
       .where(sql`${table.status} = 'running'`),
+  ]
+);
+
+/**
+ * The workspace's events as MCP clients read them (the MCP Events
+ * extension, worker/events): one row per event, with the small payload an
+ * agent gets, kept seven days. `seq` is a subscription's cursor.
+ */
+export const eventJournal = sqliteTable(
+  "event_journal",
+  {
+    seq: integer("seq").primaryKey({ autoIncrement: true }),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    /** A mailbox event's mailbox; whose mail it is decides who may read it. */
+    mailboxId: text("mailbox_id"),
+    data: text("data", { mode: "json" }).$type<JsonObject>().notNull(),
+    occurredAt: integer("occurred_at", { mode: "timestamp_ms" }).notNull(),
+    journaledAt: integer("journaled_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    uniqueIndex("event_journal_event_unique").on(table.eventId),
+    index("event_journal_type_seq_idx").on(table.eventType, table.seq),
+    index("event_journal_journaled_idx").on(table.journaledAt),
+  ]
+);
+
+/**
+ * How far cleanup has removed each event type from the journal: a cursor
+ * before `throughSeq` missed events of that type.
+ */
+export const eventJournalPruned = sqliteTable("event_journal_pruned", {
+  eventType: text("event_type").primaryKey(),
+  throughSeq: integer("through_seq").notNull(),
+});
+
+/**
+ * An MCP client's webhook subscription to an event (`events/subscribe`):
+ * who asked (the person and the app), where it delivers, and what it
+ * listens for. `id` is derived from those, so subscribing again refreshes
+ * it. `position` is how far the journal has been matched against it.
+ */
+export const eventSubscriptions = sqliteTable(
+  "event_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oidcClients.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    eventType: text("event_type").notNull(),
+    arguments: text("arguments", { mode: "json" })
+      .$type<JsonObject>()
+      .notNull(),
+    /** The client's Standard Webhooks secret, `whsec_...`. */
+    secret: text("secret").notNull(),
+    /** The secret it replaced, still signed with until `previousSecretUntil`. */
+    previousSecret: text("previous_secret"),
+    previousSecretUntil: integer("previous_secret_until", {
+      mode: "timestamp_ms",
+    }),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    position: integer("position").notNull(),
+    /** When access was lost; it then only sends its `terminated` envelope. */
+    terminatedAt: integer("terminated_at", { mode: "timestamp_ms" }),
+    lastDeliveryAt: integer("last_delivery_at", { mode: "timestamp_ms" }),
+    lastError: text("last_error"),
+    failedSince: integer("failed_since", { mode: "timestamp_ms" }),
+    ...timestamps,
+  },
+  (table) => [
+    index("event_subscriptions_type_idx").on(table.eventType),
+    index("event_subscriptions_user_idx").on(table.userId),
+    index("event_subscriptions_expiry_idx").on(table.expiresAt),
+  ]
+);
+
+/**
+ * A POST to a subscription's URL: an event (`seq`, its payload read from
+ * the journal) or a control envelope (`body`). `id` is its `webhook-id`.
+ */
+export const eventDeliveries = sqliteTable(
+  "event_deliveries",
+  {
+    id: text("id").primaryKey(),
+    subscriptionId: text("subscription_id")
+      .notNull()
+      .references(() => eventSubscriptions.id, { onDelete: "cascade" }),
+    seq: integer("seq"),
+    body: text("body", { mode: "json" }).$type<JsonObject>(),
+    status: text("status", { enum: webhookDeliveryStatuses })
+      .notNull()
+      .default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    uniqueIndex("event_deliveries_subscription_seq_unique").on(
+      table.subscriptionId,
+      table.seq
+    ),
+    index("event_deliveries_status_idx").on(
+      table.subscriptionId,
+      table.status,
+      table.seq
+    ),
+    index("event_deliveries_created_idx").on(table.createdAt),
+  ]
+);
+
+/**
+ * A webhook URL's verification challenge for this person and app: once
+ * answered, their subscriptions to it skip the challenge for a day; when
+ * sent, it counts toward the limits on challenges.
+ */
+export const eventEndpointVerifications = sqliteTable(
+  "event_endpoint_verifications",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oidcClients.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    /** The URL's host, to limit challenges per destination. */
+    host: text("host").notNull(),
+    /** When the endpoint last echoed a challenge; null until it has. */
+    verifiedAt: integer("verified_at", { mode: "timestamp_ms" }),
+    /** When the last challenge was sent, answered or not. */
+    attemptedAt: integer("attempted_at", { mode: "timestamp_ms" }).notNull(),
+    /** When a challenge last went unanswered or wrong; null when none has. */
+    failedAt: integer("failed_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.clientId, table.url] }),
+    index("event_endpoint_verifications_user_idx").on(
+      table.userId,
+      table.attemptedAt
+    ),
+    index("event_endpoint_verifications_host_idx").on(
+      table.host,
+      table.attemptedAt
+    ),
   ]
 );

@@ -63,6 +63,19 @@ async function consumeMessage<Job>(
 }
 
 /**
+ * Runs a queue batch's jobs at once, each acknowledged or retried on its
+ * own, like `consumeInOrder`: for small jobs that wait on the network.
+ */
+export async function consumeConcurrently<Job>(
+  batch: MessageBatch,
+  options: JobQueueOptions<Job>
+) {
+  await Promise.all(
+    batch.messages.map((message) => consumeMessage(message, options))
+  );
+}
+
+/**
  * Runs a queue batch's jobs one at a time, in the order they arrived. A
  * message that isn't a job is dropped; a failed job is retried with
  * exponential backoff from `retryBaseSeconds`, unless `settled` says it is

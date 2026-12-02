@@ -809,6 +809,26 @@ export class MailboxDO extends DurableObject<Env> {
     );
   }
 
+  /** What a message's MCP event says: who, what, when, and whether it is in Spam. */
+  getEmailPlace(id: string) {
+    return (
+      this.db
+        .select({
+          id: emails.id,
+          conversationId: emails.conversationId,
+          from: emails.fromJson,
+          to: emails.toJson,
+          subject: emails.subject,
+          timelineAt: emails.timelineAt,
+          mailboxState: conversations.mailboxState,
+        })
+        .from(emails)
+        .innerJoin(conversations, eq(emails.conversationId, conversations.id))
+        .where(eq(emails.id, id))
+        .all()[0] ?? null
+    );
+  }
+
   getEmailByMessageId(messageIdHeader: string) {
     return (
       this.db
