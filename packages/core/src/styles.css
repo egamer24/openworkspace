@@ -9,6 +9,15 @@ body,
   min-height: 100%;
 }
 
+/*
+ * Screens fill the viewport and scroll inside; without this, iOS still
+ * rubber-bands the whole page and pulls their header off the top.
+ */
+html,
+body {
+  overscroll-behavior: none;
+}
+
 body {
   margin: 0;
   text-rendering: optimizeLegibility;

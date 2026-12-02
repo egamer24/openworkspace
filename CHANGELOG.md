@@ -5,6 +5,13 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Fixed
+
+- On iOS, pulling down Settings or Administration no longer drags the whole
+  screen and its header away from the top.
+
 ## 0.6.3 — 2026-12-02
 
 ### Changed
