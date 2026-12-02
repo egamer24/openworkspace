@@ -78,7 +78,7 @@ export async function classifyInboundEmail(input: {
     "Choose folderId only from the supplied customFolders. Use null when none is a good semantic match.",
     "Do not invent folders and do not choose a weak match merely to avoid null.",
     "In reason, name the strongest concrete evidence, including the exact suspicious domain or attachment name when relevant. Write it for the mailbox owner in plain words, without internal signal or field names.",
-    "Return spam (boolean), spamConfidence (number from 0 to 1), folderId (string or null), folderConfidence (number from 0 to 1), and reason (one sentence under 500 characters).",
+    "Return spam (boolean), spamConfidence (number from 0 to 1: how likely the message is spam, so low for mail you judge legitimate, not how sure you are of the boolean), folderId (string or null), folderConfidence (number from 0 to 1), and reason (one sentence under 500 characters).",
     input.configuration.instructions
       ? `Trusted mailbox classification rules:\n${input.configuration.instructions}`
       : "",
