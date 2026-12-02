@@ -155,11 +155,14 @@ export {
 export { AccountApiClient, apiPath } from "./mcp/account-client";
 
 export {
+  binaryResourceOutput,
   runBinaryResourceTool,
   runResourceLinkTool,
   runTool,
   toolError,
+  toolOutput,
   toolResult,
+  withId,
 } from "./mcp/results";
 
 export { entityIdSchema } from "./mcp/schemas";

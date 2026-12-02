@@ -12,6 +12,7 @@ import {
 import { MAIL_SEND_SCOPE } from "../../shared/permissions";
 import { dedupeRecipientFields, recipientCount } from "../mail/recipients";
 import { forwardedAttachmentIdsSchema } from "../mail/schemas";
+import { done, sentAgainOutput, sentOutput, uploadOutput } from "./outputs";
 import {
   entityIdSchema,
   mailboxIdSchema,
@@ -76,6 +77,7 @@ export function registerMailComposeTools(
   tool(MAIL_SEND_SCOPE)(
     "create_attachment_upload",
     {
+      outputSchema: uploadOutput,
       title: "Create attachment upload",
       description:
         "Create a 15-minute presigned R2 PUT URL. PUT exactly the declared size to upload.uploadUrl with upload.headers and a Content-Length header (the URL signs it; a chunked body without a length is refused with 403), then call complete_attachment_upload with upload.id.",
@@ -109,6 +111,7 @@ export function registerMailComposeTools(
   tool(MAIL_SEND_SCOPE)(
     "complete_attachment_upload",
     {
+      outputSchema: uploadOutput,
       title: "Complete attachment upload",
       description:
         "Verify and seal a file uploaded with create_attachment_upload. Use the returned upload id in send_email, reply_to_email, or forward_email attachments.",
@@ -137,6 +140,7 @@ export function registerMailComposeTools(
   tool(MAIL_SEND_SCOPE)(
     "discard_attachment_upload",
     {
+      outputSchema: done,
       title: "Discard attachment upload",
       inputSchema: z.object({
         mailboxId: mailboxIdSchema,
@@ -163,6 +167,7 @@ export function registerMailComposeTools(
   tool(MAIL_SEND_SCOPE)(
     "send_email",
     {
+      outputSchema: sentOutput,
       title: "Send email",
       description:
         "Compose and send a new email from a mailbox where the current account has send access.",
@@ -181,6 +186,7 @@ export function registerMailComposeTools(
   tool(MAIL_SEND_SCOPE)(
     "reply_to_email",
     {
+      outputSchema: sentOutput,
       title: "Reply to email",
       description:
         "Reply, reply all, continue a draft-like outgoing thread, or reply to a mailing list.",
@@ -209,6 +215,7 @@ export function registerMailComposeTools(
   tool(MAIL_SEND_SCOPE)(
     "forward_email",
     {
+      outputSchema: sentOutput,
       title: "Forward email",
       description:
         "Forward a message, including its original attachments, to new recipients.",
@@ -230,6 +237,7 @@ export function registerMailComposeTools(
   tool(MAIL_SEND_SCOPE)(
     "send_email_again",
     {
+      outputSchema: sentAgainOutput,
       title: "Retry failed email",
       description:
         "Retry an outgoing message whose delivery is failed or unconfirmed.",

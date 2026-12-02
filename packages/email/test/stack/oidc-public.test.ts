@@ -109,11 +109,11 @@ describe("public OIDC clients", () => {
       ),
       z.looseObject({
         clientId: z.string(),
-        clientSecret: z.string().optional(),
+        clientSecret: z.string().nullable(),
       })
     );
 
-    expect(registered.clientSecret).toBeUndefined();
+    expect(registered.clientSecret).toBeNull();
 
     const relyingParty = await oidcClient.discovery(
       new URL(issuer),

@@ -12,6 +12,15 @@ import {
   BLOCK_SENDERS_SCOPE,
 } from "../../shared/permissions";
 import { workspaceBlockSchema } from "../admin/schemas";
+import {
+  blockedSendersOutput,
+  done,
+  placesOutput,
+  securityOutput,
+  unsubscribeOutput,
+  workspaceBlockOutput,
+  workspaceBlockedSendersOutput,
+} from "./outputs";
 import { entityIdSchema, mailboxIdSchema } from "./schemas";
 
 const readOnly = {
@@ -270,6 +279,7 @@ export function registerMailSafetyTools(
   tool(MAIL_READ_SCOPE)(
     "get_message_security",
     {
+      outputSchema: securityOutput,
       title: "Get message security assessment",
       description:
         "Summarize whether an incoming message is safe to trust: sender verdict (verified/unverified/suspicious/unavailable), one-line SPF/DKIM/DMARC/ARC results, mailed-by/signed-by/via, whether the sender is external, security warnings (lookalike domain, impersonation, Spamhaus listings, reply-to mismatch), sender server intel (IP, PTR, ASN, country, Spamhaus hits), and whether the message offers an unsubscribe option. Use this before acting on a suspicious message; use get_message_authentication only when the full parsed header data is needed. Blocked/trusted sender state is in get_conversation's per-message `sender` field.",
@@ -295,6 +305,7 @@ export function registerMailSafetyTools(
   tool(MAIL_SEND_SCOPE)(
     "unsubscribe_from_mailing_list",
     {
+      outputSchema: unsubscribeOutput,
       title: "Unsubscribe from mailing list",
       description:
         'OUTBOUND ACTION: unsubscribe this mailbox from the mailing list that sent an incoming message. With method "auto" the server tries, in order: an RFC 8058 one-click POST to the sender\'s URL (outcome "done"); an email saying only "unsubscribe" sent from this mailbox, never to an address of this workspace, which requires send access (outcome "requested"); otherwise it returns the sender\'s unsubscribe page URL for the user to open themselves (outcome "link"). Method "link" only records that the user is opening the page and returns its URL; it contacts no one. Confirm with the user before calling. Rate-limited to 20 requests per minute. Check get_message_security\'s unsubscribe field first.',
@@ -323,6 +334,7 @@ export function registerMailSafetyTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "report_message",
     {
+      outputSchema: placesOutput,
       title: "Report spam",
       description:
         "Report an incoming message as spam: it and its sender's other messages in the thread go to Spam (the rest of the thread stays), are labelled, and train the sender's reputation here and across the workspace. Nothing is sent outside the workspace. Returns places: for each conversation, where its spam is now and whether the conversation left its folder (left). Confirm with the user before reporting.",
@@ -343,6 +355,7 @@ export function registerMailSafetyTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "report_conversations",
     {
+      outputSchema: placesOutput,
       title: "Report conversations as spam",
       description:
         "Report the received mail of up to 100 conversations as spam and move it to Spam (your own replies stay). Returns places, as report_message does. Confirm with the user first.",
@@ -368,6 +381,7 @@ export function registerMailSafetyTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "mark_message_not_spam",
     {
+      outputSchema: placesOutput,
       title: "Mark message not spam",
       description:
         "Move an incoming message's conversation from Spam back to Inbox, clear its spam label, record the feedback, and mark its senders as trusted in this mailbox. Returns places: from, the conversation it was in; conversationId, the one it is in now (a reply kept out of its conversation as spam rejoins it); folder, where that is (inbox, archive or a custom folder id). Empty when it wasn't in Spam.",
@@ -388,6 +402,7 @@ export function registerMailSafetyTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "set_sender_trusted",
     {
+      outputSchema: done,
       title: "Trust or untrust sender",
       description:
         "Mark a sender address as trusted (or not) for everyone using this mailbox. Trusted senders have caution warnings hidden; danger warnings still show.",
@@ -410,6 +425,7 @@ export function registerMailSafetyTools(
   tool(MAIL_READ_SCOPE)(
     "list_blocked_senders",
     {
+      outputSchema: blockedSendersOutput,
       title: "List blocked senders",
       description:
         "List addresses and domains blocked in this mailbox, plus workspace-wide blocks set by administrators (which the mailbox cannot remove).",
@@ -427,6 +443,7 @@ export function registerMailSafetyTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "block_sender",
     {
+      outputSchema: done,
       title: "Block sender or domain",
       description:
         "Block an address or domain for everyone using this mailbox: future mail from it goes to Spam. With moveExisting, existing conversations from it are also moved to Spam. The mailbox's own address or domain cannot be blocked.",
@@ -449,6 +466,7 @@ export function registerMailSafetyTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "unblock_sender",
     {
+      outputSchema: done,
       title: "Unblock sender or domain",
       description:
         "Remove a mailbox block. Mail already moved to Spam stays there. Workspace-wide blocks can only be removed by an administrator.",
@@ -478,6 +496,7 @@ export function registerAdminSafetyTools(
   tool(BLOCK_SENDERS_SCOPE)(
     "list_workspace_blocked_senders",
     {
+      outputSchema: workspaceBlockedSendersOutput,
       title: "List senders blocked for everyone",
       description:
         "Administrator: list the addresses and domains blocked for every mailbox in the workspace, with who blocked each and when.",
@@ -489,6 +508,7 @@ export function registerAdminSafetyTools(
   tool(BLOCK_SENDERS_SCOPE)(
     "block_sender_for_workspace",
     {
+      outputSchema: workspaceBlockOutput,
       title: "Block sender for everyone",
       description:
         "Administrator: block an address or domain for every mailbox in the workspace; its future mail goes to Spam everywhere, and by default (moveExisting) mail already delivered from it is moved to Spam in every mailbox too. Workspace mail domains cannot be blocked. Confirm with the user first.",
@@ -509,6 +529,7 @@ export function registerAdminSafetyTools(
   tool(BLOCK_SENDERS_SCOPE)(
     "unblock_sender_for_workspace",
     {
+      outputSchema: done,
       title: "Remove workspace-wide block",
       description:
         "Administrator: remove a workspace-wide block. Mailbox-level blocks are unaffected.",

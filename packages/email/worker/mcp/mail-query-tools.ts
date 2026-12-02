@@ -4,6 +4,7 @@ import type {
 } from "@open-workspace/core/module";
 import {
   apiPath,
+  binaryResourceOutput,
   runBinaryResourceTool,
   runResourceLinkTool,
   runTool,
@@ -11,6 +12,14 @@ import {
 import { z } from "zod";
 
 import { MAIL_READ_SCOPE } from "../../shared/permissions";
+import {
+  authenticationOutput,
+  conversationListOutput,
+  conversationOutput,
+  folderListOutput,
+  mailboxListOutput,
+  suggestionsOutput,
+} from "./outputs";
 import { entityIdSchema, mailboxIdSchema, mailboxInputSchema } from "./schemas";
 
 const MAX_RESOURCE_CHUNK_BYTES = 4_000_000;
@@ -53,6 +62,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "list_mailboxes",
     {
+      outputSchema: mailboxListOutput,
       title: "List mailboxes",
       description:
         "List mailboxes available to the current account, including send access and unread counts.",
@@ -64,6 +74,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "list_folders",
     {
+      outputSchema: folderListOutput,
       title: "List mailbox folders",
       description:
         "List system and custom folders with total and unread counts.",
@@ -79,6 +90,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "list_conversations",
     {
+      outputSchema: conversationListOutput,
       title: "List or search conversations",
       description:
         "List a cursor-paginated mailbox folder. Supports search and unread-only filtering.",
@@ -110,6 +122,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "get_conversation",
     {
+      outputSchema: conversationOutput,
       title: "Get conversation",
       description:
         "Read a cursor-paginated conversation page, including bodies, attachment metadata, delivery state, and read receipts. The first page contains the newest messages; continue with nextCursor to load older messages.",
@@ -136,6 +149,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "suggest_recipients",
     {
+      outputSchema: suggestionsOutput,
       title: "Suggest recipients",
       description: "Find recent recipients known to a mailbox.",
       inputSchema: z.object({
@@ -159,6 +173,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "get_message_authentication",
     {
+      outputSchema: authenticationOutput,
       title: "Get message authentication",
       description:
         "Get SPF, DKIM, DMARC, and ARC results, the sending IP, the experimental Cloudflare spam score, and the sender verdict for an incoming message, as recorded by Cloudflare Email Routing in its headers.",
@@ -182,6 +197,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "get_original_message",
     {
+      outputSchema: binaryResourceOutput,
       title: "Read original message",
       description:
         "Read the raw RFC 822 message as an embedded .eml resource. Large messages are returned in chunks; continue with nextOffsetBytes until it is null.",
@@ -207,6 +223,7 @@ export function registerMailQueryTools(
   tool(MAIL_READ_SCOPE)(
     "get_attachment_download_url",
     {
+      outputSchema: attachmentLinkResponseSchema,
       title: "Get attachment download URL",
       description:
         "Return a private R2 download link that expires after 15 minutes. Treat the URL as a temporary bearer credential.",

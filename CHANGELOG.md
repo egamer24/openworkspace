@@ -14,6 +14,8 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   poll, keep a stream open, or register a webhook, and resume from where they
   left off for up to a week. See
   [MCP and JMAP → Events](https://openworkspace.dev/docs/mcp-and-jmap#events).
+- MCP tools describe what they answer with (`outputSchema`), so agents know
+  the shape of a result before calling.
 
 ### Fixed
 

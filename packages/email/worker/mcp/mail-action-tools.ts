@@ -14,6 +14,18 @@ import {
 import { ruleInputSchema, ruleTestSchema } from "../mail/rules";
 import { retentionFolderSchema } from "../mail/schemas";
 import {
+  aiSettingsOutput,
+  autoReplyOutput,
+  bulkOutput,
+  done,
+  emptiedOutput,
+  folderOutput,
+  readOutput,
+  ruleOutput,
+  ruleTestOutput,
+  rulesOutput,
+} from "./outputs";
+import {
   conversationIdsSchema,
   entityIdSchema,
   mailboxIdSchema,
@@ -34,6 +46,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "set_message_read",
     {
+      outputSchema: readOutput,
       title: "Mark message read or unread",
       description:
         "Set the current account's personal read state for one message.",
@@ -58,6 +71,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "set_conversations_read",
     {
+      outputSchema: bulkOutput,
       title: "Mark conversations read or unread",
       description:
         "Set the current account's personal read state for all messages in up to 500 conversations.",
@@ -80,6 +94,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "move_conversations",
     {
+      outputSchema: bulkOutput,
       title: "Move conversations",
       description:
         "Move up to 500 conversations between Inbox, Archive, Trash, or a custom folder, or out of Spam. To put mail in Spam use report_conversations (or report_message), which also records the report for the spam classifier.",
@@ -116,6 +131,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "delete_conversations_permanently",
     {
+      outputSchema: bulkOutput,
       title: "Permanently delete conversations",
       description:
         "Permanently delete up to 500 conversations. Every conversation must already be in Trash.",
@@ -140,6 +156,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "empty_folder",
     {
+      outputSchema: emptiedOutput,
       title: "Empty Trash or Spam",
       description:
         "Permanently delete up to 100 of the oldest conversations in Trash or Spam. Returns { deleted, remaining }; call again while remaining is above 0. Requires send access.",
@@ -161,6 +178,7 @@ export function registerMailActionTools(
   tool(MAIL_READ_SCOPE)(
     "get_auto_reply",
     {
+      outputSchema: autoReplyOutput,
       title: "Get auto-reply",
       description:
         "Read a mailbox's automatic reply: its schedule, its status now (off, scheduled, active, ended), and its two messages, for people inside the workspace and for everyone else. Your own mailboxes; anyone's with Manage people, and team inboxes with Manage teams.",
@@ -190,6 +208,7 @@ export function registerMailActionTools(
   tool([MAIL_ORGANIZE_SCOPE, MAIL_SEND_SCOPE])(
     "set_auto_reply",
     {
+      outputSchema: autoReplyOutput,
       title: "Set auto-reply",
       description:
         "Turn a mailbox's automatic reply on or off, with an optional schedule and one message for people inside the workspace and one for everyone else (or only people the mailbox has written to). Replaces both messages and drops their images. Mailing lists, bounces, other auto-responders, Spam and Trash are never answered, and each sender gets at most one reply per interval.",
@@ -231,6 +250,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "create_folder",
     {
+      outputSchema: folderOutput,
       title: "Create custom folder",
       description:
         "Create a custom folder shared by everyone with access to the mailbox.",
@@ -252,6 +272,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "rename_folder",
     {
+      outputSchema: folderOutput,
       title: "Rename custom folder",
       inputSchema: z.object({
         mailboxId: mailboxIdSchema,
@@ -272,6 +293,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "delete_folder",
     {
+      outputSchema: done,
       title: "Delete custom folder",
       description: "Delete a custom folder. Conversations remain in Inbox.",
       inputSchema: z.object({
@@ -292,6 +314,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "reorder_folders",
     {
+      outputSchema: done,
       title: "Reorder folders",
       description:
         "Set the complete order of a mailbox's folders: every custom folder and the system folders sent, archive, spam and trash, each once, in display order. Inbox always stays first and is not listed. System folders can be placed among custom ones.",
@@ -313,6 +336,7 @@ export function registerMailActionTools(
   tool(MAIL_READ_SCOPE)(
     "get_mailbox_ai_settings",
     {
+      outputSchema: aiSettingsOutput,
       title: "Get mailbox AI rules",
       description:
         "Read mailbox-level classification instructions and confidence threshold.",
@@ -328,6 +352,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "update_mailbox_ai_settings",
     {
+      outputSchema: aiSettingsOutput,
       title: "Update mailbox AI rules",
       description:
         "Update mailbox-level classification instructions and confidence threshold.",
@@ -353,6 +378,7 @@ export function registerMailActionTools(
   tool(MAIL_READ_SCOPE)(
     "list_rules",
     {
+      outputSchema: rulesOutput,
       title: "List mailbox rules",
       description: "List a mailbox's rules in the order they run on new mail.",
       inputSchema: z.object({ mailboxId: mailboxIdSchema }),
@@ -364,6 +390,7 @@ export function registerMailActionTools(
   tool(MAIL_READ_SCOPE)(
     "test_rule",
     {
+      outputSchema: ruleTestOutput,
       title: "Test a mailbox rule",
       description:
         "Count how many of the latest 500 incoming messages the conditions match, without changing anything.",
@@ -379,6 +406,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "create_rule",
     {
+      outputSchema: ruleOutput,
       title: "Create a mailbox rule",
       description:
         "Add a rule that runs on new mail. Conditions: from (contains/equals/domain), recipient, subject, listId, hasAttachment. Actions: moveToFolder, archive, trash, spam, notSpam, markRead. recipient matches To, Cc and the address the mail was delivered to. A matching moveToFolder or archive replaces AI sorting's folder; blocked senders always go to Spam.",
@@ -394,6 +422,7 @@ export function registerMailActionTools(
   tool(MAIL_ORGANIZE_SCOPE)(
     "delete_rule",
     {
+      outputSchema: done,
       title: "Delete a mailbox rule",
       inputSchema: z.object({
         mailboxId: mailboxIdSchema,

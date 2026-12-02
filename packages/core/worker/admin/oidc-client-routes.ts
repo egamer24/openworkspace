@@ -106,7 +106,7 @@ export const oidcClientAdminRoutes = new Hono<AppEnv>()
         {
           ok: true as const,
           clientId: id,
-          clientSecret,
+          clientSecret: clientSecret ?? null,
         },
         201
       );

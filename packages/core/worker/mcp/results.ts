@@ -1,9 +1,42 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { z } from "zod";
 
 import type { AccountApiBinary } from "./account-client";
 
 /** What a tool answers with: the MCP SDK's structured content, an object. */
 type StructuredContent = NonNullable<CallToolResult["structuredContent"]>;
+
+/**
+ * A tool's `outputSchema`: the `ok: true` an answer of the workspace's API
+ * has, and the fields named, which a client may rely on. An answer may
+ * carry more than these.
+ */
+export function toolOutput<Fields extends Record<string, z.ZodType>>(
+  fields: Fields
+) {
+  return z.looseObject({ ok: z.literal(true), ...fields });
+}
+
+/** A list item the workspace names by id; the list's tool describes it further. */
+export function withId<Fields extends Record<string, z.ZodType>>(
+  fields: Fields
+) {
+  return z.looseObject({ id: z.string(), ...fields });
+}
+
+/** What `runBinaryResourceTool` answers with besides the resource: a tool's `outputSchema`. */
+export const binaryResourceOutput = z.object({
+  filename: z.string(),
+  contentType: z.string(),
+  offsetBytes: z.number(),
+  returnedBytes: z.number(),
+  totalBytes: z.number(),
+  nextOffsetBytes: z
+    .number()
+    .nullable()
+    .describe("Where the next chunk starts; null after the last"),
+  complete: z.boolean(),
+});
 
 export function toolResult(value: StructuredContent) {
   return {

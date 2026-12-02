@@ -517,4 +517,62 @@ describe("MCP OAuth clients", () => {
 
     expect(row).toBeNull();
   });
+
+  it("creates a public OIDC app through MCP, whose answer has no secret", async () => {
+    const signedIn = await mcpAccessToken(cookie, { scope: "admin.apps" });
+
+    const response = await worker.fetch(
+      new Request(`${MCP_TEST_ORIGIN}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${signedIn.accessToken}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-method": "tools/call",
+          "mcp-name": "create_oidc_application",
+          "mcp-protocol-version": "2026-07-28",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "create_oidc_application",
+            arguments: {
+              name: "Notes",
+              clientType: "public",
+              accessTeams: [{ teamId: "team_everyone" }],
+              redirectUris: [MCP_TEST_REDIRECT],
+              postLogoutRedirectUris: [],
+              allowedOrigins: [],
+              allowedScopes: ["openid", "profile"],
+              trusted: false,
+              enabled: true,
+            },
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientInfo": {
+                name: "oauth-test",
+                version: "1.0.0",
+              },
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      })
+    );
+
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+
+    expect(JSON.parse(text)).toMatchObject({
+      result: {
+        structuredContent: {
+          ok: true,
+          clientId: expect.any(String),
+          clientSecret: null,
+        },
+      },
+    });
+  });
 });
