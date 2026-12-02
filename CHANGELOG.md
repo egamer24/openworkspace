@@ -5,7 +5,7 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
-## Unreleased
+## 0.6.3 — 2026-12-02
 
 ### Changed
 
@@ -18,6 +18,13 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   again with less. Allowing more keeps them.
 - **Allow** needs at least one permission besides signing in and staying
   connected, when the app asks for one.
+
+### Fixed
+
+- On iOS, the status bar of the installed app takes the header's colour in
+  Settings and Administration.
+- AI sorting no longer shows a high spam likelihood on mail it judged
+  legitimate.
 
 ## 0.6.2 — 2026-12-02
 

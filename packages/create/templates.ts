@@ -14,7 +14,7 @@ export type ProjectAnswers = {
 };
 
 export const versions = {
-  openWorkspace: "0.6.2",
+  openWorkspace: "0.6.3",
   alchemy: "2.0.0-beta.87",
   effect: "4.1.7",
   typescript: "7.0.2",
