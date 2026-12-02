@@ -14,6 +14,24 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/*
+ * iOS 26+ draws a frosted blur over the top of an installed web app, over
+ * our headers, unless a fixed, full-width element with a background sits at
+ * the top: then the status bar takes its colour instead. This one paints
+ * nothing (its background is clipped to text it doesn't have) and takes no
+ * clicks; it only names the colour, the page's.
+ */
+.status-bar-edge {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 2147483647;
+  height: 12px;
+  pointer-events: none;
+  background-color: var(--background);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

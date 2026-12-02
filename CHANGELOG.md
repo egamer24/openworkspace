@@ -12,6 +12,8 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 - A device whose browser replaced its push subscription subscribes again on
   its own and keeps getting notifications. A browser that only lets a click
   subscribe gets an offer to turn them on again when the app starts.
+- The installed app on iOS 26 and later no longer has a frosted blur over
+  its top bar.
 - Claude Code can sign in to the MCP server: an app's `http://localhost`
   redirect, like `http://127.0.0.1`'s, may come back on any port.
 
