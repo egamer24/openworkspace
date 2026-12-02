@@ -127,7 +127,7 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   with the Alchemy and Effect versions that release needs, and deploys it.
   Administration's update notice points to it. A project created before this
   release gets the script by running `bunx @open-workspace/create@latest
-update` once.
+  update` once.
 
 ### Changed
 
@@ -231,7 +231,7 @@ update` once.
 
 - Modules: `deferWebhookTask` takes only the task; background work uses
   `waitUntil` from `cloudflare:workers`. The `sessionRevoked(db, { userId,
-sessionId })` hook is now `sessionsEnded(db, userId)`, called whenever a
+  sessionId })` hook is now `sessionsEnded(db, userId)`, called whenever a
   person's sessions end (signed out, revoked, replaced or pushed out).
   `ClientModule.prefetch` no longer gets `search`. Core's tables (`users`,
   `teams`, `mailboxes`…) are imported from `@open-workspace/core/schema`
