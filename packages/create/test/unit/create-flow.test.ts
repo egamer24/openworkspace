@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -14,7 +14,9 @@ import { z } from "zod";
 import { cloudflareApi } from "../../setup/cloudflare-api.ts";
 import { readMx, restoreMx } from "../../setup/mx-recovery.ts";
 import { versions } from "../../templates.ts";
-import { create, mockFetch, world } from "../create-harness.ts";
+import { create, mockFetch, removeProjects, world } from "../create-harness.ts";
+
+afterEach(removeProjects);
 
 const ACME = { id: "a".repeat(32), name: "Acme" };
 const LABS = { id: "b".repeat(32), name: "Acme Labs" };

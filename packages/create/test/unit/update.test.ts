@@ -1,5 +1,5 @@
-import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -81,8 +81,15 @@ describe("the updated package.json", () => {
 });
 
 describe("bunx @open-workspace/create update", () => {
+  const dirs: string[] = [];
+
+  afterAll(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
   function inProject(manifest: { name: string }) {
     const dir = mkdtempSync(join(tmpdir(), "ow-update-"));
+    dirs.push(dir);
     writeFileSync(join(dir, "package.json"), JSON.stringify(manifest));
 
     return dir;

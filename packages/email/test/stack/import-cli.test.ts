@@ -1,10 +1,12 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { required } from "@open-workspace/core/shared";
-import { approveConsent } from "@open-workspace/core/testing";
+import {
+  approveConsent,
+  temporaryDirectory,
+} from "@open-workspace/core/testing";
 import { main, mboxCommand } from "@open-workspace/create/import/cli.ts";
 import { OAuthSession } from "@open-workspace/create/import/oauth.ts";
 import { z } from "zod";
@@ -77,7 +79,7 @@ beforeAll(async () => {
 
 describe("import CLI", () => {
   it("restores a team through the backup CLI's browser sign-in", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-restore-login-"));
+    const dir = temporaryDirectory("ow-restore-login-");
     const snapshot = join(dir, "snapshot");
 
     try {
@@ -133,7 +135,7 @@ describe("import CLI", () => {
   });
 
   it("signs in, imports a Takeout mbox, and resumes without sending it again", async () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ow-import-e2e-"));
+    const stateDir = temporaryDirectory("ow-import-e2e-");
 
     const args = [
       "mbox",
@@ -215,7 +217,7 @@ describe("import CLI", () => {
 
     // Without the local state, the workspace still imports nothing twice.
     const freshLog: string[] = [];
-    const fresh = mkdtempSync(join(tmpdir(), "ow-import-e2e-"));
+    const fresh = temporaryDirectory("ow-import-e2e-");
     const bundle = join(fresh, "Inbox.mbox");
     await Bun.write(join(bundle, "mbox"), Bun.file(fixture));
     await Bun.write(join(bundle, "table_of_contents"), "Apple Mail index");
@@ -256,7 +258,7 @@ describe("import CLI", () => {
   });
 
   it("validates each source and previews a thread with labels from a later file", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-mbox-preview-"));
+    const dir = temporaryDirectory("ow-mbox-preview-");
 
     try {
       const inbox = join(dir, "Inbox");

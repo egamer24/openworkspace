@@ -1,7 +1,7 @@
 // Drives `runCreate` without a terminal, Alchemy or Cloudflare: a scripted
 // Ui that answers prompts in order and records what a person would see, an
 // in-memory Alchemy, and a mock of the Cloudflare API behind the real client.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -454,6 +454,16 @@ export function mockFetch(state: World) {
   };
 }
 
+/** The folders `create` wrote projects into, until `removeProjects`. */
+const projects: string[] = [];
+
+/** Removes the projects `create` wrote; test files run it after each test. */
+export function removeProjects() {
+  for (const dir of projects.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** Runs create with these arguments and answers; the project is made in a fresh directory. */
 export async function create(
   args: string[],
@@ -471,6 +481,7 @@ export async function create(
 
   const createOptions: CreateOptions = parsed.options;
   const cwd = mkdtempSync(join(tmpdir(), "create-flow-"));
+  projects.push(cwd);
   const ui = new ScriptedUi(answers);
   const fetchImpl = mockFetch(state);
 

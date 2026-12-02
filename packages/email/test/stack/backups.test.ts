@@ -5,15 +5,16 @@ import {
   renameSync,
   unlinkSync,
   mkdirSync,
-  mkdtempSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { hashToken } from "@open-workspace/core/module";
 import { required } from "@open-workspace/core/shared";
-import { mcpAccessToken } from "@open-workspace/core/testing";
+import {
+  mcpAccessToken,
+  temporaryDirectory,
+} from "@open-workspace/core/testing";
 import { BACKUP_SCOPES } from "@open-workspace/create/import/backup-source.ts";
 import { main } from "@open-workspace/create/import/cli.ts";
 import PostalMime from "postal-mime";
@@ -499,7 +500,7 @@ describe("backups", () => {
   it("restores a deleted team, its address and mail, a person, branding and a webhook", async () => {
     const routing = fakeEmailRouting();
     const before = await messages(kilnId);
-    const dir = mkdtempSync(join(tmpdir(), "ow-backup-"));
+    const dir = temporaryDirectory("ow-backup-");
     await downloadBucket(dir);
     const { id } = required((await backupStatus()).latest, "a snapshot");
 
@@ -688,7 +689,7 @@ describe("backups", () => {
     ).id;
 
     // Both snapshots are restored through the same local directory.
-    const dir = mkdtempSync(join(tmpdir(), "ow-backup-"));
+    const dir = temporaryDirectory("ow-backup-");
     const current = join(dir, "backups", "current");
 
     const { accessToken } = await mcpAccessToken(cookie, {
@@ -1015,7 +1016,7 @@ describe("backups", () => {
     await hooks.scheduled({ scheduledTime: Date.now() });
     const latest = required((await backupStatus()).latest, "snapshot");
     expect(latest.errors).toEqual([]);
-    const dir = mkdtempSync(join(tmpdir(), "ow-backup-linked-"));
+    const dir = temporaryDirectory("ow-backup-linked-");
     await downloadBucket(dir);
     await call(`/api/admin/mailboxes/${kiln}`, "DELETE");
 

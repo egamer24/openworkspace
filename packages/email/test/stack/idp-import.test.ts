@@ -1,10 +1,11 @@
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +22,8 @@ useFreshWorkspace();
 const origin = "http://example.test";
 const dir = mkdtempSync(join(tmpdir(), "ow-idp-"));
 let token = "";
+
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function deps(log: string[]) {
   return {

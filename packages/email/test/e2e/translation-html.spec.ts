@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,15 @@ declare global {
 // The app does not expose this module, so bundle it for the browser.
 function bundleForBrowser() {
   const dir = mkdtempSync(join(tmpdir(), "openworkspace-e2e-"));
+
+  try {
+    return buildBundle(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function buildBundle(dir: string) {
   const entry = join(dir, "entry.ts");
   writeFileSync(
     entry,

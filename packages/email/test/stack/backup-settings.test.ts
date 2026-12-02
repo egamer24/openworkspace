@@ -1,10 +1,12 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { required } from "@open-workspace/core/shared";
-import { mcpAccessToken } from "@open-workspace/core/testing";
+import {
+  mcpAccessToken,
+  temporaryDirectory,
+} from "@open-workspace/core/testing";
 import { BACKUP_SCOPES } from "@open-workspace/create/import/backup-source.ts";
 import { main } from "@open-workspace/create/import/cli.ts";
 import { inboundMessageId } from "@open-workspace/email/worker/mail/inbound.ts";
@@ -288,7 +290,7 @@ describe("backups of mail settings", () => {
 
     expect(latest).toMatchObject({ status: "completed", errors: [] });
 
-    const dir = mkdtempSync(join(tmpdir(), "ow-backup-settings-"));
+    const dir = temporaryDirectory("ow-backup-settings-");
     await downloadBucket(dir);
 
     // The address goes, and with it everything it kept; so do the workspace's.
@@ -567,7 +569,7 @@ describe("backups of mail settings", () => {
     expect(
       await env.BACKUP_STORAGE.head(`backups/${before.id}/complete.json`)
     ).not.toBeNull();
-    const dir = mkdtempSync(join(tmpdir(), "ow-partial-backup-"));
+    const dir = temporaryDirectory("ow-partial-backup-");
     await downloadBucket(dir);
     const args = ["backup", join(dir, "backups", after.id), "--dry-run"];
     const lines: string[] = [];

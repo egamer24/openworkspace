@@ -1,10 +1,12 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { required } from "@open-workspace/core/shared";
-import { mcpAccessToken } from "@open-workspace/core/testing";
+import {
+  mcpAccessToken,
+  temporaryDirectory,
+} from "@open-workspace/core/testing";
 import { main } from "@open-workspace/create/import/cli.ts";
 
 import { bootstrapAdmin } from "./mail-flow-helpers.ts";
@@ -47,7 +49,7 @@ beforeAll(async () => {
 
 describe("directory import", () => {
   it("plans without changing anything, then creates people, mailboxes and teams once", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-people-"));
+    const dir = temporaryDirectory("ow-people-");
     const invites = join(dir, "invites.csv");
 
     const args = [
@@ -242,7 +244,7 @@ describe("directory import", () => {
   });
 
   it("skips a local team with the same handle and resumes its own addressless team", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-people-teams-"));
+    const dir = temporaryDirectory("ow-people-teams-");
     const source = join(dir, "directory.json");
 
     const local = await worker.fetch(
@@ -321,7 +323,7 @@ describe("directory import", () => {
   });
 
   it("brings a group bigger than one request takes in whole", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-people-big-"));
+    const dir = temporaryDirectory("ow-people-big-");
     const crowd = join(dir, "directory.json");
 
     const people = Array.from({ length: 520 }, (_, index) => ({
@@ -438,7 +440,7 @@ describe("directory import", () => {
   });
 
   it("goes on with a team whose answer was lost after it was saved", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-people-lost-"));
+    const dir = temporaryDirectory("ow-people-lost-");
     const saved = join(dir, "directory.json");
 
     writeFileSync(
@@ -520,7 +522,7 @@ describe("directory import", () => {
   });
 
   it("stops the directory import when the session expires", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-expired-import-"));
+    const dir = temporaryDirectory("ow-expired-import-");
     const csv = join(dir, "people.csv");
     writeFileSync(
       csv,
@@ -561,7 +563,7 @@ describe("directory import", () => {
   });
 
   it("writes the link of an invitation whose answer was lost after it was saved", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ow-people-lost-invite-"));
+    const dir = temporaryDirectory("ow-people-lost-invite-");
     const saved = join(dir, "directory.json");
     const invites = join(dir, "invites.csv");
 
@@ -683,7 +685,7 @@ describe("directory import", () => {
 
   it("reports unreadable group settings and completes the address on retry", async () => {
     const path = join(
-      mkdtempSync(join(tmpdir(), "ow-group-settings-")),
+      temporaryDirectory("ow-group-settings-"),
       "directory.json"
     );
 

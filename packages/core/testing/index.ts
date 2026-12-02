@@ -10,6 +10,8 @@
  */
 export { deployTestStack, testStage, testWorkspaceStack } from "./harness";
 
+export { temporaryDirectory } from "./temporary";
+
 export {
   bucket,
   env,

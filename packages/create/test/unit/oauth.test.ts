@@ -1,5 +1,5 @@
-import { describe, expect, it } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -61,11 +61,16 @@ function rotatingWorkspace() {
   return { fetchImpl, exchanges };
 }
 
+const dirs: string[] = [];
+
+afterAll(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
 function storedSignIn() {
-  const credentialsPath = join(
-    mkdtempSync(join(tmpdir(), "oauth-test-")),
-    "credentials.json"
-  );
+  const dir = mkdtempSync(join(tmpdir(), "oauth-test-"));
+  dirs.push(dir);
+  const credentialsPath = join(dir, "credentials.json");
 
   // A stored sign-in whose access token the workspace no longer takes.
   writeFileSync(

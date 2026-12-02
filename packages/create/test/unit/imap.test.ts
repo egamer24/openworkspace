@@ -391,6 +391,7 @@ describe("IMAP source", () => {
       ).toEqual(["deleted", "done", "done", "done", "draft"]);
     } finally {
       await imap.logout();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

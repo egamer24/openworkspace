@@ -17,6 +17,7 @@ import {
   destroyWithLocalObjects,
   removeLocalObjects,
 } from "./local-objects.ts";
+import { removeTemporaryDirectories } from "./temporary.ts";
 
 /**
  * A package's stack suite: its own workspace stack (core alone, or core and
@@ -137,7 +138,10 @@ export async function deployTestStack(
     }),
     { timeout: 600_000 }
   );
-  afterEach(() => internet.reset());
+  afterEach(() => {
+    internet.reset();
+    removeTemporaryDirectories();
+  });
   afterAll(
     Effect.gen(function* () {
       const workerName = yield* Effect.promise(() =>

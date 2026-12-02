@@ -11,7 +11,13 @@
  * With SESSION_SIGNED_OUT=1 the home starts without a login, and signing in
  * saves one as Alchemy's would (to the first account), without a browser.
  */
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -123,3 +129,6 @@ process.exitCode = await runCreate(parsed.options, {
   cloudflare: (auth) => cloudflareApi(auth, mockFetch(state)),
   git: () => Promise.resolve("committed"),
 });
+
+// The session is over: its project and Alchemy home go.
+for (const dir of [cwd, home]) rmSync(dir, { recursive: true, force: true });
