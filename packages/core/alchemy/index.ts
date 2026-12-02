@@ -418,10 +418,12 @@ const workspaceBindings = (
           yield* declared as Effect.Effect<Cloudflare.WorkerBindingProps>
         : declared;
 
-      for (const name of [
+      // A module may bind a name and read it as an optional secret too (a
+      // value it mints when deployed, set by hand in dev): that's its own.
+      for (const name of new Set([
         ...Object.keys(bindings ?? {}),
         ...(module.secrets ?? []),
-      ]) {
+      ])) {
         const owner = bindingOwners.get(name);
 
         if (owner !== undefined) {

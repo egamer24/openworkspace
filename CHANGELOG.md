@@ -5,6 +5,13 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## 0.6.1 — 2026-12-02
+
+### Fixed
+
+- Deploying with mail failed with "Module email binds EMAIL_ROUTING_ACCOUNT_ID,
+  which module email binds".
+
 ## 0.6.0 — 2026-12-02
 
 ### Added
