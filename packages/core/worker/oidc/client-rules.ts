@@ -195,12 +195,13 @@ export function clientRules(client: {
   };
 }
 
-const loopbackHosts = new Set(["127.0.0.1", "[::1]"]);
+const loopbackHosts = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 /**
- * Whether the app registered `redirectUri`. A native app's loopback IP
+ * Whether the app registered `redirectUri`. A native app's loopback
  * redirect may use any port (RFC 8252 §7.3), since it listens on whichever
- * is free; everything else must match exactly.
+ * is free: by IP, or as `localhost`, which Claude Code's client metadata
+ * names (`http://localhost/callback`). Everything else must match exactly.
  */
 export function registersRedirect(
   registered: readonly string[],

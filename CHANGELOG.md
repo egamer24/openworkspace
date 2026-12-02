@@ -12,6 +12,8 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 - A device whose browser replaced its push subscription subscribes again on
   its own and keeps getting notifications. A browser that only lets a click
   subscribe gets an offer to turn them on again when the app starts.
+- Claude Code can sign in to the MCP server: an app's `http://localhost`
+  redirect, like `http://127.0.0.1`'s, may come back on any port.
 
 ## 0.6.1 — 2026-12-02
 

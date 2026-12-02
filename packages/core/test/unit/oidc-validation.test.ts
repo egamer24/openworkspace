@@ -127,7 +127,10 @@ describe("registered redirect URIs", () => {
     ["https://127.0.0.1:53682/callback", false],
     ["http://[::1]:49152/cb", true],
     ["http://localhost:3000/cb", true],
-    ["http://localhost:3001/cb", false],
+    ["http://localhost:3001/cb", true],
+    ["http://localhost:3001/other", false],
+    ["https://localhost:3001/cb", false],
+    ["http://localhost.example.test:3001/cb", false],
     ["not a url", false],
   ])("%s → %p", (uri, expected) => {
     expect(registersRedirect(registered, uri)).toBe(expected);
