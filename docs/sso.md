@@ -33,13 +33,15 @@ Apps find everything they need at the discovery URL:
 https://mail.example.com/.well-known/openid-configuration
 ```
 
-| What the app needs    | Value                                                                     |
-| --------------------- | ------------------------------------------------------------------------- |
-| Flow                  | Authorization Code with PKCE                                              |
-| Client authentication | `client_secret_basic` or `client_secret_post`, or none for public clients |
-| Scopes                | `openid profile email groups offline_access`                              |
-| Claims                | `name` and `picture` (with `profile`), `email`, `groups`                  |
+| What the app needs    | Value                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------- |
+| Flow                  | Authorization Code with PKCE                                                       |
+| Client authentication | `client_secret_basic` or `client_secret_post`, or none for public clients          |
+| Scopes                | `openid profile email groups offline_access`                                       |
+| Claims                | `name`, `given_name`, `family_name`, `picture` (with `profile`), `email`, `groups` |
 
+- An app that asks for a scope you didn't allow it gets the others, not an
+  error.
 - PKCE is required. If an app with a client secret can't send it, turn off
   **Require PKCE** for that app.
 - To have the app notified when a person is disabled or loses access, set the

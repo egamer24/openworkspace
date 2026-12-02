@@ -1,5 +1,6 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { Hono } from "hono";
+import type { Handler } from "hono";
 import { z } from "zod";
 
 import { bearerToken, mcpResources } from "../auth/middleware";
@@ -97,14 +98,58 @@ async function eventHeaderMismatch(request: Request) {
   );
 }
 
-export const mcpRoutes = new Hono<AppEnv>().all("/", async (c) => {
-  const origin = c.req.header("origin");
-  const requestOrigin = new URL(c.req.url).origin;
+/**
+ * CORS for browser-based MCP clients (MCP Inspector): any origin, never with
+ * credentials. The endpoint takes only a bearer token, which a page from
+ * another origin cannot have unless the person signed it in, so a
+ * cross-origin request gains nothing a server-side client couldn't.
+ *
+ * A deliberate departure from the Streamable HTTP transport's "servers MUST
+ * validate the Origin header": that rule guards against DNS rebinding, which
+ * reaches servers that trust ambient credentials or a local network. This
+ * one trusts neither: `answerMcp` reads only the Authorization header (no
+ * cookie, no session), so it must stay bearer-only for this to hold.
+ */
+const corsHeaders = {
+  "access-control-allow-origin": "*",
+  "access-control-expose-headers":
+    "mcp-session-id, mcp-protocol-version, www-authenticate",
+};
 
-  if (origin && origin !== requestOrigin) {
-    return apiError(c, 403, "FORBIDDEN", "Cross-origin MCP request rejected");
+const preflightHeaders = {
+  ...corsHeaders,
+  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+  // `*` covers the transport's own headers (Mcp-Param-* among them), but
+  // never Authorization, which has to be named.
+  "access-control-allow-headers": "authorization, *",
+  "access-control-max-age": "86400",
+};
+
+function withCors(response: Response) {
+  const headers = new Headers(response.headers);
+
+  for (const [name, value] of Object.entries(corsHeaders)) {
+    headers.set(name, value);
   }
 
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/** The MCP endpoint, at `/mcp` and, for a URL typed with a trailing slash, `/mcp/`. */
+export const serveMcp: Handler<AppEnv> = async (c) => {
+  if (c.req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: preflightHeaders });
+  }
+
+  return withCors(await answerMcp(c));
+};
+
+async function answerMcp(c: Parameters<Handler<AppEnv>>[0]) {
+  const requestOrigin = new URL(c.req.url).origin;
   const token = bearerToken(c.req.raw);
 
   const identity = token
@@ -180,4 +225,6 @@ export const mcpRoutes = new Hono<AppEnv>().all("/", async (c) => {
   );
 
   return handler.fetch(c.req.raw, { authInfo });
-});
+}
+
+export const mcpRoutes = new Hono<AppEnv>().all("/", serveMcp);

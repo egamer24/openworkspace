@@ -44,6 +44,7 @@ import {
   AUTHORIZATION_CODE_TTL_MS,
   AUTHORIZATION_REQUEST_TTL_MS,
   MAX_GROUP_CLAIMS,
+  REFRESH_REUSE_GRACE_MS,
   REFRESH_TOKEN_TTL_MS,
 } from "./constants";
 import { OidcError, oidcError } from "./errors";
@@ -824,11 +825,26 @@ function assertSameResource(
 /** The OpenID Connect claims the granted scopes release. */
 type IdentityClaims = {
   name?: string;
+  given_name?: string;
+  family_name?: string;
+  preferred_username?: string;
   picture?: string;
   email?: string;
   email_verified?: boolean;
   groups?: string[];
 };
+
+/**
+ * `given_name` and `family_name` from a name of two or more words: the
+ * first word, and the rest. A one-word name is left as `name` alone.
+ */
+export function nameParts(name: string) {
+  const [given, ...rest] = name.trim().split(/\s+/u);
+
+  if (!given || !rest.length) return {};
+
+  return { given_name: given, family_name: rest.join(" ") };
+}
 
 async function identityClaims(
   db: Database,
@@ -863,6 +879,7 @@ async function identityClaims(
 
   if (input.scopes.includes("profile")) {
     claims.name = identity.name;
+    Object.assign(claims, nameParts(identity.name));
     const picture = avatarUrl(input.origin, identity);
 
     if (picture) claims.picture = picture;
@@ -871,6 +888,11 @@ async function identityClaims(
   if (input.scopes.includes("email")) {
     claims.email = identity.email;
     claims.email_verified = true;
+
+    // The username apps such as Outline read; the address, so only with it.
+    if (input.scopes.includes("profile")) {
+      claims.preferred_username = identity.email;
+    }
   }
 
   if (input.scopes.includes("groups")) {
@@ -1164,6 +1186,78 @@ async function revokeAuthorizationCodeIssuance(
   }
 }
 
+/**
+ * Whether a rotated refresh token is still within its reuse grace at `now`;
+ * the same comparison as `issueWithinReuseGrace`'s insert.
+ */
+function withinReuseGrace(usedAt: Date, now: Date) {
+  return now.getTime() - usedAt.getTime() < REFRESH_REUSE_GRACE_MS;
+}
+
+/**
+ * A refresh token used again within `REFRESH_REUSE_GRACE_MS` of its
+ * rotation (a retried or parallel refresh): a new pair in the same family,
+ * beside the one the first use got, so none of the callers is signed out.
+ * Only while the token is still within the grace and its family isn't
+ * revoked, checked in the insert itself; otherwise it is reuse after all.
+ */
+async function issueWithinReuseGrace(
+  env: Env,
+  db: Database,
+  client: OidcClient,
+  stored: typeof oidcRefreshTokens.$inferSelect,
+  prepared: Awaited<ReturnType<typeof prepareTokenSet>>,
+  now: Date
+) {
+  const refreshValues = required(
+    prepared.refreshTokenValues,
+    "A refresh token's scopes produce a replacement"
+  );
+
+  const gate = and(
+    eq(oidcRefreshTokens.tokenHash, stored.tokenHash),
+    isNull(oidcRefreshTokens.revokedAt),
+    gt(
+      oidcRefreshTokens.usedAt,
+      new Date(now.getTime() - REFRESH_REUSE_GRACE_MS)
+    )
+  );
+
+  const [, issued] = await db.batch([
+    db
+      .insert(oidcAccessTokens)
+      .select(
+        db
+          .select(accessTokenSelectColumns(prepared.accessTokenValues))
+          .from(oidcRefreshTokens)
+          .where(gate)
+      ),
+    db
+      .insert(oidcRefreshTokens)
+      .select(
+        db
+          .select(refreshTokenSelectColumns(refreshValues))
+          .from(oidcRefreshTokens)
+          .where(gate)
+      )
+      .returning({ tokenHash: oidcRefreshTokens.tokenHash }),
+  ]);
+
+  if (!issued.length) {
+    await revokeTokenFamily(env, db, stored.familyId);
+    throw new OidcError("invalid_grant", "Refresh token was already used");
+  }
+
+  await recordTokenUsage(db, {
+    clientId: client.id,
+    userId: stored.userId,
+    scopes: stored.scopes,
+    now: prepared.now,
+  });
+
+  return prepared.response;
+}
+
 /** Revokes a token family; an event stream opened with one of its tokens ends now. */
 async function revokeTokenFamily(env: Env, db: Database, familyId: string) {
   await db.batch([
@@ -1213,6 +1307,8 @@ export async function exchangeRefreshToken(
   }
 ) {
   const tokenHash = await hashToken(input.refreshToken);
+  // One moment for the grace: the check here and the insert's agree.
+  const now = new Date();
 
   const [stored] = await db
     .select()
@@ -1231,7 +1327,10 @@ export async function exchangeRefreshToken(
     throw new OidcError("invalid_grant", "Refresh token is expired");
   }
 
-  if (stored.usedAt || stored.revokedAt) {
+  if (
+    stored.revokedAt ||
+    (stored.usedAt && !withinReuseGrace(stored.usedAt, now))
+  ) {
     await revokeTokenFamily(env, db, stored.familyId);
     throw new OidcError("invalid_grant", "Refresh token reuse was detected");
   }
@@ -1258,6 +1357,10 @@ export async function exchangeRefreshToken(
   }
 
   const replacementTokenHash = prepared.refreshTokenValues.tokenHash;
+
+  if (stored.usedAt) {
+    return issueWithinReuseGrace(env, db, input.client, stored, prepared, now);
+  }
 
   const [consumed] = await db.batch([
     db
@@ -1301,6 +1404,22 @@ export async function exchangeRefreshToken(
 
     if (!current || current.expiresAt <= new Date()) {
       throw new OidcError("invalid_grant", "Refresh token is expired");
+    }
+
+    // Another request rotated it a moment ago: the same client, racing itself.
+    if (
+      current.usedAt &&
+      !current.revokedAt &&
+      withinReuseGrace(current.usedAt, now)
+    ) {
+      return issueWithinReuseGrace(
+        env,
+        db,
+        input.client,
+        current,
+        prepared,
+        now
+      );
     }
 
     await revokeTokenFamily(env, db, current.familyId);

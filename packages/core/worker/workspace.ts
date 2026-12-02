@@ -34,7 +34,7 @@ import {
   withD1Session,
 } from "./lib/d1-session";
 import { apiError } from "./lib/http";
-import { mcpRoutes } from "./mcp/routes";
+import { mcpRoutes, serveMcp } from "./mcp/routes";
 import { installModules, workspaceModules } from "./modules";
 import type { QueueConsumer, WorkspaceModule } from "./modules";
 import {
@@ -113,6 +113,7 @@ export const coreApp = new Hono<AppEnv>()
   .route("/api/saml/login", samlLoginRoutes)
   .route("/api", coreAccountApi)
   .route(CORE_PATHS.mcp, mcpRoutes)
+  .all(`${CORE_PATHS.mcp}/`, serveMcp)
   .route(CORE_PATHS.wellKnown, wellKnownRoutes)
   .route(CORE_PATHS.oauth, oidcRoutes)
   .route(CORE_PATHS.saml, samlRoutes);

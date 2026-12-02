@@ -7,10 +7,30 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 ## Unreleased
 
+### Changed
+
+- An app that asks for scopes it may not have gets the rest instead of an
+  error: an SSO app those its administrator didn't tick, an AI app `groups`
+  or scopes the workspace doesn't know.
+- ID tokens and userinfo also carry `given_name` and `family_name` (with
+  `profile`) and `preferred_username`, the email address (with `profile` and
+  `email`).
+
 ### Fixed
 
 - ChatGPT can connect to the MCP server: apps whose metadata document signs
-  token requests with a key (`private_key_jwt`) are accepted.
+  token requests with a key (`private_key_jwt`) are accepted, and AI apps may
+  ask for `openid`, `profile` and `email`, which ChatGPT and Gemini CLI do.
+- Cursor can register itself: an app may come back at its own scheme
+  (`cursor://…`), and a registration's unknown scopes, grant types and
+  authentication method are replaced instead of refused.
+- MCP Inspector and other browser-based clients can read the server's
+  metadata, register and get tokens.
+- A refresh repeated within 30 seconds, by a retry or a second process with
+  the same refresh token, no longer signs the app out: each gets a pair of
+  its own.
+- Apps that send `prompt=select_account` can sign in.
+- The MCP server answers at `/mcp/` as at `/mcp`.
 - A refused sign-in from an AI app no longer makes the browser ask for a user
   name and password.
 

@@ -36,25 +36,41 @@ export function resourceScopes(
 }
 
 /**
- * What a self-registered client (an MCP client) may ask for: workspace
- * scopes and refresh tokens, no identity scopes. It gets exactly what it
- * asks for, or `defaultSelfRegisteredScopes()` when it asks for nothing.
+ * Identity scopes a self-registered client (an MCP client) may ask for, so
+ * an agent's host can tell whose workspace it reached (ChatGPT asks for
+ * these whenever they are offered). Not `groups`: which teams are sent to an
+ * app is set by an administrator, and these apps have none.
+ */
+const selfRegisteredIdentityScopes = ["openid", "profile", "email"];
+
+/**
+ * What a self-registered client may ask for: workspace scopes, refresh
+ * tokens and `selfRegisteredIdentityScopes`. Anything else it asks for is
+ * left out (RFC 6749 section 3.3), since some clients ask for every scope
+ * the server lists; if nothing is left, the request is refused. Asking for
+ * nothing gets `defaultSelfRegisteredScopes()`.
  */
 export function selfRegisteredScopes(requested: readonly string[]) {
   const unique = [...new Set(requested)];
-  const allowed = new Set([...workspaceScopeIds(), "offline_access"]);
 
   if (!unique.length) return defaultSelfRegisteredScopes();
-  const unknown = unique.filter((scope) => !allowed.has(scope));
 
-  if (unknown.length) {
+  const allowed = new Set([
+    ...workspaceScopeIds(),
+    ...selfRegisteredIdentityScopes,
+    "offline_access",
+  ]);
+
+  const kept = unique.filter((scope) => allowed.has(scope));
+
+  if (!kept.length) {
     throw new OidcError(
       "invalid_scope",
-      `This app may not request: ${unknown.join(" ")}`
+      `This app may not request: ${unique.join(" ")}`
     );
   }
 
-  return unique;
+  return kept;
 }
 
 /** A `resource` parameter naming this server's MCP endpoint or a module's protected resource, normalized. */
@@ -104,9 +120,9 @@ export function clientRules(client: {
     /** Whether an authorization must carry a PKCE challenge. */
     pkceRequired: pkceRequired(client),
     /**
-     * The scopes an authorization request may ask for. An administrator's
-     * app asks for openid and its allowed scopes; a self-registered one for
-     * workspace scopes (`selfRegisteredScopes`).
+     * The scopes an authorization request gets of what it asks for. An
+     * administrator's app must ask for openid and gets its allowed scopes;
+     * a self-registered one `selfRegisteredScopes`.
      */
     requestedScopes(requested: readonly string[]) {
       if (selfRegistered) return selfRegisteredScopes(requested);
@@ -116,14 +132,20 @@ export function clientRules(client: {
         throw new OidcError("invalid_scope", "The openid scope is required");
       }
 
-      if (unique.some((scope) => !client.allowedScopes.includes(scope))) {
+      // RFC 6749 section 3.3: what the administrator did not allow is left
+      // out, so an app asking for a fixed set still signs in.
+      const granted = unique.filter((scope) =>
+        client.allowedScopes.includes(scope)
+      );
+
+      if (!granted.includes("openid")) {
         throw new OidcError(
           "invalid_scope",
-          "One or more requested scopes are not allowed"
+          "This app is not allowed the openid scope"
         );
       }
 
-      return unique;
+      return granted;
     },
     /**
      * Scopes a code or refresh token already carries, checked against what
@@ -132,9 +154,11 @@ export function clientRules(client: {
     grantedScopes(scopes: readonly string[]) {
       if (!scopes.length) return [];
 
-      if (selfRegistered) return selfRegisteredScopes(scopes);
+      const allowed = selfRegistered
+        ? selfRegisteredScopes(scopes)
+        : client.allowedScopes;
 
-      if (scopes.some((scope) => !client.allowedScopes.includes(scope))) {
+      if (scopes.some((scope) => !allowed.includes(scope))) {
         throw new OidcError(
           "invalid_scope",
           "One or more granted scopes are no longer allowed"

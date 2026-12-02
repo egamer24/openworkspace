@@ -9,6 +9,7 @@ import {
 import type { AppEnv } from "../../worker/env.ts";
 import { registersRedirect } from "../../worker/oidc/client-rules.ts";
 import { oidcIssuer, publicJwks } from "../../worker/oidc/keys.ts";
+import { nameParts } from "../../worker/oidc/service.ts";
 
 // A deployment's bindings: its origin and signing key.
 // SAFETY: the OIDC key and issuer helpers read only the origin, mock-auth flag, and signing key set here.
@@ -62,6 +63,14 @@ describe("OIDC URL validation", () => {
     );
     expect(isAllowedOidcClientRedirectUri("audiobookshelf://oauth")).toBe(true);
     expect(
+      isAllowedOidcClientRedirectUri(
+        "cursor://anysphere.cursor-mcp/oauth/callback"
+      )
+    ).toBe(true);
+    expect(
+      isAllowedOidcClientRedirectUri("com.example.app:/oauth2redirect")
+    ).toBe(true);
+    expect(
       isAllowedOidcClientRedirectUri("https://app.example.test/callback")
     ).toBe(true);
     // The web's rule still holds for web addresses and SAML ACS URLs.
@@ -73,6 +82,10 @@ describe("OIDC URL validation", () => {
       // oxlint-disable-next-line no-script-url -- checks that javascript: URLs are rejected
       "javascript:alert(1)",
       "data:text/html,hi",
+      "vbscript:msgbox(1)",
+      "blob:https://app.example.test/1",
+      "about:blank",
+      "ws://localhost/callback",
       "file:///etc/passwd",
       "intent://scan/#Intent;scheme=zxing;end",
       "http://app.example.test/callback",
@@ -134,5 +147,20 @@ describe("registered redirect URIs", () => {
     ["not a url", false],
   ])("%s → %p", (uri, expected) => {
     expect(registersRedirect(registered, uri)).toBe(expected);
+  });
+});
+
+describe("given and family names from a person's name", () => {
+  it.each([
+    ["Ada Lovelace", { given_name: "Ada", family_name: "Lovelace" }],
+    [
+      "Jean-Luc van der Berg",
+      { given_name: "Jean-Luc", family_name: "van der Berg" },
+    ],
+    ["  Grace   Hopper ", { given_name: "Grace", family_name: "Hopper" }],
+    ["Madonna", {}],
+    ["", {}],
+  ])("%p", (name, parts) => {
+    expect(nameParts(name)).toEqual(parts);
   });
 });

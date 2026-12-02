@@ -1,7 +1,7 @@
 import { and, asc, eq, max } from "drizzle-orm";
 import { z } from "zod";
 
-import { isAllowedOidcRedirectUri } from "../../shared/sso-fields";
+import { isAllowedOidcClientRedirectUri } from "../../shared/sso-fields";
 import type { Database } from "../db/client";
 import type { ClientAssertionKeys } from "../db/json";
 import {
@@ -50,7 +50,8 @@ export function clientHost(client: {
   if (!address) return null;
 
   try {
-    return new URL(address).host;
+    // An app scheme's redirect (com.example.app:/cb) has no host.
+    return new URL(address).host || null;
   } catch {
     return null;
   }
@@ -218,8 +219,8 @@ const redirectUrisSchema = z
       .string()
       .max(2048)
       .refine(
-        isAllowedOidcRedirectUri,
-        "redirect_uris must use HTTPS or HTTP on a loopback address"
+        isAllowedOidcClientRedirectUri,
+        "redirect_uris must use HTTPS, HTTP on a loopback address, or the app's own scheme"
       )
   )
   .nonempty()
@@ -227,15 +228,39 @@ const redirectUrisSchema = z
 
 const clientNameSchema = z.string().trim().min(1).max(MAX_CLIENT_NAME);
 
+/** The grant types a self-registered client can use here. */
+const SUPPORTED_GRANT_TYPES = ["authorization_code", "refresh_token"];
+
+/**
+ * An RFC 7591 registration, read leniently: a client describes itself in
+ * its own terms, and the server answers with what it actually registered
+ * (section 3.2.1). Grant types, scopes and an authentication method it
+ * cannot use here are replaced, not refused.
+ */
 const registrationSchema = z.object({
   redirect_uris: redirectUrisSchema,
   client_name: clientNameSchema.optional(),
-  token_endpoint_auth_method: z.literal("none").default("none"),
   grant_types: z
-    .array(z.enum(["authorization_code", "refresh_token"]))
-    .default(["authorization_code", "refresh_token"]),
-  response_types: z.array(z.literal("code")).default(["code"]),
-  scope: z.string().max(200).optional(),
+    .array(z.string().max(200))
+    .max(20)
+    .default(SUPPORTED_GRANT_TYPES)
+    .transform((types) =>
+      SUPPORTED_GRANT_TYPES.filter((type) => types.includes(type))
+    )
+    .refine(
+      (types) => types.includes("authorization_code"),
+      "grant_types must include authorization_code"
+    ),
+  response_types: z
+    .array(z.string().max(200))
+    .max(20)
+    .default(["code"])
+    .refine(
+      (types) => types.includes("code"),
+      "response_types must include code"
+    )
+    .transform(() => ["code"]),
+  scope: z.string().max(2000).optional(),
 });
 
 function clientMetadataError(error: z.ZodError) {
@@ -272,16 +297,21 @@ export async function registerDynamicClient(db: Database, body: string) {
     scopes = selfRegisteredScopes(
       (input.scope ?? "").split(/\s+/u).filter(Boolean)
     );
-  } catch (error) {
-    throw new OidcError(
-      "invalid_client_metadata",
-      error instanceof Error ? error.message : "scope is not allowed"
-    );
+  } catch {
+    // None it could use (Claude registers `claudeai`): what it gets by
+    // default, as if it named none. Each authorization asks for its own.
+    scopes = defaultSelfRegisteredScopes();
   }
 
   const id = createId("mcpc");
   const now = new Date();
-  const name = input.client_name ?? new URL(input.redirect_uris[0]).hostname;
+
+  const redirect = new URL(input.redirect_uris[0]);
+
+  // An app's own scheme (com.example.app:/cb) may have no host.
+  const name =
+    input.client_name ?? (redirect.hostname || redirect.protocol.slice(0, -1));
+
   await db.insert(oidcClients).values({
     id,
     name,
@@ -302,7 +332,8 @@ export async function registerDynamicClient(db: Database, body: string) {
     client_id_issued_at: Math.floor(now.getTime() / 1000),
     client_name: name,
     redirect_uris: input.redirect_uris,
-    grant_types: input.grant_types,
+    // What its tokens can actually do, whatever subset it named.
+    grant_types: [...SUPPORTED_GRANT_TYPES],
     response_types: input.response_types,
     token_endpoint_auth_method: "none" as const,
     scope: scopes.join(" "),
@@ -541,9 +572,12 @@ async function resolveMetadataDocumentClient(
   }
 
   let document: Awaited<ReturnType<typeof fetchMetadataDocument>>;
+  let keys: ClientAssertionKeys | null;
 
+  // The document or its keys out of reach for a while: the stored copy serves.
   try {
     document = await fetchMetadataDocument(clientId);
+    keys = await assertionKeys(document);
   } catch (error) {
     if (cached && age < METADATA_DOCUMENT_STALE_MS) return cached;
     throw error;
@@ -554,7 +588,7 @@ async function resolveMetadataDocumentClient(
   const values = {
     name: document.client_name ?? new URL(clientId).hostname,
     redirectUris: document.redirect_uris,
-    assertionKeys: await assertionKeys(document),
+    assertionKeys: keys,
     metadataFetchedAt: now,
     updatedAt: now,
   };

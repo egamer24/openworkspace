@@ -4,7 +4,7 @@ import { importJWK, jwtVerify } from "jose";
 import { z } from "zod";
 
 import { required } from "../../shared/invariant.ts";
-import { useFreshWorkspace, worker } from "../../testing/client.ts";
+import { env, useFreshWorkspace, worker } from "../../testing/client.ts";
 import { hashToken, randomToken } from "../../worker/lib/crypto.ts";
 
 useFreshWorkspace();
@@ -378,16 +378,46 @@ describe("OIDC provider", () => {
       ).payload.groups
     ).toEqual([]);
 
-    const reused = await worker.fetch(
-      new Request(discovery.token_endpoint, {
-        method: "POST",
-        headers: {
-          authorization: `Basic ${btoa(`${registered.clientId}:${registered.clientSecret}`)}`,
-          "content-type": "application/x-www-form-urlencoded",
-        },
-        body: refreshBody,
-      })
+    const refreshAgain = () =>
+      worker.fetch(
+        new Request(discovery.token_endpoint, {
+          method: "POST",
+          headers: {
+            authorization: `Basic ${btoa(`${registered.clientId}:${registered.clientSecret}`)}`,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: refreshBody,
+        })
+      );
+
+    // Used again a moment after its rotation (a retry, a second process):
+    // a pair of its own, and the first one keeps working.
+    const retried = await json(await refreshAgain(), tokens);
+    expect(retried.refresh_token).not.toBe(rotated.refresh_token);
+
+    const statuses = await Promise.all(
+      [rotated.access_token, retried.access_token].map(
+        async (accessToken) =>
+          (
+            await worker.fetch(
+              new Request(`${issuer}/oauth/userinfo`, {
+                headers: { authorization: `Bearer ${accessToken}` },
+              })
+            )
+          ).status
+      )
     );
+
+    expect(statuses).toEqual([200, 200]);
+
+    // Past the grace, the same reuse is theft: the whole family ends.
+    await env.DB.prepare(
+      "UPDATE oidc_refresh_tokens SET used_at = used_at - 60000 WHERE token_hash = ?"
+    )
+      .bind(await hashToken(token.refresh_token))
+      .run();
+
+    const reused = await refreshAgain();
 
     expect(reused.status).toBe(400);
     expect(
@@ -395,6 +425,15 @@ describe("OIDC provider", () => {
         await worker.fetch(
           new Request(`${issuer}/oauth/userinfo`, {
             headers: { authorization: `Bearer ${rotated.access_token}` },
+          })
+        )
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await worker.fetch(
+          new Request(`${issuer}/oauth/userinfo`, {
+            headers: { authorization: `Bearer ${retried.access_token}` },
           })
         )
       ).status

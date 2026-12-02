@@ -22,7 +22,11 @@ mailbox, the app loses it too.
 A client identifies itself with a metadata document at its own URL, as
 Claude Code and ChatGPT do, or registers itself. A client whose document
 names `private_key_jwt` signs its token requests with the keys the document
-lists.
+lists. Clients may also ask for `openid`, `profile` and `email`, to know
+whose workspace they reached; scopes they may not have are left out rather
+than refused. Browser-based clients such as MCP Inspector can sign in and
+connect too: the MCP endpoint answers any origin, since it takes only the
+access token, never a cookie.
 
 Agents can read, send, reply to and organize mail, including attachments. With
 an `admin.*` scope, they can also use the administration tools that match your

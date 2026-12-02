@@ -10,6 +10,7 @@ import {
   mcpAccessToken,
   MCP_TEST_ORIGIN,
   MCP_TEST_REDIRECT,
+  pkcePair,
   registerMcpClient,
 } from "../../testing/mcp-oauth.ts";
 
@@ -37,8 +38,6 @@ const oauthError = z.object({
 /** What a client sends to /oauth/register, valid or not (RFC 7591). */
 type ClientMetadata = {
   redirect_uris?: string[];
-  token_endpoint_auth_method?: string;
-  scope?: string;
 };
 
 async function mcpStatus(token: string) {
@@ -105,11 +104,8 @@ describe("MCP OAuth clients", () => {
     const refusals: ClientMetadata[] = [
       {},
       { redirect_uris: ["http://agent.example/callback"] },
-      {
-        redirect_uris: [MCP_TEST_REDIRECT],
-        token_endpoint_auth_method: "client_secret_basic",
-      },
-      { redirect_uris: [MCP_TEST_REDIRECT], scope: "openid email" },
+      // oxlint-disable-next-line no-script-url -- the scheme refused, not a link
+      { redirect_uris: [MCP_TEST_REDIRECT, "javascript:alert(1)"] },
     ];
 
     // Each is refused, so none registers a client the others could see.
@@ -182,28 +178,49 @@ describe("MCP OAuth clients", () => {
       .object({ clientId: z.string() })
       .parse(JSON.parse(createdText));
 
+    const pkce = await pkcePair();
     const authorize = new URL(`${MCP_TEST_ORIGIN}/oauth/authorize`);
 
     for (const [key, value] of Object.entries({
       response_type: "code",
       client_id: app.clientId,
       redirect_uri: MCP_TEST_REDIRECT,
-      code_challenge: "b".repeat(43),
+      code_challenge: pkce.challenge,
       code_challenge_method: "S256",
       scope: "openid people.read",
     })) {
       authorize.searchParams.set(key, value);
     }
 
-    const denied = await worker.fetch(
+    // What the administrator did not allow is left out (RFC 6749 3.3).
+    const narrowed = await worker.fetch(
       new Request(authorize, { headers: { cookie }, redirect: "manual" })
     );
 
-    expect(
+    const code = required(
       new URL(
-        required(denied.headers.get("location"), "authorize redirects")
-      ).searchParams.get("error")
-    ).toBe("invalid_scope");
+        required(narrowed.headers.get("location"), "authorize redirects")
+      ).searchParams.get("code"),
+      "the sign-in goes through without the scope"
+    );
+
+    const ssoToken = await worker.fetch(
+      new Request(`${MCP_TEST_ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: MCP_TEST_REDIRECT,
+          code_verifier: pkce.verifier,
+          client_id: app.clientId,
+        }),
+      })
+    );
+
+    expect(
+      z.object({ scope: z.string() }).parse(await ssoToken.json()).scope
+    ).toBe("openid");
 
     // Self-registered clients do not show up among the administrator's SSO apps.
     const state = await worker.fetch(

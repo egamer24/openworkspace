@@ -93,6 +93,11 @@ async function enforceRateLimit(
   throw new OidcError("temporarily_unavailable", input.message, 429);
 }
 
+/** The endpoints whose refusals any origin may read: token, revocation, userinfo. */
+function answersAnyOrigin(path: string) {
+  return ["/token", "/revoke", "/userinfo"].some((end) => path.endsWith(end));
+}
+
 /** The OAuth endpoints' `onError`: an OAuth error response (RFC 6749 section 5.2). */
 const oauthErrorResponse: ErrorHandler<AppEnv> = (error, c) => {
   const normalized = oidcError(error);
@@ -105,6 +110,12 @@ const oauthErrorResponse: ErrorHandler<AppEnv> = (error, c) => {
     c.req.header("authorization")?.startsWith("Basic ")
   ) {
     c.header("www-authenticate", 'Basic realm="OIDC token endpoint"');
+  }
+
+  // A browser-based client reads why it was refused (an error holds nothing
+  // a page could misuse), whichever origins an admin app's answers go to.
+  if (c.req.header("origin") && answersAnyOrigin(c.req.path)) {
+    c.header("access-control-allow-origin", "*");
   }
 
   return c.json(
@@ -242,12 +253,16 @@ function parseAuthorizationParameters(
 
   if (
     [...prompts].some(
-      (prompt) => !["none", "login", "consent"].includes(prompt)
+      (prompt) =>
+        !["none", "login", "consent", "select_account"].includes(prompt)
     ) ||
     (prompts.has("none") && prompts.size > 1)
   ) {
     throw new OidcError("invalid_request", "Unsupported prompt value");
   }
+
+  // A session holds one person, so there is no account to choose.
+  prompts.delete("select_account");
 
   const maxAgeRaw = url.searchParams.get("max_age");
 
@@ -456,12 +471,42 @@ function constantTimeEqual(left: string, right: string) {
   return difference === 0;
 }
 
+/**
+ * CORS for a token, revocation or userinfo answer. An app an administrator
+ * added is answered at the origins they listed; a self-registered one (an
+ * MCP client, possibly in a browser, like MCP Inspector) anywhere, since it
+ * is public and holds no secret a page could misuse: its code is useless
+ * without its PKCE verifier.
+ */
 function allowClientOrigin(c: Context<AppEnv>, client: OidcClient) {
   const origin = c.req.header("origin");
 
-  if (!origin || !client.allowedOrigins.includes(origin)) return;
+  if (!origin) return;
+
+  if (clientRules(client).selfRegistered) {
+    c.header("access-control-allow-origin", "*");
+
+    return;
+  }
+
+  if (!client.allowedOrigins.includes(origin)) return;
   c.header("access-control-allow-origin", origin);
   c.header("vary", "Origin");
+}
+
+/** A CORS preflight answer for `methods`, with the headers OAuth and MCP clients send. */
+function corsPreflight(c: Context<AppEnv>, origin: string, methods: string) {
+  c.header("access-control-allow-origin", origin);
+  c.header("access-control-allow-methods", methods);
+  c.header(
+    "access-control-allow-headers",
+    "authorization, content-type, mcp-protocol-version"
+  );
+  c.header("access-control-max-age", "600");
+
+  if (origin !== "*") c.header("vary", "Origin");
+
+  return c.body(null, 204);
 }
 
 /** One metadata document for both OpenID Connect Discovery and RFC 8414. */
@@ -490,6 +535,9 @@ function authorizationServerMetadata(issuer: string) {
       "nonce",
       "amr",
       "name",
+      "given_name",
+      "family_name",
+      "preferred_username",
       "picture",
       "email",
       "email_verified",
@@ -521,12 +569,16 @@ export const wellKnownRoutes = new Hono<AppEnv>()
 
     return c.json(authorizationServerMetadata(oidcIssuer(c.env)));
   })
+  // Browser-based MCP clients (MCP Inspector) read all of these cross-origin.
+  .options("/*", (c) => corsPreflight(c, "*", "GET, OPTIONS"))
   .get("/oauth-protected-resource/mcp", (c) => {
+    c.header("access-control-allow-origin", "*");
     c.header("cache-control", "public, max-age=300");
 
     return c.json(protectedResourceMetadata(c.env, new URL(c.req.url).origin));
   })
   .get("/oauth-protected-resource", (c) => {
+    c.header("access-control-allow-origin", "*");
     c.header("cache-control", "public, max-age=300");
 
     return c.json(protectedResourceMetadata(c.env, new URL(c.req.url).origin));
@@ -540,6 +592,7 @@ export const wellKnownRoutes = new Hono<AppEnv>()
     );
 
     if (!metadata) return c.notFound();
+    c.header("access-control-allow-origin", "*");
     c.header("cache-control", "public, max-age=300");
 
     return c.json(metadata);
@@ -776,6 +829,9 @@ export const oidcRoutes = new Hono<AppEnv>()
       );
     }
   })
+  // Before the request names its client, the preflight cannot know it: an
+  // origin an administrator's app lists is answered as itself, any other
+  // as "*", which only self-registered (public) clients' answers carry.
   .on("OPTIONS", ["/token", "/userinfo", "/revoke"], async (c) => {
     const origin = c.req.header("origin");
 
@@ -794,17 +850,12 @@ export const oidcRoutes = new Hono<AppEnv>()
         )
         .limit(1);
 
-      if (allowed) {
-        c.header("access-control-allow-origin", origin);
-        c.header("access-control-allow-methods", "POST, OPTIONS");
-        c.header("access-control-allow-headers", "authorization, content-type");
-        c.header("access-control-max-age", "600");
-        c.header("vary", "Origin");
-      }
+      return corsPreflight(c, allowed ? origin : "*", "GET, POST, OPTIONS");
     }
 
     return c.body(null, 204);
   })
+  .options("/register", (c) => corsPreflight(c, "*", "POST, OPTIONS"))
   .post("/token", async (c) => {
     await enforceRateLimit(c, {
       action: "oidc-token-ip",
@@ -922,6 +973,8 @@ export const oidcRoutes = new Hono<AppEnv>()
     return c.json(userinfo.claims);
   })
   .post("/register", async (c) => {
+    // Any page may register a public client, and read why it was refused.
+    c.header("access-control-allow-origin", "*");
     await enforceRateLimit(c, {
       action: "oauth-register",
       identifier: clientAddress(c.req.raw),
