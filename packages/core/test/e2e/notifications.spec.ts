@@ -136,3 +136,52 @@ test("Settings → Notifications turns this device's notifications on and off", 
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Enable" })).toBeVisible();
 });
+
+test("a device whose browser dropped its subscription is offered to turn notifications on again", async ({
+  page,
+}) => {
+  await page.addInitScript(fakePushManager);
+  await page.goto("/");
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/auth/mock/login") && response.ok()
+    ),
+    page.getByRole("button", { name: "Open seeded local demo" }).click(),
+  ]);
+  await page.goto("/settings/notifications");
+  await page.getByRole("button", { name: "Enable" }).click();
+  await expect(page.getByRole("button", { name: "Disable" })).toBeVisible();
+
+  // The push service rotated it, say: allowed, but no subscription.
+  const dropSubscription = () =>
+    page.evaluate(() => localStorage.removeItem("e2e-push-subscription"));
+
+  await dropSubscription();
+  await page.goto("/");
+
+  const offer = page.getByText("Notifications are off on this device");
+  await expect(offer).toBeVisible();
+
+  const registered = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/push/subscriptions") &&
+      response.request().method() === "PUT"
+  );
+
+  await page.getByRole("button", { name: "Turn on" }).click();
+  expect((await registered).ok()).toBe(true);
+  await expect(
+    page.getByText("Notifications enabled on this device")
+  ).toBeVisible();
+
+  // Kept off, it isn't offered again.
+  await dropSubscription();
+  await page.reload();
+  await expect(offer).toBeVisible();
+  await page.getByRole("button", { name: "Keep off" }).click();
+  await expect(offer).toBeHidden();
+  await page.reload();
+  await expect(page.getByRole("heading").first()).toBeVisible();
+  await expect(offer).toBeHidden();
+});

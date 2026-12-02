@@ -82,6 +82,57 @@ self.addEventListener("push", (event) => {
   );
 });
 
+/** A VAPID public key, as /api/push/config gives it (base64url), as bytes. */
+const vapidKeyBytes = (key) => {
+  const base64 = (key + "=".repeat((4 - (key.length % 4)) % 4))
+    .replaceAll("-", "+")
+    .replaceAll("_", "/");
+
+  return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+};
+
+const pushRequest = (method, body) =>
+  fetch("/api/push/subscriptions", {
+    method,
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+// The browser replaced or dropped this device's subscription (its push
+// service rotated it, or it expired): subscribe again with the server's key
+// and register the new one, or the device stops getting notifications
+// without a word. A browser that only allows subscribing from a click
+// refuses here, and the app offers to turn notifications on at its next start.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      let next = event.newSubscription;
+
+      if (!next) {
+        const config = await (await fetch("/api/push/config")).json();
+
+        if (!config.publicKey) return;
+        next = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: vapidKeyBytes(config.publicKey),
+        });
+      }
+
+      const { endpoint, keys } = next.toJSON();
+      await pushRequest("PUT", { endpoint, keys });
+
+      const old = event.oldSubscription;
+
+      if (old && old.endpoint !== endpoint) {
+        await pushRequest("DELETE", { endpoint: old.endpoint });
+      }
+    })().catch((error) =>
+      console.warn("Could not renew the push subscription", error)
+    )
+  );
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
 

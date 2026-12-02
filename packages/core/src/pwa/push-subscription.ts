@@ -1,9 +1,61 @@
 import type { PushSubscriptionData } from "@mmmike/web-push/client";
+import { toast } from "sonner";
 
 import { api, responseJson } from "../lib/api";
 import { pushKeyMatches } from "./push-key";
 
 const SERVICE_WORKER_READY_TIMEOUT_MS = 10_000;
+
+/** Set when the person turned this device's notifications off, so the app doesn't offer them again. */
+const TURNED_OFF_KEY = "openworkspace-push-off";
+
+function turnedOff() {
+  try {
+    return localStorage.getItem(TURNED_OFF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setTurnedOff(off: boolean) {
+  try {
+    if (off) localStorage.setItem(TURNED_OFF_KEY, "1");
+    else localStorage.removeItem(TURNED_OFF_KEY);
+  } catch {
+    // Without storage the offer just comes back on the next start.
+  }
+}
+
+let offered = false;
+
+/**
+ * Notifications are allowed here but the browser has no subscription: it
+ * dropped it (a push service rotates them; some browsers only resubscribe
+ * on a click). Offers to turn them on again, once per start.
+ */
+async function offerToTurnOnAgain() {
+  if (offered || turnedOff()) return;
+  offered = true;
+
+  const config = await responseJson(await api.api.push.config.$get());
+  const { publicKey } = config;
+
+  if (!publicKey) return;
+
+  toast("Notifications are off on this device", {
+    description: "This browser stopped getting them.",
+    duration: Number.POSITIVE_INFINITY,
+    action: {
+      label: "Turn on",
+      onClick: () => {
+        enableCurrentPushSubscription(publicKey)
+          .then(() => toast.success("Notifications enabled on this device"))
+          .catch((error: Error) => toast.error(error.message));
+      },
+    },
+    cancel: { label: "Keep off", onClick: () => setTurnedOff(true) },
+  });
+}
 
 function pushIsSupported() {
   return (
@@ -119,7 +171,13 @@ export async function syncCurrentPushSubscription() {
   const registration = await navigator.serviceWorker.getRegistration();
   const current = await registration?.pushManager.getSubscription();
 
-  if (!registration || !current) return;
+  if (!registration) return;
+
+  if (!current) {
+    if (Notification.permission === "granted") await offerToTurnOnAgain();
+
+    return;
+  }
 
   if (Notification.permission === "denied") {
     await removeServerPushSubscription(current.endpoint);
@@ -190,9 +248,12 @@ export async function enableCurrentPushSubscription(publicKey: string) {
     if (subscription !== current) await subscription.unsubscribe();
     throw error;
   }
+
+  setTurnedOff(false);
 }
 
 export async function disableCurrentPushSubscription() {
+  setTurnedOff(true);
   const subscription = await currentBrowserPushSubscription();
 
   if (!subscription) return { browserUnsubscribed: true };
