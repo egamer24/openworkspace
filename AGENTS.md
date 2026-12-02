@@ -18,3 +18,10 @@
   forms, the composer. Select by role and label.
 - **Proving a test fails without the fix** is for security fixes and subtle
   bugs, not every change.
+
+## Releases
+
+- Before tagging, plan a real deployment with this checkout's packages:
+  `bun scripts/plan-deployment.ts <deployment project>`. Nothing is deployed.
+  The tests and `alchemy dev` never deploy to Cloudflare, so what only a
+  deploy builds (tokens a module mints, its resources) is checked only there.
