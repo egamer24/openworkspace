@@ -758,6 +758,39 @@ describe("mailbox conversation index", () => {
     ).toEqual([`msg_split_thread_original`, reply.id, followUp.id]);
   });
 
+  it("keeps a legitimate reply to an imported thread in Spam out of Spam", async () => {
+    const mailboxId = `mbx_reply_spam_thread_${crypto.randomUUID()}`;
+    const mailbox = mailboxStub(mailboxId);
+
+    await mailbox.seedMailbox(
+      [],
+      [
+        {
+          ...incoming({
+            id: "msg_reply_spam_thread_original",
+            conversationId: "conv_imp_reply_spam_thread",
+            timelineAt: new Date(Date.now() - 60_000),
+            bodyText: "Imported in Spam.",
+          }),
+          messageIdHeader: "<reply-spam-thread-original@example.net>",
+        },
+      ],
+      [{ id: "conv_imp_reply_spam_thread", mailboxState: "spam" }]
+    );
+
+    const reply = await deliverInbound(mailbox, mailboxId, {
+      id: `delivery_reply_spam_thread_${crypto.randomUUID()}`,
+      from: "sender@example.net",
+      body: "A follow-up.",
+      inReplyTo: "<reply-spam-thread-original@example.net>",
+    });
+
+    expect(reply.conversationId).not.toBe("conv_imp_reply_spam_thread");
+    expect(
+      await mailbox.getConversationSnapshot(reply.conversationId)
+    ).toMatchObject({ mailboxState: "active" });
+  });
+
   it("does not merge an imported spam thread into the conversation it names", async () => {
     const mailboxId = `mbx_import_not_spam_${crypto.randomUUID()}`;
     const mailbox = mailboxStub(mailboxId);
