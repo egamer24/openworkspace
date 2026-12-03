@@ -1,4 +1,11 @@
-import { Check, ChevronDown, ChevronsUpDown, GitBranch } from "lucide-react";
+import {
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronsUpDown,
+  GitBranch,
+  HardDrive,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
@@ -17,6 +24,8 @@ import {
 
 /** Apps on the way: listed as coming soon until a module brings one. */
 const upcoming: { label: string; Icon: LucideIcon }[] = [
+  { label: "Calendar", Icon: Calendar },
+  { label: "Drive", Icon: HardDrive },
   { label: "Git", Icon: GitBranch },
 ];
 
