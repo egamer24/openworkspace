@@ -52,7 +52,7 @@ async function authorize(page: Page, scope: string) {
   await expect(page).toHaveURL(/\/oidc\/consent\//u);
 }
 
-test("the consent screen lists each scope by area, administration off", async ({
+test("the consent screen lists each scope by area, folded, administration off", async ({
   page,
 }) => {
   await signIn(page);
@@ -64,8 +64,18 @@ test("the consent screen lists each scope by area, administration off", async ({
   await expect(page.getByText("127.0.0.1:33418")).toBeVisible();
   const permissions = page.getByLabel("Requested permissions");
 
-  // Each scope reads as what it does; its name is only a tooltip.
+  // Each area starts folded, saying how much of it is allowed.
   const people = permissions.getByRole("region", { name: "People" });
+  const peopleFold = people.getByRole("button", { name: /People/u });
+  await expect(peopleFold).toContainText("1 of 1");
+  await expect(peopleFold).toHaveAttribute("aria-expanded", "false");
+
+  // Unfolded, each scope reads as what it does; its name is only a tooltip.
+  await peopleFold.click();
+  await permissions
+    .getByRole("region", { name: "Your profile" })
+    .getByRole("button", { name: /Your profile/u })
+    .click();
   await expect(
     people.getByTitle("people.read").getByRole("checkbox")
   ).toBeChecked();
@@ -77,7 +87,7 @@ test("the consent screen lists each scope by area, administration off", async ({
       .getByRole("checkbox")
   ).toBeChecked();
 
-  // Administration starts folded, and off.
+  // Administration starts off.
   const administration = permissions.getByRole("region", {
     name: "Administration",
   });

@@ -47,11 +47,14 @@ type ConsentScope = ScopeInfo & {
 function ScopeSection({
   title,
   scopes,
+  open,
   chosen,
   onChange,
 }: {
   title: string;
   scopes: ConsentScope[];
+  /** Whether it starts unfolded. */
+  open: boolean;
   chosen: readonly string[];
   onChange: (ids: readonly string[], allowed: boolean) => void;
 }) {
@@ -62,8 +65,7 @@ function ScopeSection({
 
   return (
     <section aria-label={title}>
-      {/* Administration starts folded, its scopes off: the count says so. */}
-      <Collapsible defaultOpen={scopes[0]?.group !== "administration"}>
+      <Collapsible defaultOpen={open}>
         <div className="flex items-center gap-3 px-3.5 py-2">
           <Checkbox
             aria-label={`Allow everything under ${title}`}
@@ -126,7 +128,11 @@ function ScopeSection({
   );
 }
 
-/** The scopes asked for, under Your profile, the modules' groups (e.g. Mail), People and Administration. */
+/**
+ * The scopes asked for, under Your profile, the modules' groups (e.g. Mail),
+ * People and Administration: folded, so the screen stays short, unless
+ * there is only one.
+ */
 function ScopeChooser({
   scopes,
   chosen,
@@ -136,16 +142,19 @@ function ScopeChooser({
   chosen: readonly string[];
   onChange: (ids: readonly string[], allowed: boolean) => void;
 }) {
+  const groups = groupScopes(scopes);
+
   return (
     <div
       aria-label="Requested permissions"
       className="divide-border bg-surface ring-border divide-y rounded-lg text-left ring-1"
     >
-      {groupScopes(scopes).map(({ group, title }) => (
+      {groups.map(({ group, title }) => (
         <ScopeSection
           key={group}
           title={title}
           scopes={scopes.filter((scope) => scope.group === group)}
+          open={groups.length === 1}
           chosen={chosen}
           onChange={onChange}
         />

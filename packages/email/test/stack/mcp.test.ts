@@ -145,7 +145,7 @@ describe("account MCP", () => {
 
     expect(anonymous.status).toBe(401);
     expect(anonymous.headers.get("www-authenticate")).toBe(
-      `Bearer resource_metadata="${MCP_TEST_ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="mail.read mail.send mail.organize offline_access"`
+      `Bearer resource_metadata="${MCP_TEST_ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="mail.read mail.send mail.organize people.read admin.people admin.teams admin.webhooks admin.apps admin.blocked_senders admin.import_mail admin.workspace admin.access offline_access"`
     );
 
     const resourceMetadata = await worker.fetch(

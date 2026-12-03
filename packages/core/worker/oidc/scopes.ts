@@ -139,17 +139,13 @@ export function defaultSelfRegisteredScopes() {
 }
 
 /**
- * The scopes a client is pointed at when it has no token: the modules'
- * everyday scopes and refresh tokens. Administration has to be asked for by
- * name (see scopes_supported).
+ * The scopes a client is pointed at when it has no token: every workspace
+ * scope and refresh tokens, since most clients ask for exactly these. The
+ * consent screen leaves out what the person can't use and starts
+ * administration unchecked.
  */
 export function suggestedScopes() {
-  return [
-    ...workspaceModules().flatMap((module) =>
-      (module.oauthScopes?.scopes ?? []).map((scope) => scope.id)
-    ),
-    "offline_access",
-  ];
+  return [...workspaceScopeIds(), "offline_access"];
 }
 
 /** Known scopes that act on the workspace, i.e. everything but identity. */

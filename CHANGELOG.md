@@ -5,6 +5,16 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Changed
+
+- MCP clients are pointed at every workspace scope, not only mail, so
+  ChatGPT and others can also see people and, once an administrator ticks
+  them on the consent screen, use the administration tools.
+- The consent screen starts with each area folded to one line, so a request
+  for many scopes still fits on one screen.
+
 ## 0.6.5 — 2026-12-03
 
 ### Changed
