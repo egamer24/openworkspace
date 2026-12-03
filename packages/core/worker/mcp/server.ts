@@ -37,7 +37,7 @@ export function createAccountMcpServer(input: {
     register(tool, { api: input.api, scopes: input.scopes });
   }
 
-  registerAdminTools(tool, input.api);
+  registerAdminTools(tool, input.api, input.scopes);
 
   if (input.events) registerEvents(server, input.events);
 

@@ -593,7 +593,11 @@ describe("account MCP", () => {
     expect(await administrationResponse.json()).toMatchObject({
       result: {
         resultType: "complete",
-        structuredContent: { ok: true, teams: expect.any(Array) },
+        structuredContent: {
+          ok: true,
+          teams: expect.any(Array),
+          scopes: expect.arrayContaining(["people.read"]),
+        },
       },
     });
 

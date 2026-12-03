@@ -44,7 +44,12 @@ const accessLinkOutput = toolOutput({
 const administrationOutput = toolOutput({
   permissions: z
     .array(z.string())
-    .describe("What you may administer; sections outside it come back empty"),
+    .describe(
+      "The sections you may administer; sections outside it come back empty. Administrator-only powers (admin.workspace, admin.access) are not sections: see scopes"
+    ),
+  scopes: z
+    .array(z.string())
+    .describe("The scopes this app was granted that you may use now"),
   mailDomains: z.array(z.string()),
   users: z.array(withId({ name: z.string(), role: z.string() })),
   mailboxes: z.array(
@@ -91,7 +96,8 @@ const adminWrite = {
  */
 export function registerAdminTools(
   tool: ScopedToolRegistrar,
-  api: AccountApiClient
+  api: AccountApiClient,
+  scopes: readonly string[]
 ) {
   tool(PEOPLE_READ_SCOPE)(
     "get_administration",
@@ -107,7 +113,11 @@ export function registerAdminTools(
         openWorldHint: false,
       },
     },
-    () => runTool(() => api.json("/admin/state"))
+    () =>
+      runTool(async () => ({
+        ...(await api.json("/admin/state")),
+        scopes: [...scopes],
+      }))
   );
 
   tool("admin.webhooks")(

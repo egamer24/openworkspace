@@ -5,6 +5,13 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Changed
+
+- The MCP tool `get_administration` also answers with the scopes the app was
+  granted, so an agent no longer takes administrator-only scopes for missing.
+
 ## 0.6.6 — 2026-12-03
 
 ### Changed
