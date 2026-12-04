@@ -27,7 +27,7 @@ const identityLabels: Record<IdentityScope, string> = {
   openid: "Confirm who you are",
   profile: "See your name and profile picture",
   email: "See your personal email address",
-  groups: "See which of the teams that may use this app you are in",
+  groups: "See your teams that can use this app",
   offline_access: "Stay connected while you are away",
 };
 
