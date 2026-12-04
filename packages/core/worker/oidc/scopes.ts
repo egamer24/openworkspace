@@ -35,7 +35,7 @@ const peopleReadScope: ScopeDefinition = {
   id: PEOPLE_READ_SCOPE,
   group: "people",
   groupTitle: coreScopeGroups.people,
-  label: "See the people, teams and mailboxes in the workspace",
+  label: "See the people and teams in the workspace",
   dangerous: false,
   // The administration overview is for people who manage something.
   covers: (user) => effectivePermissions(user).length > 0,

@@ -66,7 +66,7 @@ export function useDomainAddress(domains: readonly string[]) {
 export type DomainAddress = ReturnType<typeof useDomainAddress>;
 
 /**
- * An address on one of the workspace's mail domains: the person types the local
+ * An address on one of the workspace's domains: the person types the local
  * part, and the domain sits inside the field on the right, fixed with one
  * domain and a compact picker with several. A pasted full address fills both.
  */

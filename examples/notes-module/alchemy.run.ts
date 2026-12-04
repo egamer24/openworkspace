@@ -12,7 +12,7 @@ export default Alchemy.Stack(
   { providers: providers(), state: Cloudflare.state() },
   OpenWorkspace({
     hostname: "workspace.example.com",
-    mailDomains: ["example.com"],
+    domains: ["example.com"],
     modules: [Email(), Notes()],
   })
 );

@@ -1,16 +1,12 @@
 import { describe, expect, it } from "bun:test";
 
 import { createDb } from "@open-workspace/core/module";
-import {
-  mailboxes,
-  teamMembers,
-  teams,
-  users,
-} from "@open-workspace/core/schema";
+import { teamMembers, teams, users } from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
+import { mailboxes } from "../../worker/db/schema";
 import { readJson } from "./json.ts";
 import {
   env,
@@ -60,6 +56,7 @@ describe("read-only mailbox access", () => {
       db.insert(users).values({
         id: userId,
         name: "Reader",
+        email: `${userId}@example.test`,
         role: "member",
         status: "active",
         createdAt: now,
@@ -76,7 +73,7 @@ describe("read-only mailbox access", () => {
       db.insert(teamMembers).values({
         teamId,
         userId,
-        canSend: false,
+        permissions: [],
         createdAt: now,
       }),
       db.insert(mailboxes).values({

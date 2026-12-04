@@ -2,14 +2,12 @@ import {
   bearerToken,
   createDb,
   describeIssues,
-  mailboxAddressSql,
   overRateLimit,
   resourceAccessToken,
   resourceChallenge,
   vapidConfiguration,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
-import { mailboxAccess, mailboxes } from "@open-workspace/core/schema";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -23,6 +21,8 @@ import {
   MAIL_SEND_SCOPE,
   mailScopes,
 } from "../../shared/permissions";
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailboxAccess, mailboxes } from "../db/schema";
 import {
   createComposerUploadIntent,
   finalizeComposerUpload,

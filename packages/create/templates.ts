@@ -4,7 +4,7 @@ export type ProjectAnswers = {
   /** Hostname the app is served on, e.g. "workspace.acme.com". */
   hostname: string;
   /** Mail domains, primary first. */
-  mailDomains: string[];
+  domains: string[];
   ai: "none" | "cloudflare" | "openai" | "anthropic";
   /** Where it deploys: the Cloudflare account, and the Alchemy profile signed in to it (none with environment credentials). */
   cloudflare?: {
@@ -151,7 +151,7 @@ export default Alchemy.Stack(
       hostname: ${JSON.stringify(answers.hostname)},
       // Mail domains, primary first. Every address is on one of them.
       // Email() turns on Email Routing and Email Sending for each.
-      mailDomains: ${JSON.stringify(answers.mailDomains)},${ai}
+      domains: ${JSON.stringify(answers.domains)},${ai}
       modules: [Email()],
       // \`bun run dev\` serves the workspace at http://localhost:5173, where
       // passkeys work too; the hostname above is only for the deploy.
@@ -238,9 +238,9 @@ changes this one workspace. Use the scripts, not a bare \`alchemy deploy\`: that
 deploys stage \`live_<your user>\`, a second, empty workspace on the same domains.
 
 Open https://${answers.hostname} and create the first administrator with a passkey,
-using an address on ${answers.mailDomains[0]}.
+using an address on ${answers.domains[0]}.
 
-Alchemy turns on Email Routing for ${answers.mailDomains.join(", ")}, sends every
+Alchemy turns on Email Routing for ${answers.domains.join(", ")}, sends every
 address to the Worker, onboards the mail domains to Email Sending, and subscribes
 the delivery events queue. Email Routing adds the zones' MX and SPF records and
 locks them; remove another mail provider's MX records from a zone first, or the

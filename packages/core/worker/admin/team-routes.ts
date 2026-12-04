@@ -1,25 +1,26 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 
+import { sameTeamPermissions } from "../../shared/workspace";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
-import { uniqueConflict } from "../db/errors";
-import { mailboxes, teamMembers, teams, users } from "../db/schema";
+import { uniqueConflict, violatesForeignKey } from "../db/errors";
+import { teamMembers, teams, users } from "../db/schema";
 import type { AppEnv } from "../env";
 import { inJsonList, insertRowSlices, nonEmptyBatch } from "../lib/batch";
 import type { BatchStatement } from "../lib/batch";
 import { apiError } from "../lib/http";
 import { createId } from "../lib/ids";
 import { zValidator } from "../lib/validator";
+import { allTeamPermissionIds, runModuleHooks } from "../modules";
 import { insertOidcAudit } from "../oidc/service";
 import {
   changesAccess,
   changesTeams,
   followAccessChange,
 } from "./access-changes";
-import { announceAddressChanges } from "./mailbox-routes";
 import { hasKnownUserIds } from "./records";
 import {
   personTeamsChangeSchema,
@@ -28,15 +29,6 @@ import {
 } from "./schemas";
 import { userTargetRefusal } from "./target-guard";
 import type { UserTargetRefusal } from "./target-guard";
-
-async function teamMailboxIds(db: Database, teamIds: readonly string[]) {
-  const rows = await db
-    .select({ id: mailboxes.id })
-    .from(mailboxes)
-    .where(inJsonList(mailboxes.teamId, teamIds));
-
-  return rows.map((row) => row.id);
-}
 
 /**
  * Changing who is on a team acts on each person added, removed or whose
@@ -65,40 +57,52 @@ function refused(c: Context<AppEnv>, refusal: MembershipRefusal) {
   return apiError(c, refusal.status, refusal.code, refusal.message);
 }
 
-/**
- * After a change of who is on `teamIds` is stored: their addresses are
- * announced (members are part of them), and access to their mailboxes
- * follows, taken away when `lostAccess`. Single sign-on apps follow after
- * every change here (`changesTeams`, `changesAccess` on the routes).
- */
-async function membershipChanged(
-  c: Context<AppEnv>,
-  db: Database,
-  teamIds: readonly string[],
-  lostAccess: boolean
-) {
-  await announceAddressChanges(c.env, {
-    updated: await teamMailboxIds(db, teamIds),
-    accessChanged: lostAccess,
-  });
+/** The teams `userId` is on, or would be while active: theirs, and every team for everyone. */
+export async function teamsOf(db: Database, userId: string) {
+  const rows = await db
+    .select({ id: teams.id })
+    .from(teams)
+    .leftJoin(
+      teamMembers,
+      and(eq(teamMembers.teamId, teams.id), eq(teamMembers.userId, userId))
+    )
+    .where(or(eq(teams.everyone, true), isNotNull(teamMembers.userId)));
+
+  return rows.map((row) => row.id);
 }
 
-/** Who is on a team now, with their send rights; an everyone team keeps no rows. */
+/**
+ * After a change of who is on `teamIds` (or what they may do there) is
+ * stored, the modules follow (`teamsChanged`); a failure is logged. Single
+ * sign-on apps follow after every change here (`changesTeams`,
+ * `changesAccess` on the routes).
+ */
+export async function teamsChanged(env: Env, teamIds: readonly string[]) {
+  if (!teamIds.length) return;
+
+  try {
+    await runModuleHooks("teamsChanged", env, teamIds);
+  } catch (error) {
+    console.error("A module could not follow a change of teams", error);
+  }
+}
+
+/** Who is on a team now; an everyone team keeps no rows. */
 async function currentMembers(db: Database, teamId: string) {
   const rows = await db
-    .select({ userId: teamMembers.userId, canSend: teamMembers.canSend })
+    .select({ userId: teamMembers.userId })
     .from(teamMembers)
     .where(eq(teamMembers.teamId, teamId));
 
-  return new Map(rows.map((row) => [row.userId, row.canSend]));
+  return rows.map((row) => row.userId);
 }
 
 /**
- * A change of who is on teams: people added to one (or whose send rights
- * on it change), and people taken off one.
+ * A change of who is on teams: people added to one (or whose team
+ * permissions on it change), and people taken off one.
  */
 export type MembershipChange = {
-  added: readonly { teamId: string; userId: string; canSend: boolean }[];
+  added: readonly { teamId: string; userId: string; permissions: string[] }[];
   removed: readonly { teamId: string; userId: string }[];
 };
 
@@ -139,24 +143,26 @@ export async function changeMembership(
     .select({
       teamId: teamMembers.teamId,
       userId: teamMembers.userId,
-      canSend: teamMembers.canSend,
+      permissions: teamMembers.permissions,
     })
     .from(teamMembers)
     .where(inJsonList(teamMembers.teamId, teamIds));
 
-  const canSendNow = new Map(
-    current.map((row) => [`${row.teamId}\0${row.userId}`, row.canSend])
+  const permissionsNow = new Map(
+    current.map((row) => [`${row.teamId}\0${row.userId}`, row.permissions])
   );
 
   const key = (member: { teamId: string; userId: string }) =>
     `${member.teamId}\0${member.userId}`;
 
-  const added = change.added.filter(
-    (member) => canSendNow.get(key(member)) !== member.canSend
-  );
+  const added = change.added.filter((member) => {
+    const now = permissionsNow.get(key(member));
+
+    return !now || !sameTeamPermissions(now, member.permissions);
+  });
 
   const removed = change.removed.filter((member) =>
-    canSendNow.has(key(member))
+    permissionsNow.has(key(member))
   );
 
   const refusal = await membershipRefusal(
@@ -197,7 +203,7 @@ export async function changeMembership(
         .values(slice.map((member) => ({ ...member, createdAt: now })))
         .onConflictDoUpdate({
           target: [teamMembers.teamId, teamMembers.userId],
-          set: { canSend: sql`excluded.can_send` },
+          set: { permissions: sql`excluded.permissions` },
         })
     ),
   ]);
@@ -214,17 +220,12 @@ export async function changeMembership(
     }
   }
 
-  // Switching Everyone changes a mailbox even when there are no explicit members.
+  // Switching Everyone changes the team even when there are no explicit members.
   if (options.everyoneTeamId && !teamIds.includes(options.everyoneTeamId)) {
     teamIds.push(options.everyoneTeamId);
   }
 
-  await membershipChanged(
-    c,
-    db,
-    teamIds,
-    removed.length > 0 || Boolean(options.everyoneTeamId)
-  );
+  await teamsChanged(c.env, teamIds);
 
   return null;
 }
@@ -338,9 +339,10 @@ export const teamAdminRoutes = new Hono<AppEnv>()
     const change: MembershipChange = everyone
       ? {
           added: [],
-          removed: [...(await currentMembers(db, teamId)).keys()].map(
-            (userId) => ({ teamId, userId })
-          ),
+          removed: (await currentMembers(db, teamId)).map((userId) => ({
+            teamId,
+            userId,
+          })),
         }
       : {
           added: (input.members?.added ?? []).map((member) => ({
@@ -453,7 +455,11 @@ export const teamAdminRoutes = new Hono<AppEnv>()
         c,
         db,
         {
-          added: added.map((teamId) => ({ teamId, userId, canSend: true })),
+          added: added.map((teamId) => ({
+            teamId,
+            userId,
+            permissions: allTeamPermissionIds(),
+          })),
           removed: removed.map((teamId) => ({ teamId, userId })),
         },
         {
@@ -487,31 +493,34 @@ export const teamAdminRoutes = new Hono<AppEnv>()
     const refusal = await membershipRefusal(
       c,
       db,
-      (await currentMembers(db, teamId)).keys(),
+      await currentMembers(db, teamId),
       team.everyone
     );
 
     if (refusal) return refused(c, refusal);
 
-    if ((await teamMailboxIds(db, [teamId])).length > 0) {
-      return apiError(
-        c,
-        409,
-        "CONFLICT",
-        "Move the team's mailboxes to another team or delete them first"
-      );
-    }
+    try {
+      await db.batch([
+        db.delete(teams).where(eq(teams.id, teamId)),
+        insertOidcAudit(db, {
+          eventType: "team.deleted",
+          actorUserId: c.get("user").id,
+          detail: { teamId },
+        }),
+      ]);
+    } catch (error) {
+      // A module's rows that belong to the team (its addresses) hold it.
+      if (violatesForeignKey(error)) {
+        return apiError(
+          c,
+          409,
+          "CONFLICT",
+          "Move what belongs to the team, such as its addresses, to another team or delete it first"
+        );
+      }
 
-    await db.batch([
-      db.delete(teams).where(eq(teams.id, teamId)),
-      insertOidcAudit(db, {
-        eventType: "team.deleted",
-        actorUserId: c.get("user").id,
-        detail: { teamId },
-      }),
-    ]);
-    // It has no addresses left; its members lose its apps.
-    await membershipChanged(c, db, [], true);
+      throw error;
+    }
 
     return c.json({ ok: true as const });
   });

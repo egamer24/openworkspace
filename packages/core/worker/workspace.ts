@@ -16,7 +16,6 @@ import { authRoutes } from "./auth/routes";
 import { runBackupTick } from "./backups/job";
 import { bootstrapRoutes } from "./bootstrap";
 import { configureWorkspace } from "./config";
-import { reportUnlistedMailboxDomains } from "./config/mail-domains";
 import type { WorkspaceConfigInput } from "./config/schema";
 import { createDb } from "./db/client";
 import type { AppEnv } from "./env";
@@ -89,10 +88,6 @@ function notFound(c: Context<AppEnv>) {
 /** Core's routes; the browser's typed client is built from these. */
 export const coreApp = new Hono<AppEnv>()
   .use("/api/*", verifySameOrigin)
-  .use("/api/*", async (c, next) => {
-    c.executionCtx.waitUntil(reportUnlistedMailboxDomains(c.env.DB));
-    await next();
-  })
   .get("/api/health", (c) => c.json({ ok: true as const }))
   .get("/api/modules", (c) =>
     c.json({
@@ -148,7 +143,7 @@ function queueRole(env: Env, queue: string) {
  * server factory, and exports the result as default:
  *
  * ```ts
- * export default createWorkspace({ mailDomains: ["example.com"], modules: [email()] });
+ * export default createWorkspace({ domains: ["example.com"], modules: [email()] });
  * ```
  */
 export function createWorkspace(options: WorkspaceOptions) {
@@ -226,8 +221,6 @@ export function createWorkspace(options: WorkspaceOptions) {
       );
     },
     async email(message, env, ctx) {
-      ctx.waitUntil(reportUnlistedMailboxDomains(env.DB));
-
       if (!mailHandler?.email) {
         message.setReject("This workspace does not receive mail");
 

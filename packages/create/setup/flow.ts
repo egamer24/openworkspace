@@ -135,10 +135,10 @@ export async function runCreate(options: CreateOptions, deps: CreateDeps) {
 
     const api = deps.cloudflare(credentials.auth);
 
-    const mail = await chooseMailDomains(
+    const mail = await chooseDomains(
       zones,
       api,
-      options.mailDomains,
+      options.domains,
       [],
       options.deploy,
       deps
@@ -162,7 +162,7 @@ export async function runCreate(options: CreateOptions, deps: CreateDeps) {
     const answers: ProjectAnswers = {
       name,
       hostname,
-      mailDomains: mail.domains,
+      domains: mail.domains,
       ai: ai.choice,
       cloudflare: {
         account,
@@ -273,7 +273,7 @@ function projectName(options: CreateOptions, deps: CreateDeps) {
 
 /** Writes package.json and installs it: signing in uses the project's own Alchemy. */
 async function install(name: string, directory: string, deps: CreateDeps) {
-  const answers = { name, hostname: "", mailDomains: [], ai: "none" as const };
+  const answers = { name, hostname: "", domains: [], ai: "none" as const };
 
   writeFileSync(join(directory, "package.json"), packageJson(answers));
   writeFileSync(join(directory, "tsconfig.json"), tsconfigJson);
@@ -651,7 +651,7 @@ async function uniqueProfileName(name: string, alchemy: ProjectAlchemy) {
 }
 
 /** Mail domains, primary first, chosen from the account's zones; warns about another provider's MX records. */
-async function chooseMailDomains(
+async function chooseDomains(
   zones: Zone[],
   api: CloudflareApi,
   requested: string[] | undefined,
@@ -670,7 +670,7 @@ async function chooseMailDomains(
   );
 
   if (outcome === "back") {
-    return chooseMailDomains(
+    return chooseDomains(
       zones,
       api,
       undefined,
@@ -825,7 +825,7 @@ async function pickMailZones(
 
   if (!deps.interactive) {
     throw new Stop(
-      "Say which zones are mail domains with --mail-domains, primary first.",
+      "Say which zones are mail domains with --domains, primary first.",
       `Zones: ${zones.map((zone) => zone.name).join(", ")}`
     );
   }

@@ -87,7 +87,7 @@ test("Settings → Connected apps lists the apps you approved and disconnects th
     "Your profile",
   ]);
   await expect(granted).toContainText(
-    "See the people, teams and mailboxes in the workspace"
+    "See the people and teams in the workspace"
   );
   await expect(granted).toContainText("Stay connected while you are away");
 

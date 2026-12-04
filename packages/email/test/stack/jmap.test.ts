@@ -2089,13 +2089,13 @@ describe("JMAP", () => {
 
     await env.DB.batch([
       env.DB.prepare(
-        "INSERT INTO users (id, name, role, status, created_at, updated_at) VALUES (?, 'Reader', 'member', 'active', ?, ?)"
-      ).bind(readerId, now, now),
+        "INSERT INTO users (id, name, email, role, status, created_at, updated_at) VALUES (?, 'Reader', ?, 'member', 'active', ?, ?)"
+      ).bind(readerId, `${readerId}@example.test`, now, now),
       env.DB.prepare(
         "INSERT INTO teams (id, name, slug, created_by_user_id, created_at, updated_at) VALUES (?, 'Support', ?, ?, ?, ?)"
       ).bind(teamId, `support-${teamId.slice(-8)}`, admin.id, now, now),
       env.DB.prepare(
-        "INSERT INTO team_members (team_id, user_id, can_send, created_at) VALUES (?, ?, 0, ?)"
+        "INSERT INTO team_members (team_id, user_id, permissions, created_at) VALUES (?, ?, '[]', ?)"
       ).bind(teamId, readerId, now),
       env.DB.prepare(
         "INSERT INTO mailboxes (id, local_part, domain, display_name, team_id, created_by_user_id, created_at, updated_at) VALUES (?, 'support', 'example.test', 'Support', ?, ?, ?, ?)"

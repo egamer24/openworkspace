@@ -191,7 +191,7 @@ export function occurrence(row: JournalRow, cursor?: string) {
 /**
  * Adds a webhook event to the journal, with the payload MCP clients get,
  * if they may subscribe to it, and wakes the push streams. Answers the
- * event's type and mailbox once it is in the journal (a retried dispatch
+ * event's type and resource once it is in the journal (a retried dispatch
  * finds it there already), null when it is not for MCP clients.
  */
 export async function journalEvent(
@@ -211,15 +211,18 @@ export async function journalEvent(
 
   if (!data) return null;
 
-  const mailboxId =
-    "mailboxId" in event.source ? (event.source.mailboxId ?? null) : null;
+  const resourceId =
+    (offered.resource &&
+      "resourceId" in event.source &&
+      event.source.resourceId) ||
+    null;
 
   await createDb(env.DB)
     .insert(eventJournal)
     .values({
       eventId: event.eventId,
       eventType: event.eventType,
-      mailboxId: offered.mailboxEvent ? mailboxId : null,
+      resourceId,
       data,
       occurredAt: new Date(event.occurredAt),
     })
@@ -229,7 +232,10 @@ export async function journalEvent(
 
   return {
     eventType: event.eventType,
-    mailboxId: offered.mailboxEvent ? mailboxId : null,
+    resource:
+      offered.resource && resourceId
+        ? { resource: offered.resource, id: resourceId }
+        : null,
   };
 }
 

@@ -20,14 +20,15 @@ describe("IdP source responses", () => {
         groups: [parent, child],
       },
       {
-        mailDomains: ["example.test"],
+        domains: ["example.test"],
         mailboxes: [],
         teams: [],
+        teamPermissions: ["send_mail"],
         users: [
           {
             id: "local",
             name: "Former member",
-            personalEmail: email,
+            email,
             status: "active",
           },
         ],
@@ -98,7 +99,13 @@ describe("IdP source responses", () => {
 
     const plan = planDirectory(
       directory,
-      { mailDomains: ["example.test"], users: [], teams: [], mailboxes: [] },
+      {
+        domains: ["example.test"],
+        users: [],
+        teams: [],
+        mailboxes: [],
+        teamPermissions: ["send_mail"],
+      },
       { groupDelivery: "list", includeSuspended: false }
     );
 
@@ -161,10 +168,11 @@ describe("IdP source responses", () => {
     const plan = planDirectory(
       directory,
       {
-        mailDomains: ["example.test", "second.test"],
+        domains: ["example.test", "second.test"],
         users: [],
         teams: [],
         mailboxes: [],
+        teamPermissions: ["send_mail"],
       },
       { groupDelivery: "list", includeSuspended: false }
     );
@@ -405,10 +413,11 @@ describe("IdP source responses", () => {
     const plan = planDirectory(
       result.directory,
       {
-        mailDomains: ["acme.test"],
+        domains: ["acme.test"],
         users: [],
         teams: [],
         mailboxes: [],
+        teamPermissions: ["send_mail"],
       },
       { groupDelivery: "list", includeSuspended: false }
     );

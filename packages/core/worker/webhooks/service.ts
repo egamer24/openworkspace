@@ -1,20 +1,14 @@
 import { waitUntil } from "cloudflare:workers";
-import { and, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, lt } from "drizzle-orm";
 
 import type { WebhookEventType } from "../../shared/webhooks";
-import type { MailboxDelivery } from "../../shared/workspace";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
 import type { WebhookEventSource } from "../db/json";
-import { mailboxAddressSql, mailboxKind } from "../db/mailboxes";
-import {
-  webhookDeliveries,
-  webhookEndpoints,
-  mailboxAccess,
-  mailboxes,
-  users,
-} from "../db/schema";
+import { webhookDeliveries, webhookEndpoints, users } from "../db/schema";
 import { createId } from "../lib/ids";
+import { eventResource, workspaceResources } from "../modules";
+import type { InstalledResource } from "../modules";
 import type { WebhookEndpointInput } from "./schemas";
 
 const MAX_WEBHOOK_ENDPOINTS = 20;
@@ -23,19 +17,35 @@ const WEBHOOK_ENQUEUE_ATTEMPTS = 3;
 
 export class WebhookEndpointLimitError extends Error {}
 
-/** A mailbox the person saving an endpoint cannot open, or that does not exist. */
-export class WebhookMailboxError extends Error {}
+/** A resource the person saving an endpoint may not route, or that does not exist. */
+export class WebhookResourceError extends Error {}
+
+/** The kinds of resource `events` are about, each once. */
+function eventResources(events: readonly string[]) {
+  const kinds = new Map<string, InstalledResource>();
+
+  for (const event of events) {
+    const resource = eventResource(event);
+
+    if (resource) kinds.set(resource.kind, resource);
+  }
+
+  return [...kinds.values()];
+}
+
+type ListedResource = Awaited<ReturnType<InstalledResource["list"]>>[number];
 
 /**
- * The mailboxes whose mail `userId` may route to a webhook: every one for
- * an active administrator, the ones they can open for an active member,
- * none otherwise. Checked when an endpoint is saved and before each mail
- * delivery.
+ * Of `listed` (`resource`'s), those whose events `userId` may route to a
+ * webhook: every one for an active administrator, the ones they can open
+ * for an active member, none otherwise. Checked when an endpoint is saved
+ * and before each delivery.
  */
-async function webhookMailboxAccess(
+async function routableResources(
   db: Database,
   userId: string,
-  mailboxId?: string
+  resource: InstalledResource,
+  listed: readonly ListedResource[]
 ) {
   const [user] = await db
     .select({ role: users.role, status: users.status })
@@ -43,74 +53,61 @@ async function webhookMailboxAccess(
     .where(eq(users.id, userId))
     .limit(1);
 
-  if (user?.status !== "active") return { all: false, ids: new Set<string>() };
+  if (user?.status !== "active") return [];
 
-  if (user.role === "admin") return { all: true, ids: new Set<string>() };
+  if (user.role === "admin") return [...listed];
 
-  const rows = await db
-    .select({ mailboxId: mailboxAccess.mailboxId })
-    .from(mailboxAccess)
-    .where(
-      and(
-        eq(mailboxAccess.userId, userId),
-        mailboxId ? eq(mailboxAccess.mailboxId, mailboxId) : undefined
-      )
-    );
+  const { access } = resource;
 
-  return { all: false, ids: new Set(rows.map((row) => row.mailboxId)) };
+  const open = await db
+    .select({ id: access.resourceId })
+    .from(access.from)
+    .where(eq(access.userId, userId));
+
+  const ids = new Set(open.map((row) => String(row.id)));
+
+  return listed.filter((item) => ids.has(item.id));
 }
 
-/** Mail events belong to the inbox that stores the message, including mail routed through an alias or list. */
-function canReceiveMail(
-  access: Awaited<ReturnType<typeof webhookMailboxAccess>>,
-  mailbox: { id: string; delivery: MailboxDelivery }
-) {
-  return (
-    mailbox.delivery === "inbox" && (access.all || access.ids.has(mailbox.id))
-  );
-}
-
-/** Whether `owner` may still receive `mailboxId`'s mail through a webhook. */
-export async function webhookMayDeliverMailbox(
+/** Whether `owner` may still route `resourceId`'s events (about `resource`) to a webhook. */
+export async function webhookMayDeliverResource(
   db: Database,
   owner: string,
-  mailboxId: string
+  resource: InstalledResource,
+  resourceId: string
 ) {
-  const access = await webhookMailboxAccess(db, owner, mailboxId);
+  const routable = await routableResources(
+    db,
+    owner,
+    resource,
+    await resource.list(db)
+  );
 
-  // The mailbox_access view already restricts members to inboxes.
-  if (!access.all) return access.ids.has(mailboxId);
-
-  const [mailbox] = await db
-    .select({ id: mailboxes.id, delivery: mailboxes.delivery })
-    .from(mailboxes)
-    .where(eq(mailboxes.id, mailboxId))
-    .limit(1);
-
-  return Boolean(mailbox && canReceiveMail(access, mailbox));
+  return routable.some((item) => item.id === resourceId);
 }
 
-async function assertMailboxesAllowed(
+async function assertResourcesAllowed(
   db: Database,
   userId: string,
-  input: Pick<WebhookEndpointInput, "mailboxIds">
+  input: Pick<WebhookEndpointInput, "events" | "resourceIds">
 ) {
-  if (!input.mailboxIds.length) return;
+  if (!input.resourceIds.length) return;
 
-  const [access, selected] = await Promise.all([
-    webhookMailboxAccess(db, userId),
-    db
-      .select({ id: mailboxes.id, delivery: mailboxes.delivery })
-      .from(mailboxes)
-      .where(inArray(mailboxes.id, input.mailboxIds)),
-  ]);
+  const kinds = eventResources(input.events);
 
-  if (
-    selected.length !== input.mailboxIds.length ||
-    !selected.every((box) => canReceiveMail(access, box))
-  ) {
-    throw new WebhookMailboxError(
-      "Choose personal or shared inboxes you can access"
+  const routable = await Promise.all(
+    kinds.map(async (resource) =>
+      routableResources(db, userId, resource, await resource.list(db))
+    )
+  );
+
+  const ids = new Set(routable.flat().map((item) => item.id));
+
+  if (!input.resourceIds.every((id) => ids.has(id))) {
+    throw new WebhookResourceError(
+      `Choose ${kinds
+        .map((resource) => resource.label.toLowerCase())
+        .join(" or ")} you can access`
     );
   }
 }
@@ -170,67 +167,79 @@ export function signingSecret() {
 }
 
 /**
- * The endpoints, their latest deliveries, and the mailboxes `viewerId` may
- * choose for mail events. Each endpoint says which of its mailboxes still
- * get mail: those the person who saved it can still open.
+ * The endpoints, their latest deliveries, and the resources (e.g.
+ * mailboxes) `viewerId` may choose for events about them. Each endpoint
+ * says which of its resources still get events: those the person who saved
+ * it may still route.
  */
 export async function listWebhookSettings(db: Database, viewerId: string) {
   await cleanupExpiredWebhookDeliveries(db);
 
-  const [endpoints, deliveries, mailboxRows, owners, viewerAccess] =
-    await Promise.all([
-      db.select().from(webhookEndpoints).orderBy(webhookEndpoints.name),
-      db
-        .select({
-          id: webhookDeliveries.id,
-          webhookId: webhookDeliveries.webhookId,
-          eventId: webhookDeliveries.eventId,
-          eventType: webhookDeliveries.eventType,
-          status: webhookDeliveries.status,
-          attempts: webhookDeliveries.attempts,
-          responseStatus: webhookDeliveries.responseStatus,
-          responseBody: webhookDeliveries.responseBody,
-          error: webhookDeliveries.error,
-          lastAttemptAt: webhookDeliveries.lastAttemptAt,
-          deliveredAt: webhookDeliveries.deliveredAt,
-          createdAt: webhookDeliveries.createdAt,
-        })
-        .from(webhookDeliveries)
-        .orderBy(desc(webhookDeliveries.createdAt))
-        .limit(50),
-      db
-        .select({
-          id: mailboxes.id,
-          address: mailboxAddressSql,
-          displayName: mailboxes.displayName,
-          delivery: mailboxes.delivery,
-        })
-        .from(mailboxes)
-        .orderBy(mailboxes.displayName),
-      db.select({ id: users.id, name: users.name }).from(users),
-      webhookMailboxAccess(db, viewerId),
-    ]);
+  const kinds = workspaceResources();
 
-  const ownerAccess = new Map<
-    string,
-    Awaited<ReturnType<typeof webhookMailboxAccess>>
-  >();
+  const [endpoints, deliveries, owners, listedByKind] = await Promise.all([
+    db.select().from(webhookEndpoints).orderBy(webhookEndpoints.name),
+    db
+      .select({
+        id: webhookDeliveries.id,
+        webhookId: webhookDeliveries.webhookId,
+        eventId: webhookDeliveries.eventId,
+        eventType: webhookDeliveries.eventType,
+        status: webhookDeliveries.status,
+        attempts: webhookDeliveries.attempts,
+        responseStatus: webhookDeliveries.responseStatus,
+        responseBody: webhookDeliveries.responseBody,
+        error: webhookDeliveries.error,
+        lastAttemptAt: webhookDeliveries.lastAttemptAt,
+        deliveredAt: webhookDeliveries.deliveredAt,
+        createdAt: webhookDeliveries.createdAt,
+      })
+      .from(webhookDeliveries)
+      .orderBy(desc(webhookDeliveries.createdAt))
+      .limit(50),
+    db.select({ id: users.id, name: users.name }).from(users),
+    Promise.all(kinds.map((resource) => resource.list(db))),
+  ]);
 
-  // Each person who saved an endpoint with mailboxes, once.
-  const mailboxOwners = new Set(
-    endpoints.flatMap((endpoint) =>
-      endpoint.mailboxIds.length ? [endpoint.createdByUserId] : []
+  /** What `userId` may route, of every kind, by id. */
+  const routableBy = async (userId: string) =>
+    new Set(
+      (
+        await Promise.all(
+          kinds.map((resource, index) =>
+            routableResources(db, userId, resource, listedByKind[index] ?? [])
+          )
+        )
+      )
+        .flat()
+        .map((item) => item.id)
+    );
+
+  // Each person who saved an endpoint with resources, once.
+  const resourceOwners = [
+    ...new Set(
+      endpoints.flatMap((endpoint) =>
+        endpoint.resourceIds.length ? [endpoint.createdByUserId] : []
+      )
+    ),
+  ];
+
+  const [viewerRoutable, ...ownerRoutable] = await Promise.all([
+    routableBy(viewerId),
+    ...resourceOwners.map(routableBy),
+  ]);
+
+  const ownerAccess = new Map(
+    resourceOwners.map((owner, index) => [owner, ownerRoutable[index]])
+  );
+
+  const listedById = new Map(
+    listedByKind.flatMap((items, index) =>
+      items.map((item) => [
+        item.id,
+        { label: item.label, kind: kinds[index]?.kind },
+      ])
     )
-  );
-
-  await Promise.all(
-    [...mailboxOwners].map(async (owner) => {
-      ownerAccess.set(owner, await webhookMailboxAccess(db, owner));
-    })
-  );
-
-  const mailboxById = new Map(
-    mailboxRows.map((mailbox) => [mailbox.id, mailbox])
   );
 
   return {
@@ -242,25 +251,24 @@ export async function listWebhookSettings(db: Database, viewerId: string) {
         savedBy:
           owners.find((owner) => owner.id === endpoint.createdByUserId)?.name ??
           null,
-        mailboxes: endpoint.mailboxIds.map((id) => {
-          const mailbox = mailboxById.get(id);
-
-          return {
-            id,
-            address: mailbox?.address ?? null,
-            delivery: mailbox?.delivery ?? null,
-            available: Boolean(
-              mailbox && access && canReceiveMail(access, mailbox)
-            ),
-          };
-        }),
+        resources: endpoint.resourceIds.map((id) => ({
+          id,
+          /** Null once it is gone, or no longer something events are about. */
+          label: listedById.get(id)?.label ?? null,
+          kind: listedById.get(id)?.kind ?? null,
+          available: Boolean(access?.has(id)),
+        })),
       };
     }),
     deliveries,
-    /** What the viewer may choose for mail events. */
-    mailboxes: mailboxRows.filter((mailbox) =>
-      canReceiveMail(viewerAccess, mailbox)
-    ),
+    /** What the viewer may choose for events about each kind of resource. */
+    resources: kinds.map((resource, index) => ({
+      kind: resource.kind,
+      label: resource.label,
+      items: (listedByKind[index] ?? []).filter((item) =>
+        viewerRoutable?.has(item.id)
+      ),
+    })),
   };
 }
 
@@ -271,7 +279,7 @@ export async function createWebhookEndpoint(
   /** A restore keeps the endpoint's own. */
   id = createId("whk")
 ) {
-  await assertMailboxesAllowed(db, createdByUserId, input);
+  await assertResourcesAllowed(db, createdByUserId, input);
 
   const existing = await db
     .select({ id: webhookEndpoints.id })
@@ -302,8 +310,8 @@ export async function createWebhookEndpoint(
 }
 
 /**
- * Saves an endpoint as `savedByUserId`, who then answers for its mailboxes:
- * each must be one they can open, and its mail follows their access.
+ * Saves an endpoint as `savedByUserId`, who then answers for its resources:
+ * each must be one they may route, and its events follow their access.
  */
 export async function updateWebhookEndpoint(
   db: Database,
@@ -312,19 +320,19 @@ export async function updateWebhookEndpoint(
   input: WebhookEndpointInput,
   patch?: {
     changes: Partial<WebhookEndpointInput>;
-    previous: Pick<WebhookEndpointInput, "events" | "mailboxIds">;
+    previous: Pick<WebhookEndpointInput, "events" | "resourceIds">;
   }
 ) {
-  // Renaming or turning it off delivers nothing new: its mail keeps
-  // following whose access it did, and a mailbox deleted since, or one the
-  // editor can't open, doesn't stop it.
+  // Renaming or turning it off delivers nothing new: its events keep
+  // following whose access it did, and a resource deleted since, or one
+  // the editor can't route, doesn't stop it.
   const keepsDelivery =
     patch &&
     Object.entries(patch.changes).every(
       ([key, value]) => key === "name" || (key === "enabled" && value === false)
     );
 
-  if (!keepsDelivery) await assertMailboxesAllowed(db, savedByUserId, input);
+  if (!keepsDelivery) await assertResourcesAllowed(db, savedByUserId, input);
 
   const [endpoint] = await db
     .update(webhookEndpoints)
@@ -338,7 +346,7 @@ export async function updateWebhookEndpoint(
         eq(webhookEndpoints.id, id),
         // A partial update was validated against this routing selection.
         patch && eq(webhookEndpoints.events, patch.previous.events),
-        patch && eq(webhookEndpoints.mailboxIds, patch.previous.mailboxIds)
+        patch && eq(webhookEndpoints.resourceIds, patch.previous.resourceIds)
       )
     )
     .returning();
@@ -356,8 +364,8 @@ export async function deleteWebhookEndpoint(db: Database, id: string) {
 }
 
 /**
- * A new signing secret, for someone who may open each of its mailboxes: the
- * secret signs their mail as from this workspace.
+ * A new signing secret, for someone who may route each of its resources:
+ * the secret signs their events as from this workspace.
  */
 export async function rotateWebhookSecret(
   db: Database,
@@ -365,14 +373,17 @@ export async function rotateWebhookSecret(
   userId: string
 ) {
   const [current] = await db
-    .select({ mailboxIds: webhookEndpoints.mailboxIds })
+    .select({
+      events: webhookEndpoints.events,
+      resourceIds: webhookEndpoints.resourceIds,
+    })
     .from(webhookEndpoints)
     .where(eq(webhookEndpoints.id, id))
     .limit(1);
 
   if (!current) return null;
 
-  await assertMailboxesAllowed(db, userId, current);
+  await assertResourcesAllowed(db, userId, current);
 
   const secret = signingSecret();
 
@@ -435,13 +446,9 @@ export async function userWebhookData(db: Database, userId: string) {
       status: users.status,
       createdAt: users.createdAt,
       updatedAt: users.updatedAt,
-      email: mailboxAddressSql,
+      email: users.email,
     })
     .from(users)
-    .leftJoin(
-      mailboxes,
-      and(eq(mailboxes.ownerUserId, users.id), eq(mailboxes.isPrimary, true))
-    )
     .where(eq(users.id, userId))
     .limit(1);
 
@@ -485,62 +492,6 @@ export async function queueUserDeletedEvent(
     eventType: "user.deleted",
     occurredAt: Date.now(),
     source: { kind: "data", data: { user } },
-  });
-}
-
-export async function mailboxWebhookData(db: Database, mailboxId: string) {
-  const [mailbox, members] = await Promise.all([
-    db
-      .select({
-        id: mailboxes.id,
-        address: mailboxAddressSql,
-        displayName: mailboxes.displayName,
-        ownerUserId: mailboxes.ownerUserId,
-        teamId: mailboxes.teamId,
-        delivery: mailboxes.delivery,
-        isPrimary: mailboxes.isPrimary,
-        aliasOf: mailboxes.aliasOf,
-        forwardTo: mailboxes.forwardTo,
-        catchAll: mailboxes.catchAll,
-        domain: mailboxes.domain,
-        createdAt: mailboxes.createdAt,
-        updatedAt: mailboxes.updatedAt,
-      })
-      .from(mailboxes)
-      .where(eq(mailboxes.id, mailboxId))
-      .limit(1)
-      .then((rows) => rows[0] ?? null),
-    db
-      .select({
-        userId: mailboxAccess.userId,
-        canSend: mailboxAccess.canSend,
-      })
-      .from(mailboxAccess)
-      .where(eq(mailboxAccess.mailboxId, mailboxId)),
-  ]);
-
-  return mailbox
-    ? {
-        ...mailbox,
-        kind: mailboxKind(mailbox.ownerUserId),
-        createdAt: mailbox.createdAt.toISOString(),
-        updatedAt: mailbox.updatedAt.toISOString(),
-        members,
-      }
-    : null;
-}
-
-export async function queueMailboxWebhookEvent(
-  env: Env,
-  eventType: "mailbox.created" | "mailbox.updated" | "mailbox.deleted",
-  mailbox: NonNullable<Awaited<ReturnType<typeof mailboxWebhookData>>>,
-  eventId: string
-) {
-  await queueWebhookEvent(env, {
-    eventId,
-    eventType,
-    occurredAt: Date.now(),
-    source: { kind: "data", data: { mailbox } },
   });
 }
 

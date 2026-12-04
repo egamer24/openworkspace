@@ -16,11 +16,9 @@ import { allowsEnough } from "../../shared/oidc";
 import { avatarUrl } from "../auth/avatar";
 import type { Database } from "../db/client";
 import type { OidcAuditDetail } from "../db/json";
-import { mailboxAddressSql } from "../db/mailboxes";
 import {
   teamMembership,
   teams,
-  mailboxes,
   oidcAccessTokens,
   oidcClientAssertions,
   oidcAuditEvents,
@@ -861,13 +859,9 @@ async function identityClaims(
       name: users.name,
       id: users.id,
       avatarId: users.avatarId,
-      email: mailboxAddressSql,
+      email: users.email,
     })
     .from(users)
-    .innerJoin(
-      mailboxes,
-      and(eq(mailboxes.ownerUserId, users.id), eq(mailboxes.isPrimary, true))
-    )
     .where(and(eq(users.id, input.userId), eq(users.status, "active")))
     .limit(1);
 

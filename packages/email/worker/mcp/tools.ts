@@ -1,5 +1,6 @@
 import type { McpToolRegistrar } from "@open-workspace/core/module";
 
+import { registerAddressTools } from "./address-tools";
 import { registerMailActionTools } from "./mail-action-tools";
 import { registerMailComposeTools } from "./mail-compose-tools";
 import { registerMailQueryTools } from "./mail-query-tools";
@@ -15,4 +16,5 @@ export const registerMailTools: McpToolRegistrar = (tool, input) => {
   registerMailComposeTools(tool, input.api);
   registerMailSafetyTools(tool, input.api);
   registerAdminSafetyTools(tool, input.api);
+  registerAddressTools(tool, input.api);
 };

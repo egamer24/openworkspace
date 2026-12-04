@@ -13,7 +13,7 @@ import { jsonObjectSchema } from "../lib/json";
 import { consumeInOrder, sendInBatches } from "../lib/queue";
 import { readBounded } from "../lib/stream";
 import {
-  isMailboxEvent,
+  eventResource,
   workspaceModules,
   workspaceWebhookEvents,
 } from "../modules";
@@ -25,7 +25,7 @@ import type {
 } from "./service";
 import {
   cleanupExpiredWebhookDeliveries,
-  webhookMayDeliverMailbox,
+  webhookMayDeliverResource,
 } from "./service";
 import { standardWebhookSignature } from "./signature";
 
@@ -94,10 +94,9 @@ async function eventData(env: Env, source: WebhookEventSource) {
 }
 
 /**
- * A mailbox event's mail goes only to an endpoint that names its mailbox,
- * while the person who saved the endpoint can still open it. Endpoints
- * declared in alchemy.run.ts cover every mailbox. Other events are not
- * about a mailbox's mail.
+ * An event about a resource (a mailbox's mail) goes only to an endpoint
+ * that names it, while the person who saved the endpoint may still route
+ * it. Endpoints declared in alchemy.run.ts cover every one.
  */
 async function mayReceive(
   db: ReturnType<typeof createDb>,
@@ -105,14 +104,21 @@ async function mayReceive(
   eventType: string,
   source: WebhookEventSource
 ) {
-  if (!isMailboxEvent(eventType) || endpoint.managedBy) return true;
+  const resource = eventResource(eventType);
 
-  const mailboxId = ("mailboxId" in source && source.mailboxId) || null;
+  if (!resource || endpoint.managedBy) return true;
+
+  const resourceId = ("resourceId" in source && source.resourceId) || null;
 
   return (
-    mailboxId !== null &&
-    endpoint.mailboxIds.includes(mailboxId) &&
-    (await webhookMayDeliverMailbox(db, endpoint.createdByUserId, mailboxId))
+    resourceId !== null &&
+    endpoint.resourceIds.includes(resourceId) &&
+    (await webhookMayDeliverResource(
+      db,
+      endpoint.createdByUserId,
+      resource,
+      resourceId
+    ))
   );
 }
 
@@ -310,7 +316,7 @@ async function deliver(env: Env, job: WebhookDeliveryJob, attempt: number) {
       .set({
         status: "failed",
         error:
-          "Not sent: whoever saved this endpoint can no longer open the mailbox, or it was removed from the endpoint",
+          "Not sent: whoever saved this endpoint can no longer open what the event is about, or it was removed from the endpoint",
       })
       .where(
         and(

@@ -1,4 +1,14 @@
 import { zodResolver } from "@hookform/resolvers/zod";
+import {
+  Button,
+  DomainAddressInput,
+  FieldError,
+  Input,
+  Label,
+  responseJson,
+  useConfirm,
+  useDomainAddress,
+} from "@open-workspace/core/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -6,22 +16,16 @@ import { useForm, useWatch } from "react-hook-form";
 import type { FieldNamesMarkedBoolean } from "react-hook-form";
 import { toast } from "sonner";
 
-import { isAliasTarget } from "../../shared/workspace";
-import {
-  DomainAddressInput,
-  useDomainAddress,
-} from "../components/domain-address-input";
-import { Button } from "../components/ui/button";
-import { FieldError } from "../components/ui/field";
-import { Input } from "../components/ui/input";
-import { Label } from "../components/ui/label";
-import { useConfirm } from "../hooks/use-confirm";
-import { api, responseJson } from "../lib/api";
-import { clientModules } from "../modules";
+import { isAliasTarget } from "../../shared/addresses";
+import { mailApi } from "../lib/mail-api";
+import { AddressAutoReply } from "./address-auto-reply";
 import {
   AddressSectionsProvider,
   useAddressSections,
 } from "./address-sections";
+import { adminMailboxesQuery } from "./address-types";
+import type { AdminMailbox, AdminTeam, AdminUser } from "./address-types";
+import { ForwardDestinations } from "./forward-destinations";
 import {
   addressForm,
   addressFormSchema,
@@ -30,7 +34,7 @@ import {
   forwardDestinations,
 } from "./team-delivery";
 import type { AddressForm } from "./team-delivery";
-import type { AdminMailbox, AdminTeam, AdminUser } from "./types";
+import { TeamSignature } from "./team-signature";
 
 /** Whose address an editor edits: a team's, or a person's. */
 export type AddressOwner =
@@ -102,8 +106,10 @@ export function AddressEditor({
 
   async function refresh() {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["admin-state"] }),
+      queryClient.invalidateQueries({ queryKey: adminMailboxesQuery.queryKey }),
       queryClient.invalidateQueries({ queryKey: ["mailboxes"] }),
+      // A person's first mailbox is their sign-in too.
+      queryClient.invalidateQueries({ queryKey: ["admin-state"] }),
     ]);
   }
 
@@ -121,7 +127,7 @@ export function AddressEditor({
           : undefined;
 
       await responseJson(
-        await api.api.admin.mailboxes[":id"].$patch({
+        await mailApi.api.admin.mailboxes[":id"].$patch({
           param: { id: target.mailboxId },
           json: {
             displayName: changed.displayName
@@ -142,7 +148,7 @@ export function AddressEditor({
     }
 
     await responseJson(
-      await api.api.admin.mailboxes.$post({
+      await mailApi.api.admin.mailboxes.$post({
         json: {
           address: target.address,
           displayName: submitted.displayName,
@@ -191,7 +197,7 @@ export function AddressEditor({
   const remove = useMutation({
     mutationFn: async (mailboxId: string) =>
       responseJson(
-        await api.api.admin.mailboxes[":id"].$delete({
+        await mailApi.api.admin.mailboxes[":id"].$delete({
           param: { id: mailboxId },
         })
       ),
@@ -299,27 +305,36 @@ export function AddressEditor({
       />
       {sectionAddress ? (
         <AddressSectionsProvider sections={sections}>
-          {clientModules().flatMap((module) =>
-            owner.kind === "team"
-              ? (module.teamAddress ?? []).map(({ id, Component }) => (
-                  // Enter in a module's section doesn't save the address.
-                  <div key={`${module.name}:${id}`} data-module-section>
-                    <Component
-                      address={{ ...sectionAddress, teamId: owner.team.id }}
-                    />
-                  </div>
-                ))
-              : (module.userAddress ?? []).map(({ id, Component }) => (
-                  <div key={`${module.name}:${id}`} data-module-section>
-                    <Component
-                      address={{
-                        ...sectionAddress,
-                        userId: owner.user.id,
-                        isPrimary: Boolean(mailbox?.isPrimary),
-                      }}
-                    />
-                  </div>
-                ))
+          {/* Enter in a section doesn't save the address. */}
+          {owner.kind === "team" ? (
+            <div data-module-section className="contents">
+              <TeamSignature
+                address={{ ...sectionAddress, teamId: owner.team.id }}
+              />
+              <AddressAutoReply
+                address={{ ...sectionAddress, teamId: owner.team.id }}
+              />
+              <ForwardDestinations
+                address={{ ...sectionAddress, teamId: owner.team.id }}
+              />
+            </div>
+          ) : (
+            <div data-module-section className="contents">
+              <AddressAutoReply
+                address={{
+                  ...sectionAddress,
+                  userId: owner.user.id,
+                  isPrimary: Boolean(mailbox?.isPrimary),
+                }}
+              />
+              <ForwardDestinations
+                address={{
+                  ...sectionAddress,
+                  userId: owner.user.id,
+                  isPrimary: Boolean(mailbox?.isPrimary),
+                }}
+              />
+            </div>
           )}
         </AddressSectionsProvider>
       ) : null}

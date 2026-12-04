@@ -95,7 +95,7 @@ describe("GET /api/bootstrap", () => {
     expect(await response.json()).toEqual({
       ok: true,
       needsBootstrap: false,
-      setupMailDomains: [],
+      setupDomains: [],
       authenticated: false,
       sessionVersion: null,
       user: null,

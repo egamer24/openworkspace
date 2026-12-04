@@ -1,5 +1,4 @@
-import { createDb, mailboxAddressSql } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
+import { createDb } from "@open-workspace/core/module";
 import { eq } from "drizzle-orm";
 
 import {
@@ -8,6 +7,8 @@ import {
   replySubject,
 } from "../../shared/mail";
 import type { ReplyActionMode } from "../../shared/mail";
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 import type { Email } from "../mailbox/schema";
 import { shouldDetachOutboundReply } from "./outbound-threading";

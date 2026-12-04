@@ -5,8 +5,6 @@ type AdminStateResponse = SuccessfulResponse<
   Awaited<ReturnType<typeof api.api.admin.state.$get>>
 >;
 
-export type AdminMailbox = AdminStateResponse["mailboxes"][number];
-
 export type AdminUser = AdminStateResponse["users"][number];
 
 export type AdminPermission =
@@ -24,6 +22,8 @@ export type UpdateUserInput = Parameters<
 export type AdminTeam = AdminStateResponse["teams"][number];
 
 export type AdminTeamMember = AdminTeam["members"][number];
+
+export type AdminTeamPermission = AdminStateResponse["teamPermissions"][number];
 
 export type AdminOidcClient = AdminStateResponse["oidcClients"][number];
 
@@ -59,13 +59,13 @@ export type AdminWebhook = AdminWebhooksResponse["webhooks"][number];
 
 export type AdminWebhookDelivery = AdminWebhooksResponse["deliveries"][number];
 
-export type AdminWebhookMailbox = AdminWebhooksResponse["mailboxes"][number];
+export type AdminWebhookResources = AdminWebhooksResponse["resources"];
 
 export type WebhookInput = {
   name: string;
   url: string;
   events: WebhookEventType[];
-  /** For mail events: the mailboxes whose mail it receives. */
-  mailboxIds: string[];
+  /** For events about a resource (a mailbox's mail): the ones it gets them for. */
+  resourceIds: string[];
   enabled: boolean;
 };

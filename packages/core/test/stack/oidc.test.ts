@@ -99,7 +99,7 @@ describe("OIDC provider", () => {
             name: "Grafana administrators",
             slug: "grafana-admins",
             description: null,
-            members: [{ userId, canSend: true }],
+            members: [{ userId }],
           }),
         })
       ),
@@ -118,7 +118,7 @@ describe("OIDC provider", () => {
             name: "Finance",
             slug: "finance",
             description: null,
-            members: [{ userId, canSend: true }],
+            members: [{ userId }],
           }),
         })
       )

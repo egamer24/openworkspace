@@ -1,12 +1,8 @@
-import {
-  apiError,
-  can,
-  createDb,
-  mayManageAddress,
-} from "@open-workspace/core/module";
+import { apiError, can, createDb } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
 import type { Context } from "hono";
 
+import { mayManageAddress } from "../admin/mailbox-routes";
 import { accessibleMailbox } from "./access";
 
 /**

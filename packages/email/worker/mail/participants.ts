@@ -1,7 +1,4 @@
-import {
-  normalizeEmail,
-  normalizeMailboxAddress,
-} from "@open-workspace/core/module";
+import { normalizeEmail, normalizeAddress } from "@open-workspace/core/module";
 
 import type { MailAddress } from "../mailbox/model";
 
@@ -21,13 +18,13 @@ export function normalizedParticipantSet(
   values: Iterable<string>,
   ownAddress: string
 ) {
-  const own = normalizeMailboxAddress(ownAddress);
+  const own = normalizeAddress(ownAddress);
   const result = new Set<string>();
 
   for (const value of values) {
     const normalized = normalizeEmail(value);
 
-    if (normalized && normalizeMailboxAddress(normalized) !== own) {
+    if (normalized && normalizeAddress(normalized) !== own) {
       result.add(normalized);
     }
   }
@@ -60,7 +57,7 @@ export function participantLabels(
   values: Iterable<MailAddress>,
   ownAddress: string
 ) {
-  const own = normalizeMailboxAddress(ownAddress);
+  const own = normalizeAddress(ownAddress);
   const result = new Map<string, string>();
 
   for (const participant of values) {
@@ -68,7 +65,7 @@ export function participantLabels(
 
     if (
       !normalized ||
-      normalizeMailboxAddress(normalized) === own ||
+      normalizeAddress(normalized) === own ||
       result.has(normalized)
     ) {
       continue;
@@ -85,7 +82,7 @@ export function suggestParticipants(
   ownAddress: string,
   query: string
 ) {
-  const own = normalizeMailboxAddress(ownAddress);
+  const own = normalizeAddress(ownAddress);
   const needle = query.trim().toLocaleLowerCase("en-US");
   const result = new Map<string, ParticipantSuggestion>();
 
@@ -98,7 +95,7 @@ export function suggestParticipants(
     ]) {
       const address = normalizeEmail(participant.address);
 
-      if (!address || normalizeMailboxAddress(address) === own) continue;
+      if (!address || normalizeAddress(address) === own) continue;
       const name = participant.name?.trim() || null;
       const known = result.get(address);
 

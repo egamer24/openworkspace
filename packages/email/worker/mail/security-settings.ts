@@ -1,7 +1,8 @@
-import { configuredMailDomains, createDb } from "@open-workspace/core/module";
-import { mailboxes, users } from "@open-workspace/core/schema";
+import { workspaceDomains, createDb } from "@open-workspace/core/module";
+import { users } from "@open-workspace/core/schema";
 import { inArray, isNotNull } from "drizzle-orm";
 
+import { mailboxes } from "../db/schema";
 import { protectedNames } from "./impersonation";
 import { isolateCache, WORKSPACE_CACHE_TTL_MS } from "./isolate-cache";
 import { DQS_KEY_PATTERN } from "./spamhaus";
@@ -30,7 +31,7 @@ export async function workspaceIdentity(binding: D1Database) {
   ]);
 
   return {
-    domains: [...configuredMailDomains()],
+    domains: [...workspaceDomains()],
     names: protectedNames([...userRows, ...mailboxRows].map((row) => row.name)),
   };
 }

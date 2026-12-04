@@ -1,9 +1,5 @@
 import { preloadable } from "@open-workspace/core/ui";
-import type {
-  ClientModule,
-  TeamAddress,
-  UserAddress,
-} from "@open-workspace/core/ui";
+import type { ClientModule } from "@open-workspace/core/ui";
 import {
   Archive,
   Mail,
@@ -13,13 +9,12 @@ import {
   Send,
   ShieldBan,
 } from "lucide-react";
-import { lazy, Suspense } from "react";
+import { lazy } from "react";
 
 import { MAIL_ROUTE } from "../shared/mail-path";
 import { EMAIL_MODULE } from "../shared/module";
 import { MANAGE_BLOCKED_SENDERS } from "../shared/permissions";
 import { emailWebhookEvents } from "../shared/webhooks";
-import { ForwardDestinations } from "./admin/forward-destinations";
 import { prefetchMail } from "./mail/mail-prefetch";
 import { loadSanitizer, mailboxesQuery } from "./mail/mail-queries";
 import { seedMail } from "./mail/mail-seed";
@@ -44,38 +39,17 @@ const mailBackground = preloadable(() =>
 
 const MailboxRoute = mailboxRoute.Component;
 
-const TeamSignature = lazy(() =>
-  import("./admin/team-signature").then((module) => ({
-    default: module.TeamSignature,
+const PersonAddresses = lazy(() =>
+  import("./admin/address-slots").then((module) => ({
+    default: module.PersonAddresses,
   }))
 );
 
-// Core renders team address sections without a Suspense boundary of their own.
-function TeamSignatureSection({ address }: { address: TeamAddress }) {
-  return (
-    <Suspense fallback={null}>
-      <TeamSignature address={address} />
-    </Suspense>
-  );
-}
-
-const AddressAutoReply = lazy(() =>
-  import("./admin/address-auto-reply").then((module) => ({
-    default: module.AddressAutoReply,
+const TeamAddressSection = lazy(() =>
+  import("./admin/address-slots").then((module) => ({
+    default: module.TeamAddressSection,
   }))
 );
-
-function AddressAutoReplySection({
-  address,
-}: {
-  address: TeamAddress | UserAddress;
-}) {
-  return (
-    <Suspense fallback={null}>
-      <AddressAutoReply address={address} />
-    </Suspense>
-  );
-}
 
 const MailNotifications = lazy(() =>
   import("./settings/mail-notifications").then((module) => ({
@@ -163,16 +137,9 @@ const mail: ClientModule = {
         void queryClient.prefetchQuery(mailArchiveQuery),
     },
   ],
-  teamAddress: [
-    { id: "signature", Component: TeamSignatureSection },
-    { id: "auto-reply", Component: AddressAutoReplySection },
-    // A forward's destinations, Confirmed or Waiting, in both address editors.
-    { id: "forward-destinations", Component: ForwardDestinations },
-  ],
-  userAddress: [
-    { id: "auto-reply", Component: AddressAutoReplySection },
-    { id: "forward-destinations", Component: ForwardDestinations },
-  ],
+  // Addresses, with their signatures, auto-replies and forwards.
+  person: [{ id: "mailboxes", Component: PersonAddresses }],
+  team: [{ id: "addresses", Component: TeamAddressSection }],
   notifications: [{ id: "mailboxes", Component: MailNotifications }],
   shareTargets: [
     {

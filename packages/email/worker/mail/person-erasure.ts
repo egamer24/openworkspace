@@ -1,8 +1,7 @@
 import { createDb } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 
-import { mailboxReadCounts, signatures } from "../db/schema";
+import { mailboxes, mailboxReadCounts, signatures } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 import { deleteRichImages } from "./rich-content";
 import { signatureImagePrefix } from "./signatures";
@@ -24,8 +23,8 @@ async function deletePrefix(bucket: R2Bucket, prefix: string) {
 }
 
 /**
- * Core's `personErased` hook: what mail keeps for a person outside their own
- * addresses (core deletes those next, through `mailboxDeleted`). In every
+ * What mail keeps for a person outside their own addresses (`personErased`
+ * deletes those next, in admin/address-hooks.ts). In every
  * mailbox that keeps mail: their drafts and files, uploads, read state and
  * spam undo receipts; and their signature, read counts and its images.
  * Push subscriptions and notification preferences go with their row. The

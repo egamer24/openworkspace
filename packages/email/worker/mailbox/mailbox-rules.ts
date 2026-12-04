@@ -4,9 +4,9 @@ import {
   createDb,
   createId,
 } from "@open-workspace/core/module";
-import { mailboxAccess } from "@open-workspace/core/schema";
 import { asc, desc, eq } from "drizzle-orm";
 
+import { mailboxAccess } from "../db/schema";
 import { evaluateRules, ruleMatches } from "../mail/rules";
 import type { RuleInput, RuleOutcome } from "../mail/rules";
 import * as mailboxFolders from "./mailbox-folders";

@@ -8,16 +8,11 @@ import { adminAccessRefusal, administratorRefusal } from "../auth/permissions";
 import { personalAccountRecords } from "../auth/personal-account";
 import type { PersonalAccountInput } from "../auth/personal-account";
 import { endUnusedAccessLinks, revokeUserAccess } from "../auth/revocation";
-import { mailDomainAllowed, mailDomainRefusal } from "../config/mail-domains";
+import { domainAllowed, domainRefusal } from "../config/domains";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
-import { uniqueConflict } from "../db/errors";
-import {
-  accessLinks,
-  mailboxes,
-  passkeyCredentials,
-  users,
-} from "../db/schema";
+import { violatesUniqueConstraint } from "../db/errors";
+import { accessLinks, passkeyCredentials, users } from "../db/schema";
 import type { AppEnv } from "../env";
 import type { BatchStatement } from "../lib/batch";
 import { randomToken, hashToken } from "../lib/crypto";
@@ -26,17 +21,13 @@ import { identityProviderOrigin } from "../lib/identity-provider-origin";
 import { createId } from "../lib/ids";
 import { describeIssues } from "../lib/issues";
 import { zValidator } from "../lib/validator";
+import { moduleHookStatements, runModuleHooks } from "../modules";
 import { deferWebhookTask, queueUserWebhookEvent } from "../webhooks/service";
 import { changesAccess } from "./access-changes";
-import {
-  accessibleMailboxIds,
-  addressRefusal,
-  takenAddress,
-  announceAddressChanges,
-} from "./mailbox-routes";
 import { erasePerson } from "./person-erasure";
 import { anotherActiveAdministratorRemains } from "./records";
 import { createInvitationSchema, updateUserSchema } from "./schemas";
+import { teamsChanged, teamsOf } from "./team-routes";
 
 async function prepareAccessLink(input: {
   kind: AccessLinkKind;
@@ -77,16 +68,16 @@ async function prepareAccessLink(input: {
 
 /**
  * The one way a person comes to be after the first administrator: an
- * invitation and a restore. Their user row and primary mailbox go in one D1
- * batch with `alongside` (an invitation's link), so a person never exists
- * without a primary address. The name and address are checked as an
- * invitation's, the address on one of the workspace's mail domains. The
- * refusal, or the primary mailbox's id once written and announced.
+ * invitation and a restore. Their user row, what the modules set up for
+ * them (`personCreating`: mail's personal mailbox) and `alongside` (an
+ * invitation's link) go in one D1 batch, so they never exist half-made.
+ * The name and address are checked as an invitation's, the address on one
+ * of the workspace's domains. The refusal, or null once written.
  */
 export async function createPerson(
   env: Env,
   db: Database,
-  input: Omit<PersonalAccountInput, "mailboxId" | "now">,
+  input: Omit<PersonalAccountInput, "now">,
   alongside: readonly BatchStatement[]
 ) {
   const checked = createInvitationSchema.safeParse({
@@ -95,37 +86,45 @@ export async function createPerson(
   });
 
   if (!checked.success) {
-    return addressRefusal(400, describeIssues(checked.error.issues));
+    return personRefusal(400, describeIssues(checked.error.issues));
   }
 
-  if (!mailDomainAllowed(checked.data.email)) {
-    return addressRefusal(400, mailDomainRefusal());
+  if (!domainAllowed(checked.data.email)) {
+    return personRefusal(400, domainRefusal());
   }
 
-  const mailboxId = createId("mbx");
-
-  const account = personalAccountRecords({
+  const account = personalAccountRecords(db, {
     ...input,
     ...checked.data,
-    mailboxId,
     now: new Date(),
   });
 
-  const taken = await uniqueConflict(
-    () =>
-      db.batch([
-        db.insert(users).values(account.user),
-        db.insert(mailboxes).values(account.mailbox),
-        ...alongside,
-      ]),
-    { [takenAddress]: "Email address is already in use" }
-  );
+  try {
+    await db.batch([
+      db.insert(users).values(account.user),
+      ...account.modules,
+      ...alongside,
+    ]);
+  } catch (error) {
+    // Theirs or what a module sets up at it (a mailbox): the address is taken.
+    if (violatesUniqueConstraint(error)) {
+      return personRefusal(409, "Email address is already in use");
+    }
 
-  if (taken) return addressRefusal(409, taken);
+    throw error;
+  }
 
-  await announceAddressChanges(env, { created: [mailboxId] });
+  try {
+    await runModuleHooks("personCreated", env, account.user.id);
+  } catch (error) {
+    console.error(`A module could not follow up on ${account.user.id}`, error);
+  }
 
-  return { mailboxId };
+  return null;
+}
+
+function personRefusal(status: 400 | 409, refusal: string) {
+  return { status, refusal };
 }
 
 export const peopleAdminRoutes = new Hono<AppEnv>()
@@ -160,7 +159,7 @@ export const peopleAdminRoutes = new Hono<AppEnv>()
         [db.insert(accessLinks).values(invitation.values)]
       );
 
-      if ("refusal" in created) {
+      if (created) {
         return apiError(
           c,
           created.status,
@@ -314,13 +313,6 @@ export const peopleAdminRoutes = new Hono<AppEnv>()
 
       const statusChanged = status !== undefined && status !== target.status;
 
-      // A status change changes who is a member of the mailboxes they open:
-      // the Everyone team counts only active people, so its mailboxes are
-      // among those before a disabling and after a re-enabling.
-      const mailboxesBefore = statusChanged
-        ? await accessibleMailboxIds(db, userId)
-        : [];
-
       // Demoting or disabling an administrator needs another active one to
       // remain. The condition is part of the UPDATE, so two such changes
       // running at once cannot both pass it.
@@ -364,58 +356,33 @@ export const peopleAdminRoutes = new Hono<AppEnv>()
         );
       }
 
-      const personalMailboxUpdate =
+      // What the modules keep under their name follows it (mail's personal mailbox).
+      const renamed =
         input.name !== undefined && nameChanged
-          ? db
-              .update(mailboxes)
-              .set({
-                displayName: input.name,
-                updatedAt: now,
-              })
-              .where(
-                and(
-                  eq(mailboxes.ownerUserId, userId),
-                  eq(mailboxes.isPrimary, true)
-                )
-              )
-          : null;
+          ? moduleHookStatements("personRenamed", db, {
+              id: userId,
+              name: input.name,
+              now,
+            })
+          : [];
 
       const disabled = status === "disabled" && target.status !== "disabled";
 
       if (disabled) {
-        await revokeUserAccess(c.env, db, userId, {
-          alongside: personalMailboxUpdate ? [personalMailboxUpdate] : [],
-        });
-      } else if (personalMailboxUpdate) {
-        await personalMailboxUpdate;
+        await revokeUserAccess(c.env, db, userId, { alongside: renamed });
+      } else {
+        const [first, ...rest] = renamed;
+
+        if (first) await db.batch([first, ...rest]);
       }
 
       deferWebhookTask((eventId) =>
         queueUserWebhookEvent(c.env, "user.updated", userId, eventId)
       );
 
-      // A new name is their own mailboxes' names.
-      const [personalMailbox] = nameChanged
-        ? await db
-            .select({ id: mailboxes.id })
-            .from(mailboxes)
-            .where(
-              and(
-                eq(mailboxes.ownerUserId, userId),
-                eq(mailboxes.isPrimary, true)
-              )
-            )
-            .limit(1)
-        : [];
-
-      await announceAddressChanges(c.env, {
-        updated: [
-          ...mailboxesBefore,
-          ...(statusChanged ? await accessibleMailboxIds(db, userId) : []),
-          ...(personalMailbox ? [personalMailbox.id] : []),
-        ],
-        accessChanged: disabled,
-      });
+      // Only active people are on a team for everyone, and on theirs it
+      // counts only while they are: their teams' members changed.
+      if (statusChanged) await teamsChanged(c.env, await teamsOf(db, userId));
 
       return c.json({ ok: true as const });
     }

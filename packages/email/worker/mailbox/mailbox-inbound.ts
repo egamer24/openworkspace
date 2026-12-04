@@ -152,7 +152,7 @@ export async function finishStoredInbound(
         occurredAt: email.timelineAt.getTime(),
         source: {
           kind: EMAIL_WEBHOOK_SOURCE,
-          mailboxId,
+          resourceId: mailboxId,
           messageId: email.id,
         },
       })

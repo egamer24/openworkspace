@@ -1,6 +1,6 @@
+import { addressParts } from "@open-workspace/core/module";
 import { and, eq, sql } from "drizzle-orm";
 
-import { mailboxAddressParts } from "../lib/ids";
 import { mailboxes } from "./schema";
 
 export const mailboxAddressSql = sql<string>`${mailboxes.localPart} || '@' || ${mailboxes.domain}`;
@@ -19,7 +19,7 @@ export function mailboxKind(ownerUserId: string | null) {
 
 /** The mailbox with this address, which may be on any domain, configured or not. */
 export function mailboxAddressPredicate(address: string) {
-  const parts = mailboxAddressParts(address);
+  const parts = addressParts(address);
 
   return and(
     eq(mailboxes.domain, parts.domain),

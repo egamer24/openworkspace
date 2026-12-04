@@ -20,15 +20,12 @@ import type { AdminUser } from "./types";
 const SUGGESTIONS = 8;
 const PAGE = 50;
 
-type Person = Pick<
-  AdminUser,
-  "id" | "name" | "personalEmail" | "avatarId" | "status"
->;
+type Person = Pick<AdminUser, "id" | "name" | "email" | "avatarId" | "status">;
 
 function matches(person: Person, query: string) {
   return (
     person.name.toLocaleLowerCase().includes(query) ||
-    Boolean(person.personalEmail?.toLocaleLowerCase().includes(query))
+    Boolean(person.email.toLocaleLowerCase().includes(query))
   );
 }
 
@@ -209,7 +206,7 @@ function PersonLine({ person }: { person: Person }) {
           {person.name}
         </span>
         <span className="text-muted-foreground block truncate">
-          {person.personalEmail}
+          {person.email}
         </span>
       </span>
     </>

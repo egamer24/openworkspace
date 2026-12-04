@@ -1,3 +1,16 @@
+import {
+  FieldError,
+  Input,
+  Label,
+  RadioCard,
+  RadioGroup,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+} from "@open-workspace/core/ui";
 import { Forward, Inbox, Mail, Send, Shuffle } from "lucide-react";
 import { Controller, useWatch } from "react-hook-form";
 import type { Control } from "react-hook-form";
@@ -7,32 +20,9 @@ import {
   listPostingCopy,
   listPostingPolicies,
   mailboxDeliveries,
-} from "../../shared/workspace";
-import type { MailboxDelivery } from "../../shared/workspace";
-import { FieldError } from "../components/ui/field";
-import { Input } from "../components/ui/input";
-import { Label } from "../components/ui/label";
-import { RadioCard, RadioGroup } from "../components/ui/radio-group";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
-import { Switch } from "../components/ui/switch";
-import type { AdminMailbox, AdminTeam, AdminUser } from "./types";
-
-/** People on a team; an "everyone" team counts the active workspace. */
-export function teamMemberCount(team: AdminTeam, users: AdminUser[]) {
-  return team.everyone
-    ? users.filter((user) => user.status === "active").length
-    : team.members.length;
-}
-
-export function memberCountLabel(count: number) {
-  return count === 1 ? "1 member" : `${count} members`;
-}
+} from "../../shared/addresses";
+import type { MailboxDelivery } from "../../shared/addresses";
+import type { AdminMailbox } from "./address-types";
 
 /** The typed forward destinations, one per comma, space or line. */
 export function forwardDestinations(text: string) {

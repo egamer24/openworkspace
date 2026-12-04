@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 
-import { createDb, mailboxAddressSql } from "@open-workspace/core/module";
+import { createDb } from "@open-workspace/core/module";
 import type {
   WebhookDeliveryJob,
   WebhookDispatchJob,
 } from "@open-workspace/core/module";
-import { mailboxes, webhookDeliveries } from "@open-workspace/core/schema";
+import { webhookDeliveries } from "@open-workspace/core/schema";
 import { coreQueueRoles, required } from "@open-workspace/core/shared";
 import { internet } from "@open-workspace/core/testing";
 import { eq } from "drizzle-orm";
@@ -18,6 +18,8 @@ import {
   EMAIL_WEBHOOK_SOURCE,
   emailWebhookEventId,
 } from "../../shared/webhooks.ts";
+import { mailboxAddressSql } from "../../worker/db/mailboxes";
+import { mailboxes } from "../../worker/db/schema";
 import { sessionCookie } from "./cookies.ts";
 import { readJson } from "./json.ts";
 import { bootstrapAdmin } from "./mail-flow-helpers.ts";
@@ -32,6 +34,17 @@ const createdWebhook = z.looseObject({
 });
 
 const idList = z.array(z.looseObject({ id: z.string() }));
+
+/** The mailboxes a webhook listing offers for mail events. */
+const mailboxChoices = z
+  .looseObject({
+    resources: z.array(z.looseObject({ kind: z.string(), items: idList })),
+  })
+  .transform(({ resources }) =>
+    resources.flatMap((resource) =>
+      resource.kind === "mailbox" ? resource.items : []
+    )
+  );
 
 // "keeps one event ID across queue ingress retries" needs no binding: test/unit/webhook-ingress.test.ts.
 
@@ -123,7 +136,7 @@ describe("account webhooks", () => {
           name: "Insecure",
           url: "http://hooks.example.test/openworkspace",
           events: [EMAIL_RECEIVED_EVENT],
-          mailboxIds: [adminMailboxId],
+          resourceIds: [adminMailboxId],
           enabled: true,
         }),
       })
@@ -172,7 +185,7 @@ describe("account webhooks", () => {
           name: "Mail processor",
           url: "https://hooks.example.test/mail",
           events: [EMAIL_RECEIVED_EVENT],
-          mailboxIds: [adminMailboxId],
+          resourceIds: [adminMailboxId],
           enabled: true,
         }),
       })
@@ -216,7 +229,7 @@ describe("account webhooks", () => {
       eventId: "evt_webhook_body",
       eventType: EMAIL_RECEIVED_EVENT,
       occurredAt: Date.now(),
-      source: { kind: EMAIL_WEBHOOK_SOURCE, mailboxId: boxId, messageId },
+      source: { kind: EMAIL_WEBHOOK_SOURCE, resourceId: boxId, messageId },
     });
 
     const received = endpoint(
@@ -313,7 +326,7 @@ describe("account webhooks", () => {
           name: "Failing endpoint",
           url: "https://hooks.example.test/failing",
           events: [EMAIL_RECEIVED_EVENT],
-          mailboxIds: [adminMailboxId],
+          resourceIds: [adminMailboxId],
           enabled: true,
         }),
       })
@@ -392,7 +405,7 @@ describe("account webhooks", () => {
           name: "Redirecting endpoint",
           url: "https://hooks.example.test/redirecting",
           events: [EMAIL_RECEIVED_EVENT],
-          mailboxIds: [adminMailboxId],
+          resourceIds: [adminMailboxId],
           enabled: true,
         }),
       })
@@ -452,7 +465,7 @@ describe("account webhooks", () => {
           name: "Changing subscription",
           url: "https://hooks.example.test/changing",
           events: [EMAIL_RECEIVED_EVENT],
-          mailboxIds: [adminMailboxId],
+          resourceIds: [adminMailboxId],
           enabled: true,
         }),
       })
@@ -469,7 +482,7 @@ describe("account webhooks", () => {
       // A mailbox event names its mailbox, or no endpoint receives it.
       source: {
         kind: EMAIL_WEBHOOK_SOURCE,
-        mailboxId: adminMailboxId,
+        resourceId: adminMailboxId,
         messageId: "msg_unsubscribed",
       },
     });
@@ -484,7 +497,7 @@ describe("account webhooks", () => {
             name: "Changing subscription",
             url: "https://hooks.example.test/changing",
             events: [EMAIL_SENT_EVENT],
-            mailboxIds: [adminMailboxId],
+            resourceIds: [adminMailboxId],
             enabled: true,
           }),
         }
@@ -560,7 +573,7 @@ describe("mail webhooks and mailbox access", () => {
       endpointId: undefined,
       source: {
         kind: EMAIL_WEBHOOK_SOURCE,
-        mailboxId,
+        resourceId: mailboxId,
         messageId: "msg_scoped",
       },
     } satisfies WebhookDispatchJob);
@@ -632,7 +645,7 @@ describe("mail webhooks and mailbox access", () => {
         name: "Support",
         slug: "support",
         description: null,
-        members: [{ userId: memberId, canSend: true }],
+        members: [{ userId: memberId, permissions: ["send_mail"] }],
       },
     });
 
@@ -661,7 +674,7 @@ describe("mail webhooks and mailbox access", () => {
         name: "Admin's desk",
         url: "https://desk.example.test/admin",
         events: [EMAIL_RECEIVED_EVENT],
-        mailboxIds: [adminMailboxId],
+        resourceIds: [adminMailboxId],
         enabled: true,
       },
     });
@@ -690,11 +703,11 @@ describe("mail webhooks and mailbox access", () => {
   });
 
   it("must name mailboxes the person saving it can open", async () => {
-    const body = (mailboxIds: string[]) => ({
+    const body = (resourceIds: string[]) => ({
       name: "Support desk",
       url: "https://desk.example.test/hooks",
       events: [EMAIL_RECEIVED_EVENT, "user.joined"],
-      mailboxIds,
+      resourceIds,
       enabled: true,
     });
 
@@ -759,19 +772,14 @@ describe("mail webhooks and mailbox access", () => {
 
     const adminListing = await readJson(
       await call(adminCookie, "/api/admin/webhooks"),
-      z.object({ mailboxes: idList })
+      mailboxChoices
     );
 
-    expect(adminListing.mailboxes.map((item) => item.id)).not.toContain(
-      aliasId
-    );
+    expect(adminListing.map((item) => item.id)).not.toContain(aliasId);
 
     const listing = await call(memberCookie, "/api/admin/webhooks");
 
-    const { mailboxes: choices } = await readJson(
-      listing,
-      z.looseObject({ mailboxes: idList })
-    );
+    const choices = await readJson(listing, mailboxChoices);
 
     const choiceIds = choices.map((choice) => choice.id);
     expect(choiceIds).toContain(teamMailboxId);
@@ -785,7 +793,7 @@ describe("mail webhooks and mailbox access", () => {
         name: "Support desk",
         url: "https://desk.example.test/hooks",
         events: [EMAIL_RECEIVED_EVENT, "user.joined"],
-        mailboxIds: [teamMailboxId],
+        resourceIds: [teamMailboxId],
         enabled: true,
       },
     });
@@ -856,7 +864,9 @@ describe("mail webhooks and mailbox access", () => {
 
     expect(skipped).toMatchObject({
       status: "failed",
-      error: expect.stringContaining("can no longer open the mailbox"),
+      error: expect.stringContaining(
+        "can no longer open what the event is about"
+      ),
     });
     expect(
       (await mailDispatch(endpointId, teamMailboxId, "evt_scoped_after"))
@@ -885,7 +895,7 @@ describe("mail webhooks and mailbox access", () => {
           z.looseObject({
             id: z.string(),
             savedBy: z.string(),
-            mailboxes: z.array(
+            resources: z.array(
               z.looseObject({ id: z.string(), available: z.boolean() })
             ),
           })
@@ -896,7 +906,7 @@ describe("mail webhooks and mailbox access", () => {
     expect(webhooks.find((webhook) => webhook.id === endpointId)).toMatchObject(
       {
         savedBy: "Integrations",
-        mailboxes: [{ id: teamMailboxId, available: false }],
+        resources: [{ id: teamMailboxId, available: false }],
       }
     );
 
@@ -907,7 +917,7 @@ describe("mail webhooks and mailbox access", () => {
         name: "Support desk",
         url: "https://desk.example.test/hooks",
         events: [EMAIL_RECEIVED_EVENT, "user.joined"],
-        mailboxIds: [teamMailboxId],
+        resourceIds: [teamMailboxId],
         enabled: true,
       },
     });

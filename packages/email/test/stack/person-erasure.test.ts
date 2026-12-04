@@ -53,7 +53,7 @@ describe("deleting a person", () => {
         slug: "support",
         description: null,
         everyone: false,
-        members: [{ userId, canSend: true }],
+        members: [{ userId, permissions: ["send_mail"] }],
       },
     });
 

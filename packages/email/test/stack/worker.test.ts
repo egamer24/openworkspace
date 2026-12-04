@@ -102,7 +102,7 @@ describe("mail worker", () => {
       ok: true,
       needsBootstrap: true,
       // The setup form names the mail domains the first address may use.
-      setupMailDomains: ["example.test", "secondary.test"],
+      setupDomains: ["example.test", "secondary.test"],
       authenticated: false,
     });
 
@@ -169,8 +169,8 @@ describe("mail worker", () => {
 
     expect(await adminState.json()).toMatchObject({
       ok: true,
-      // The stack's mailDomains, primary first.
-      mailDomains: ["example.test", "secondary.test"],
+      // The stack's domains, primary first.
+      domains: ["example.test", "secondary.test"],
     });
 
     const defaultAiSettings = await worker.fetch(
@@ -336,8 +336,9 @@ describe("mail worker", () => {
       })
     );
 
+    // Their primary address is the one they sign in with.
     expect(await stateWithSecondaryPrimary.json()).toMatchObject({
-      users: [{ personalEmail: "admin@secondary.test" }],
+      users: [{ email: "admin@secondary.test" }],
     });
 
     const userAfterPrimaryChange = await env.DB.prepare(
@@ -372,14 +373,14 @@ describe("mail worker", () => {
 
     // A configured domain stays even with no mailboxes left on it: the config lists it.
     const afterDelete = await worker.fetch(
-      new Request("http://example.test/api/admin/state", {
+      new Request("http://example.test/api/admin/mailboxes", {
         headers: { cookie },
       })
     );
 
     expect(await afterDelete.json()).toMatchObject({
-      mailDomains: ["example.test", "secondary.test"],
-      unlistedMailDomains: [],
+      domains: ["example.test", "secondary.test"],
+      unlistedDomains: [],
     });
 
     const createTeam = await worker.fetch(
@@ -390,7 +391,7 @@ describe("mail worker", () => {
           name: "Support",
           slug: "support",
           description: null,
-          members: [{ userId: adminId, canSend: true }],
+          members: [{ userId: adminId, permissions: ["send_mail"] }],
         }),
       })
     );
@@ -471,7 +472,7 @@ describe("mail worker", () => {
         body: JSON.stringify({
           members: {
             added: [
-              { userId: invitationBody.accessLink.userId, canSend: false },
+              { userId: invitationBody.accessLink.userId, permissions: [] },
             ],
           },
         }),

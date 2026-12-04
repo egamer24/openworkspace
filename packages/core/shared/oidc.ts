@@ -37,7 +37,7 @@ export function isIdentityScope(scope: string): scope is IdentityScope {
  * named after a permission come from `PermissionDefinition.scope`; modules
  * declare their others (`WorkspaceModule.oauthScopes`).
  */
-/** The administration overview: people, teams and mailboxes. */
+/** The administration overview: people and teams. */
 export const PEOPLE_READ_SCOPE = "people.read";
 
 /** Workspace settings only administrators change: branding, and which apps may connect. */

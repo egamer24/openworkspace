@@ -2,7 +2,7 @@ import { expect, test } from "playwright/test";
 import type { Locator, Page } from "playwright/test";
 
 /** Shows first-time setup with these domains, whatever the e2e stack's state. */
-async function setupScreen(page: Page, setupMailDomains: string[]) {
+async function setupScreen(page: Page, setupDomains: string[]) {
   await page.route(/\/api\/bootstrap(?:\?|$)/u, async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -13,7 +13,7 @@ async function setupScreen(page: Page, setupMailDomains: string[]) {
         needsBootstrap: true,
         authenticated: false,
         user: null,
-        setupMailDomains,
+        setupDomains,
       },
     });
   });
@@ -53,7 +53,7 @@ test("setup with one domain takes the local part beside the fixed domain", async
   const email = page.getByRole("textbox", { name: "Email address" });
   await expect(email).toHaveAttribute("autocomplete", "off");
   await expect(page.getByText("@acme.co", { exact: true })).toBeVisible();
-  await expect(page.getByText("Your personal mailbox.")).toBeVisible();
+  await expect(page.getByText("What you sign in with.")).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Domain" })).toHaveCount(0);
 
   // A pasted address on the domain leaves its local part.
@@ -66,9 +66,9 @@ test("setup with one domain takes the local part beside the fixed domain", async
   await expect(email).toHaveValue("ada");
   await expect(email).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByRole("alert")).toHaveText(
-    "gmail.com isn't a workspace mail domain. Use an address at acme.co."
+    "gmail.com isn't a workspace domain. Use an address at acme.co."
   );
-  await expect(page.getByText("Your personal mailbox.")).toHaveCount(0);
+  await expect(page.getByText("What you sign in with.")).toHaveCount(0);
 
   // Typing again clears it; a typed address on another domain settles when the field is left.
   await email.clear();
@@ -81,7 +81,7 @@ test("setup with one domain takes the local part beside the fixed domain", async
   await page.getByLabel("Full name").focus();
   await expect(email).toHaveValue("ada");
   await expect(page.getByRole("alert")).toContainText(
-    "acme.com isn't a workspace mail domain"
+    "acme.com isn't a workspace domain"
   );
 });
 
@@ -133,7 +133,7 @@ test("inviting a person takes an address on the workspace's domain", async ({
     page.getByRole("heading", { name: "Hello, Sam Brooks" })
   ).toBeVisible();
   await page.goto("/admin/people/invite");
-  const email = page.getByRole("textbox", { name: "Personal mailbox" });
+  const email = page.getByRole("textbox", { name: "Email" });
   const invite = page.getByRole("button", { name: "Invite", exact: true });
   await page.getByPlaceholder("Full name").fill("Grace Hopper");
   await expect(page.getByText("@demo.example", { exact: true })).toBeVisible();
@@ -145,7 +145,7 @@ test("inviting a person takes an address on the workspace's domain", async ({
   await paste(email, "grace@gmail.com");
   await expect(email).toHaveValue("grace");
   await expect(page.getByRole("alert")).toHaveText(
-    "gmail.com isn't a workspace mail domain. Use an address at demo.example."
+    "gmail.com isn't a workspace domain. Use an address at demo.example."
   );
   await expect(invite).toBeDisabled();
 

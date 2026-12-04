@@ -8,13 +8,13 @@ translation, sender checks, AI filing, realtime updates and web push.
 // alchemy.run.ts
 OpenWorkspace({
   hostname: "mail.acme.com",
-  mailDomains: ["acme.com"],
+  domains: ["acme.com"],
   modules: [Email()],
 });
 ```
 
 `Email()` turns on Email Routing and Email Sending for each of the workspace's
-`mailDomains`. Email Routing adds the zone's MX and SPF records and locks them,
+`domains`. Email Routing adds the zone's MX and SPF records and locks them,
 so a zone with another provider's MX records must have them removed first, or
 the deploy fails.
 

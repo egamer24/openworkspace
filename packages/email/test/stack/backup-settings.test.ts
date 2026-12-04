@@ -122,7 +122,7 @@ beforeAll(async () => {
     name: "Kiln",
     slug: "kiln",
     description: null,
-    members: [{ userId: adminId, canSend: true }],
+    members: [{ userId: adminId, permissions: ["send_mail"] }],
   });
   teamId = idRow.parse(
     await env.DB.prepare("SELECT id FROM teams WHERE slug = 'kiln'").first()

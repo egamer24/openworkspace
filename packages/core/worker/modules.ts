@@ -1,4 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import type {
+  SQLiteColumn,
+  SQLiteTable,
+  SQLiteView,
+} from "drizzle-orm/sqlite-core";
 import type { Context, Hono } from "hono";
 
 import { workspaceScopePattern } from "../shared/oidc";
@@ -11,13 +16,17 @@ import {
 } from "../shared/webhooks";
 import type { WebhookEventDeclaration } from "../shared/webhooks";
 import { corePermissions } from "../shared/workspace";
-import type { PermissionDefinition } from "../shared/workspace";
+import type {
+  PermissionDefinition,
+  TeamPermissionDefinition,
+} from "../shared/workspace";
 import type { SessionCompanion } from "./auth/session";
 import type { Database } from "./db/client";
 import type { ModuleWebhookSource } from "./db/json";
 import type { AppEnv } from "./env";
 import type { McpEventDefinition } from "./events/definition";
 import type { BatchStatement } from "./lib/batch";
+import type { JsonValue } from "./lib/json";
 import type { AccountApiClient } from "./mcp/account-client";
 import { coreScopeIds } from "./oidc/scopes";
 
@@ -43,11 +52,26 @@ export type WorkspaceModule = {
    */
   permissions?: PermissionDefinition[];
   /**
+   * What the module lets a team's members do with what the team holds
+   * (e.g. mail's "send_mail"), set per member in the team editor. Ids are
+   * unique across the workspace; `team_membership.permissions` holds them.
+   */
+  teamPermissions?: TeamPermissionDefinition[];
+  /**
    * OAuth scopes the module's routes and MCP tools require besides its
    * permissions' (e.g. "mail.read"), with what the consent screen says.
    * Anyone may grant them; the routes still check what the person can open.
    */
   oauthScopes?: ModuleOauthScopes;
+  /**
+   * What the module's events can be about that people open one by one,
+   * e.g. mail's mailboxes, keyed by kind ("mailbox"). An event naming one
+   * (`WebhookEventDeclaration.resource`) carries it in its source
+   * (`resourceId`): a webhook gets it only for the resources it names,
+   * while whoever saved it may still route them, and an MCP client only
+   * while its person can open them.
+   */
+  resources?: Record<string, ModuleResource>;
   /**
    * Webhook events the module sends, with what the webhook editor says;
    * the same declaration as its `ClientModule.webhookEvents`.
@@ -122,7 +146,7 @@ export type WorkspaceModule = {
   mcpTools?: () => Promise<McpToolRegistrar>;
   /**
    * Builds the payload of a webhook event from a source of this kind that
-   * the module queued (`{ kind, mailboxId?, ... }`), sent as the event's
+   * the module queued (`{ kind, resourceId?, ... }`), sent as the event's
    * JSON `data`; core's own kind is "data".
    */
   webhookSources?: Record<
@@ -137,35 +161,50 @@ export type WorkspaceModule = {
   backup?: ModuleBackup;
   hooks?: {
     /**
-     * An address was created or changed: its delivery (a forward's
-     * destinations, say), name, team or members, as the `mailbox.created`
-     * and `mailbox.updated` webhooks say. Runs after the change is stored;
-     * a failure is logged, not undone.
+     * A person is being added (an invitation, the first administrator, a
+     * restore), signing in as `email`. Returns the statements that set up
+     * what the module keeps for them (mail: their personal mailbox at that
+     * address), run in the D1 batch that adds them: if one fails (a unique
+     * address taken, say), the person isn't added.
      */
-    mailboxSaved?: (env: Env, mailboxId: string) => Promise<void>;
+    personCreating?: (
+      db: Database,
+      person: {
+        id: string;
+        name: string;
+        email: string;
+        createdByUserId: string;
+        now: Date;
+      }
+    ) => BatchStatement[];
     /**
-     * An address was deleted; remove what the module stored for it. Deleting
-     * a mailbox deletes its aliases first, and this runs for each of them.
+     * A person was invited or restored (`personCreating` ran); runs after,
+     * e.g. to announce what was set up for them. A failure is logged.
      */
-    mailboxDeleted?: (env: Env, mailboxId: string) => Promise<void>;
+    personCreated?: (env: Env, userId: string) => Promise<void>;
     /**
-     * Someone may have lost access to a mailbox: a person was disabled or
-     * taken off a team, a team's members or send rights changed, or a team
-     * address moved to another team. Runs after the change is stored; a
-     * failure is logged, not undone. Check what the module keeps per person
-     * against `mailboxAccess` (`canSend`) and `users.status`: a disabled
-     * person keeps their rows there.
+     * An administrator renamed a person. Returns the statements that follow
+     * the new name (mail: their personal mailbox's name), run with the
+     * rename's.
      */
-    mailboxAccessChanged?: (env: Env) => Promise<void>;
+    personRenamed?: (
+      db: Database,
+      person: { id: string; name: string; now: Date }
+    ) => BatchStatement[];
     /**
-     * An administrator is deleting a disabled person for good. Delete what
-     * the module keeps for them (rows, R2 objects, Durable Object state)
-     * outside their own addresses, which core deletes next through
-     * `mailboxDeleted`. Runs before core deletes anything: a failure stops
-     * the deletion and the person stays, so the administrator can try
+     * Teams' members, permissions or "everyone" changed (who may open what
+     * the team holds). Runs after the change is stored; a failure is logged.
+     */
+    teamsChanged?: (env: Env, teamIds: readonly string[]) => Promise<void>;
+    /**
+     * An administrator (`actorId`) is deleting a disabled person for good.
+     * Delete what the module keeps for them (rows, R2 objects, Durable
+     * Object state), and hand to `actorId` what they made for the
+     * workspace that stays. Runs before core deletes anything: a failure
+     * stops the deletion and the person stays, so the administrator can try
      * again. It may run again after a failure, so it must be idempotent.
      */
-    personErased?: (env: Env, userId: string) => Promise<void>;
+    personErased?: (env: Env, userId: string, actorId: string) => Promise<void>;
     /**
      * Every session of a person was revoked: they were disabled, or
      * recovered their account. Returns the statements that drop what the
@@ -231,6 +270,9 @@ export type ModuleProtectedResource = { path: string; name: string };
  * administrator's session holds) and skips a line the request lacks them
  * for. It sees the line only; a scope that depends on the object's content
  * is `restore`'s to check, with `holdsScope`.
+ *
+ * `workspace` is the module's part of core.json: what sets it up again
+ * with people and teams (mail: its addresses), before any line is restored.
  */
 export type ModuleBackup = {
   export: (env: Env, snapshot: BackupSnapshot) => Promise<string | null>;
@@ -239,6 +281,40 @@ export type ModuleBackup = {
     c: Context<AppEnv>,
     item: BackupRestoreItem
   ) => Promise<BackupRestoreResult>;
+  workspace?: {
+    /** Kept in core.json under the module's name. */
+    export: (db: Database) => Promise<JsonValue>;
+    /**
+     * Puts it back as core's restore does its own: after people and teams,
+     * before SSO apps and webhooks, adding only what is missing. Answers
+     * how many of each it added (e.g. `{ addresses: 3 }`), and each
+     * backed-up resource's id here (a mailbox's), so the webhooks that
+     * named it come back naming it.
+     */
+    restore: (
+      c: Context<AppEnv>,
+      data: JsonValue,
+      context: WorkspaceRestoreContext
+    ) => Promise<{
+      restored: Record<string, number>;
+      resourceIds: ReadonlyMap<string, string>;
+    }>;
+  };
+};
+
+/** What core's restore hands a module's `workspace.restore`. */
+export type WorkspaceRestoreContext = {
+  /** Who a backed-up person is here, or their backed-up id if not. */
+  personId: (backupId: string) => string;
+  /** Who is here now, restored or not. */
+  userIds: ReadonlySet<string>;
+  /** People this restore added: what `personCreating` made for them is new. */
+  restoredPeople: ReadonlySet<string>;
+  teamIds: ReadonlySet<string>;
+  /** What the request may restore, as the admin API would let it. */
+  may: { people: boolean; teams: boolean };
+  /** Adds what it leaves out, and why, to what the restore answers. */
+  skip: (reason: string) => void;
 };
 
 /**
@@ -324,6 +400,30 @@ export type ScopedToolRegistrar = (
   scope: string | readonly string[] | { anyOf: readonly string[] }
 ) => McpServer["registerTool"];
 
+/** Something a module's events are about, that people open one by one; see `WorkspaceModule.resources`. */
+export type ModuleResource = {
+  /** What the webhook editor calls them, e.g. "Mailboxes". */
+  label: string;
+  /**
+   * The MCP subscription argument that narrows an event to some of them,
+   * e.g. `mailboxes`: their ids; all the person can open when left out.
+   */
+  argument: { name: string; description: string };
+  /** Who can open which: a table or view, and its resource and person columns. */
+  access: {
+    from: SQLiteTable | SQLiteView;
+    resourceId: SQLiteColumn;
+    userId: SQLiteColumn;
+  };
+  /**
+   * Every one a webhook may be saved for, as the editor shows it. An
+   * administrator may route any of them; a member those they can open.
+   */
+  list: (
+    db: Database
+  ) => Promise<{ id: string; label: string; description?: string }[]>;
+};
+
 /** Adds a module's tools to the MCP server of one request. */
 export type McpToolRegistrar = (
   tool: ScopedToolRegistrar,
@@ -333,6 +433,8 @@ export type McpToolRegistrar = (
 let installed: readonly WorkspaceModule[] = [];
 
 let permissions: readonly PermissionDefinition[] = corePermissions;
+let teamPermissions: readonly TeamPermissionDefinition[] = [];
+let installedResources: ReadonlyMap<string, InstalledResource> = new Map();
 let adminSections: ReadonlySet<string> = new Set();
 
 let webhookEvents: Readonly<Record<string, WebhookEventDeclaration>> =
@@ -415,6 +517,9 @@ export function installModules(modules: readonly WorkspaceModule[]) {
     corePermissions.map((permission) => permission.id)
   );
 
+  const teamPermissionIds = new Set<string>();
+  const resourceKinds = new Map<string, InstalledResource>();
+
   const scopes = new Set<string>([
     ...corePermissions.map((permission) => permission.scope),
     ...coreScopeIds(),
@@ -451,6 +556,16 @@ export function installModules(modules: readonly WorkspaceModule[]) {
       }
 
       events.add(event);
+    }
+
+    for (const [kind, resource] of Object.entries(module.resources ?? {})) {
+      if (resourceKinds.has(kind)) {
+        throw new Error(
+          `Resource ${kind} of module ${module.name} is already defined`
+        );
+      }
+
+      resourceKinds.set(kind, { ...resource, kind });
     }
 
     for (const event of Object.keys(module.mcpEvents ?? {})) {
@@ -504,6 +619,16 @@ export function installModules(modules: readonly WorkspaceModule[]) {
       addScope(permission.scope, module.name);
     }
 
+    for (const permission of module.teamPermissions ?? []) {
+      if (teamPermissionIds.has(permission.id)) {
+        throw new Error(
+          `Team permission ${permission.id} of module ${module.name} is already defined`
+        );
+      }
+
+      teamPermissionIds.add(permission.id);
+    }
+
     for (const scope of module.oauthScopes?.scopes ?? []) {
       addScope(scope.id, module.name);
     }
@@ -517,6 +642,19 @@ export function installModules(modules: readonly WorkspaceModule[]) {
   }
 
   for (const module of modules) {
+    for (const [event, declaration] of Object.entries(
+      module.webhookEvents ?? {}
+    )) {
+      if (
+        declaration.resource !== undefined &&
+        !resourceKinds.has(declaration.resource)
+      ) {
+        throw new Error(
+          `Webhook event ${event} of module ${module.name} is about ${declaration.resource}, which no module defines`
+        );
+      }
+    }
+
     for (const event of Object.keys(module.on ?? {})) {
       if (!events.has(event)) {
         throw new Error(
@@ -533,6 +671,8 @@ export function installModules(modules: readonly WorkspaceModule[]) {
     ...corePermissions,
     ...modules.flatMap((module) => module.permissions ?? []),
   ];
+  teamPermissions = modules.flatMap((module) => module.teamPermissions ?? []);
+  installedResources = resourceKinds;
   adminSections = new Set(
     modules.flatMap((module) =>
       (module.accountApi?.routes ?? []).flatMap((route) => {
@@ -552,6 +692,16 @@ export function installModules(modules: readonly WorkspaceModule[]) {
 /** Every permission in this workspace: core's, then the installed modules'. */
 export function workspacePermissions() {
   return permissions;
+}
+
+/** What the installed modules let team members do, in their order. */
+export function workspaceTeamPermissions() {
+  return teamPermissions;
+}
+
+/** Every team permission's id: what a new member and everyone on an everyone team hold. */
+export function allTeamPermissionIds() {
+  return teamPermissions.map((permission) => permission.id);
 }
 
 /**
@@ -581,9 +731,24 @@ export function workspaceWebhookEvents() {
   return webhookEvents;
 }
 
-/** Whether `event` carries a mailbox's mail (`WebhookEventDeclaration.mailboxes`). */
-export function isMailboxEvent(event: string) {
-  return Boolean(webhookEvents[event]?.mailboxes);
+/** An installed module's resource, with its kind. */
+export type InstalledResource = ModuleResource & { kind: string };
+
+/** The resource `event` is about (`WebhookEventDeclaration.resource`), if any. */
+export function eventResource(event: string) {
+  const kind = webhookEvents[event]?.resource;
+
+  return kind === undefined ? undefined : installedResources.get(kind);
+}
+
+/** Every installed module's resources. */
+export function workspaceResources() {
+  return [...installedResources.values()];
+}
+
+/** A resource kind of an installed module. */
+export function workspaceResource(kind: string) {
+  return installedResources.get(kind);
 }
 
 type ModuleHooks = NonNullable<WorkspaceModule["hooks"]>;

@@ -25,7 +25,7 @@ export const billingWebhook = Alchemy.Stack(
 
     yield* OpenWorkspace({
       hostname: "mail.acme.com",
-      mailDomains: ["acme.com"],
+      domains: ["acme.com"],
       webhooks: [billing],
     });
 

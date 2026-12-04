@@ -66,7 +66,7 @@ describe("address fields on the workspace's mail domains", () => {
     expect(resolveDomainAddress(settled, one)).toEqual({
       address: null,
       error:
-        "gmail.com isn't a workspace mail domain. Use an address at example.com.",
+        "gmail.com isn't a workspace domain. Use an address at example.com.",
       validity: "Use an address at example.com",
     });
     expect(
@@ -75,7 +75,7 @@ describe("address fields on the workspace's mail domains", () => {
         several
       ).validity
     ).toBe(
-      "Use an address on one of the workspace's mail domains: example.com, example.org, example.co"
+      "Use an address on one of the workspace's domains: example.com, example.org, example.co"
     );
   });
 

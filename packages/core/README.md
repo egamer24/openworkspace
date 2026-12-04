@@ -27,23 +27,23 @@ export default Alchemy.Stack(
   { providers: providers(), state: Cloudflare.state() },
   OpenWorkspace({
     hostname: "mail.acme.com",
-    mailDomains: ["acme.com"],
+    domains: ["acme.com"],
     modules: [Email()],
   })
 );
 ```
 
-| Prop          |                                                              |
-| ------------- | ------------------------------------------------------------ |
-| `hostname`    | Where the app is served, in a zone of the account. Required. |
-| `mailDomains` | Mail domains, primary first. Required.                       |
-| `ai`          | AI providers and the features that use them.                 |
-| `backups`     | Daily snapshots to a bucket of their own, e.g. `{}`.         |
-| `modules`     | Workspace modules, such as `Email()`.                        |
-| `apps`        | Single sign-on apps declared in code.                        |
-| `webhooks`    | Webhook endpoints declared in code.                          |
-| `env`         | Extra Worker bindings or variables.                          |
-| `dev`         | The local server for `bun run dev`, e.g. `{ port: 5173 }`.   |
+| Prop       |                                                              |
+| ---------- | ------------------------------------------------------------ |
+| `hostname` | Where the app is served, in a zone of the account. Required. |
+| `domains`  | Mail domains, primary first. Required.                       |
+| `ai`       | AI providers and the features that use them.                 |
+| `backups`  | Daily snapshots to a bucket of their own, e.g. `{}`.         |
+| `modules`  | Workspace modules, such as `Email()`.                        |
+| `apps`     | Single sign-on apps declared in code.                        |
+| `webhooks` | Webhook endpoints declared in code.                          |
+| `env`      | Extra Worker bindings or variables.                          |
+| `dev`      | The local server for `bun run dev`, e.g. `{ port: 5173 }`.   |
 
 ## Documentation
 

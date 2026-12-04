@@ -281,7 +281,7 @@ describe("mailbox realtime", () => {
         "INSERT INTO teams (id, name, slug, created_by_user_id) VALUES (?, ?, ?, ?)"
       ).bind(teamId, "Realtime", `realtime-${suffix}`, memberId),
       env.DB.prepare(
-        "INSERT INTO team_members (team_id, user_id, can_send) VALUES (?, ?, 1)"
+        "INSERT INTO team_members (team_id, user_id, permissions) VALUES (?, ?, '[\"send_mail\"]')"
       ).bind(teamId, memberId),
       env.DB.prepare(`
         INSERT INTO mailboxes (id, local_part, domain, display_name, team_id, created_by_user_id)

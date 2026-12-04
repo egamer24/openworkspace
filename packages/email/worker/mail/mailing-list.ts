@@ -1,19 +1,15 @@
 import {
   createDb,
-  mailboxAddressSql,
   emailDomain,
   normalizeEmail,
-  normalizeMailboxAddress,
+  normalizeAddress,
 } from "@open-workspace/core/module";
-import {
-  mailboxAccess,
-  mailboxes,
-  teamMembership,
-  users,
-} from "@open-workspace/core/schema";
-import type { ListPostingPolicy } from "@open-workspace/core/shared";
+import { teamMembership, users } from "@open-workspace/core/schema";
 import { and, eq, sql } from "drizzle-orm";
 
+import type { ListPostingPolicy } from "../../shared/addresses";
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailboxAccess, mailboxes } from "../db/schema";
 import { parseInboundAuthentication } from "./auth-headers";
 import { rawFromAddress, rawHeaderText } from "./inbound";
 
@@ -125,7 +121,7 @@ export async function listRecipients(input: {
   raw: ArrayBuffer;
 }) {
   const { env, list, message, raw } = input;
-  const listAddress = normalizeMailboxAddress(list.address);
+  const listAddress = normalizeAddress(list.address);
 
   if (!(await mayPost(env.DB, list, raw))) {
     message.setReject(`You are not allowed to post to ${listAddress}`);

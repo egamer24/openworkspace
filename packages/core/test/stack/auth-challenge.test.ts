@@ -177,6 +177,7 @@ describe("WebAuthn challenges", () => {
     await db.insert(users).values({
       id: userId,
       name: "Counter Race",
+      email: "counter-race@example.test",
       role: "member",
       status: "active",
     });

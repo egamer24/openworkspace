@@ -59,7 +59,7 @@ export function deferEmailSentWebhook(input: {
       occurredAt: input.email.timelineAt.getTime(),
       source: {
         kind: EMAIL_WEBHOOK_SOURCE,
-        mailboxId: input.mailboxId,
+        resourceId: input.mailboxId,
         messageId: input.email.id,
       },
     })

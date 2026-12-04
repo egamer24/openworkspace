@@ -1,3 +1,24 @@
+/**
+ * What a module lets a team's members do with what the team holds, e.g.
+ * send from its addresses. Each member of a team has it or not; new members
+ * get every one, and everyone on a team for everyone holds them all.
+ */
+export type TeamPermissionDefinition = {
+  /** Stable id stored with each membership, e.g. "send_mail". */
+  id: string;
+  /** Next to the member's switch, e.g. "Can send". */
+  label: string;
+  description: string;
+};
+
+/** Two lists of team permissions hold the same ones, in any order. */
+export function sameTeamPermissions(
+  a: readonly string[],
+  b: readonly string[]
+) {
+  return a.length === b.length && a.every((id) => b.includes(id));
+}
+
 /** Something an administrator can let a member manage. */
 export type PermissionDefinition = {
   /** Stable id stored with each person, e.g. "manage_people". */
@@ -23,14 +44,14 @@ export const corePermissions = [
     scope: "admin.people",
     label: "Manage people",
     description:
-      "Invite people, edit members and their mailboxes, sign them out, and create recovery links.",
+      "Invite people, edit members and what they hold, sign them out, and create recovery links.",
   },
   {
     id: "manage_teams",
     scope: "admin.teams",
     label: "Manage teams",
     description:
-      "Create teams, change who is in them, and manage their inboxes and mailing lists.",
+      "Create teams, change who is in them, and manage what they hold.",
   },
   {
     id: "manage_webhooks",
@@ -61,48 +82,6 @@ export function hasWorkspacePermission(
 ) {
   return user.role === "admin" || user.permissions.includes(permission);
 }
-
-/**
- * Where an address's mail goes: its own mailbox (inbox), every team member's
- * own mailbox (list, team addresses only), another mailbox (alias), or
- * outside addresses (forward).
- */
-export const mailboxDeliveries = ["inbox", "list", "alias", "forward"] as const;
-
-/** Outside addresses one `forward` address may send each message on to. */
-export const MAX_FORWARD_DESTINATIONS = 5;
-
-export type MailboxDelivery = (typeof mailboxDeliveries)[number];
-
-/** What an alias may deliver into: an address that takes mail itself. */
-const ALIAS_TARGET_DELIVERIES = ["inbox", "list"] as const;
-
-/** Whether an alias may deliver into an address delivering this way. */
-export function isAliasTarget(delivery: MailboxDelivery) {
-  return ALIAS_TARGET_DELIVERIES.some((target) => target === delivery);
-}
-
-export const listPostingPolicies = ["anyone", "workspace", "members"] as const;
-
-export type ListPostingPolicy = (typeof listPostingPolicies)[number];
-
-export const listPostingCopy: Record<
-  ListPostingPolicy,
-  { label: string; description: string }
-> = {
-  anyone: {
-    label: "Anyone",
-    description: "Any sender, including people outside the workspace.",
-  },
-  workspace: {
-    label: "Workspace",
-    description: "Only verified mail from the workspace's own addresses.",
-  },
-  members: {
-    label: "Members",
-    description: "Only verified mail from people on the team.",
-  },
-};
 
 /**
  * The workspace logo an administrator uploads for the screens around signing

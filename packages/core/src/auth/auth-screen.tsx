@@ -120,7 +120,7 @@ function SetupForm({
     defaultValues: { name: "" },
   });
 
-  const email = useDomainAddress(auth.setupMailDomains);
+  const email = useDomainAddress(auth.setupDomains);
 
   function create(demo?: true) {
     const { address } = email;
@@ -169,7 +169,7 @@ function SetupForm({
               id="setup-email-hint"
               className="text-muted-foreground text-xs leading-5 text-pretty"
             >
-              Your personal mailbox.
+              What you sign in with.
             </p>
           )}
         </div>

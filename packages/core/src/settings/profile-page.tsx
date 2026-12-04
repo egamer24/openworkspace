@@ -81,7 +81,7 @@ export function ProfileSettings() {
       <AdminPanelHeader
         Icon={ImageUp}
         title="Profile photo"
-        description="Shown in mail, your account menu, and the apps you sign in to."
+        description="Shown to your workspace, in your account menu, and in the apps you sign in to."
       />
       <AdminPanelBody className="flex flex-col items-start gap-5 sm:flex-row sm:items-center">
         <Avatar className="size-24 text-xl">

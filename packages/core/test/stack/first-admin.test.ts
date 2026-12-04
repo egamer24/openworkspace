@@ -117,10 +117,7 @@ describe("the first administrator", () => {
 
     expect(finished.sort()).toEqual([200, 409]);
     expect(await users()).toBe(1);
-    // Nothing of the loser's is left: one domain row per configured domain at most, one mailbox, one passkey.
-    expect(
-      await env.DB.prepare("SELECT count(*) AS n FROM mailboxes").first("n")
-    ).toBe(1);
+    // Nothing of the loser's is left: one passkey.
     expect(
       await env.DB.prepare(
         "SELECT count(*) AS n FROM passkey_credentials"
@@ -149,8 +146,5 @@ describe("the first administrator", () => {
 
     expect(statuses.filter((status) => status === 200)).toHaveLength(1);
     expect(await users()).toBe(1);
-    expect(
-      await env.DB.prepare("SELECT count(*) AS n FROM mailboxes").first("n")
-    ).toBe(1);
   });
 });

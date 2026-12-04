@@ -24,7 +24,7 @@ const sessionCookie = (response: Response) =>
 async function createUser(name: string) {
   const userId = `usr_${crypto.randomUUID()}`;
   await env.DB.prepare(
-    "INSERT INTO users (id, name, role, status) VALUES (?, ?, 'member', 'active')"
+    "INSERT INTO users (email, id, name, role, status) VALUES (?1 || '@example.test', ?1, ?, 'member', 'active')"
   )
     .bind(userId, name)
     .run();

@@ -200,7 +200,7 @@ export function WebhooksManager({
             <WebhookEditor
               key={editingNew ? "new" : selected?.id}
               webhook={editingNew ? undefined : selected}
-              mailboxes={settings.data?.mailboxes ?? []}
+              resources={settings.data?.resources ?? []}
               onSecret={setSecret}
               onSaved={refresh}
               onCreated={onSelect}
@@ -247,22 +247,24 @@ export function WebhooksManager({
                     <span className="text-muted-foreground block truncate text-[11px]">
                       {webhook.url}
                     </span>
-                    {webhook.mailboxes.some((mailbox) => !mailbox.available) ? (
+                    {webhook.resources.some(
+                      (resource) => !resource.available
+                    ) ? (
                       <span className="text-warning mt-0.5 block truncate text-[11px]">
-                        Mail from{" "}
+                        Events about{" "}
                         {
-                          webhook.mailboxes.filter(
-                            (mailbox) => !mailbox.available
+                          webhook.resources.filter(
+                            (resource) => !resource.available
                           ).length
                         }{" "}
-                        of {webhook.mailboxes.length} mailboxes is not delivered
+                        of {webhook.resources.length} are not delivered
                       </span>
                     ) : null}
                   </span>
                   {webhook.managedBy === "deployment" ? (
                     <Badge variant="info">Managed by deployment</Badge>
                   ) : null}
-                  {webhook.mailboxes.some((mailbox) => !mailbox.available) ? (
+                  {webhook.resources.some((resource) => !resource.available) ? (
                     <Badge variant="warning">Partly unavailable</Badge>
                   ) : null}
                   {webhook.enabled ? null : (
@@ -273,8 +275,8 @@ export function WebhooksManager({
               ))}
               {webhooks.length ? null : (
                 <AdminListEmpty Icon={Webhook} title="No endpoints yet">
-                  Add an endpoint to send signed workspace events, like new mail
-                  or people changes, to another system.
+                  Add an endpoint to send signed workspace events, like someone
+                  joining or people changes, to another system.
                 </AdminListEmpty>
               )}
             </div>

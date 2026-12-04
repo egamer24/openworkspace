@@ -1,10 +1,10 @@
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { required } from "../../shared/invariant.ts";
-import { env, useFreshWorkspace, worker } from "../../testing/client.ts";
+import { env, hooks, useFreshWorkspace, worker } from "../../testing/client.ts";
 import { anotherActiveAdministratorRemains } from "../../worker/admin/records.ts";
 import { createDb } from "../../worker/db/client.ts";
 import { users } from "../../worker/db/schema.ts";
@@ -196,46 +196,6 @@ describe("people managers and the accounts they act on", () => {
     expect(renamed.status).toBe(403);
     await renamed.body?.cancel();
 
-    // Their personal mailboxes are theirs too.
-    const mailbox = await call(managerCookie, "/api/admin/mailboxes", {
-      method: "POST",
-      json: {
-        address: "stronger.alias@example.test",
-        displayName: "Alias",
-        ownerUserId: stronger,
-        teamId: null,
-      },
-    });
-
-    expect(mailbox.status).toBe(403);
-    await mailbox.body?.cancel();
-
-    const adminMailbox = await call(managerCookie, "/api/admin/mailboxes", {
-      method: "POST",
-      json: {
-        address: "admin.alias@example.test",
-        displayName: "Alias",
-        ownerUserId: adminId,
-        teamId: null,
-      },
-    });
-
-    expect(adminMailbox.status).toBe(403);
-    await adminMailbox.body?.cancel();
-
-    const peerMailbox = await call(managerCookie, "/api/admin/mailboxes", {
-      method: "POST",
-      json: {
-        address: "peer.alias@example.test",
-        displayName: "Alias",
-        ownerUserId: peer,
-        teamId: null,
-      },
-    });
-
-    expect(peerMailbox.status).toBe(201);
-    await peerMailbox.body?.cancel();
-
     // An administrator acts on anyone.
     const byAdmin = await call(
       adminCookie,
@@ -262,6 +222,10 @@ describe("people managers and the accounts they act on", () => {
 });
 
 describe("team managers and the people on teams", () => {
+  // A module that lets members `post` and `edit`, so rights can change.
+  beforeAll(() => hooks.call("modules.recordPeopleHooks", true));
+  afterAll(() => hooks.call("modules.recordPeopleHooks", false));
+
   it("change only the membership of people they could manage", async () => {
     const teamManager = await invite("Team manager", "teams@example.test", [
       "manage_teams",
@@ -276,7 +240,7 @@ describe("team managers and the people on teams", () => {
         name: "Finance",
         slug: "finance",
         description: null,
-        members: [{ userId: adminId, canSend: true }],
+        members: [{ userId: adminId }],
       },
     });
 
@@ -289,7 +253,7 @@ describe("team managers and the people on teams", () => {
     const team = (json: {
       everyone?: boolean;
       members?: {
-        added?: { userId: string; canSend: boolean }[];
+        added?: { userId: string; permissions?: string[] }[];
         removed?: string[];
       };
     }) => ({
@@ -297,7 +261,7 @@ describe("team managers and the people on teams", () => {
       json,
     });
 
-    const admin = { userId: adminId, canSend: true };
+    const admin = { userId: adminId };
 
     // Taking the administrator off (or changing their rights) is refused.
     await expectStatus(
@@ -310,14 +274,14 @@ describe("team managers and the people on teams", () => {
       403,
       cookie,
       `/api/admin/teams/${teamId}`,
-      team({ members: { added: [{ userId: adminId, canSend: false }] } })
+      team({ members: { added: [{ userId: adminId, permissions: [] }] } })
     );
     // Adding someone they could manage, the administrator listed as is, is not.
     await expectStatus(
       200,
       cookie,
       `/api/admin/teams/${teamId}`,
-      team({ members: { added: [admin, { userId: member, canSend: true }] } })
+      team({ members: { added: [admin, { userId: member }] } })
     );
     // Nor may they make it a team for everyone, or delete it with the administrator on it.
     await expectStatus(
@@ -382,33 +346,33 @@ describe("team managers and the people on teams", () => {
     // Another admin puts Ann on Sales from the team's page.
     await expectStatus(200, adminCookie, `/api/admin/teams/${sales}`, {
       method: "PATCH",
-      json: { members: { added: [{ userId: ann, canSend: false }] } },
+      json: { members: { added: [{ userId: ann, permissions: [] }] } },
     });
     // Then one who opened Ann's page before that ticks Design, unticks Ops.
     await expectStatus(200, adminCookie, path, change([design], [ops]));
 
     expect(
       await env.DB.prepare(
-        "SELECT team_id, can_send FROM team_members WHERE user_id = ? ORDER BY team_id"
+        "SELECT team_id, permissions FROM team_members WHERE user_id = ? ORDER BY team_id"
       )
         .bind(ann)
         .all()
     ).toMatchObject({
       results: [
-        { team_id: design, can_send: 1 },
-        { team_id: sales, can_send: 0 },
+        { team_id: design, permissions: '["post","edit"]' },
+        { team_id: sales, permissions: "[]" },
       ].toSorted((a, b) => a.team_id.localeCompare(b.team_id)),
     });
 
-    // Re-adding a team they are on keeps their send rights.
+    // Re-adding a team they are on keeps their rights there.
     await expectStatus(200, adminCookie, path, change([sales], []));
     expect(
       await env.DB.prepare(
-        "SELECT can_send FROM team_members WHERE user_id = ? AND team_id = ?"
+        "SELECT permissions FROM team_members WHERE user_id = ? AND team_id = ?"
       )
         .bind(ann, sales)
         .first()
-    ).toEqual({ can_send: 0 });
+    ).toEqual({ permissions: "[]" });
 
     // A team both added and removed, or Everyone, is refused.
     await expectStatus(400, adminCookie, path, change([design], [design]));

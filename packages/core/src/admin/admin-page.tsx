@@ -32,6 +32,7 @@ import { AdminQueryError } from "./admin-query-error";
 import { Backups } from "./backups";
 import { BrandingSettings } from "./branding-settings";
 import { ConnectedApps } from "./connected-apps";
+import { PersonSections } from "./module-sections";
 import { SsoApps } from "./sso-apps";
 import { TeamsManager } from "./teams-manager";
 import type {
@@ -47,7 +48,6 @@ import {
   UserPermissionsEditor,
   UserTeamsEditor,
 } from "./user-access-editor";
-import { UserMailboxes } from "./user-mailboxes";
 import { AdminUserSessions } from "./user-sessions";
 import { WebhooksManager } from "./webhooks-manager";
 
@@ -72,7 +72,7 @@ const coreViewCopy: Record<
   teams: {
     title: "Teams",
     description:
-      "Groups of people, with shared inboxes, mailing lists, and access to apps.",
+      "Groups of people, with access to apps and what the modules give them.",
   },
   "sso-applications": {
     title: "Single sign-on apps",
@@ -100,11 +100,11 @@ const coreViewCopy: Record<
   },
   invite: {
     title: "Invite person",
-    description: "Create a personal mailbox and a one-time registration link.",
+    description: "Add someone with a one-time registration link.",
   },
   user: {
     title: "Person",
-    description: "Profile, mailboxes, permissions, and passkey recovery.",
+    description: "Profile, teams, permissions, and passkey recovery.",
   },
 };
 
@@ -125,7 +125,7 @@ const resourceDetailCopy: Record<
   }),
   teams: (creating) => ({
     title: creating ? "New team" : "Team",
-    description: "Team details, addresses, and members.",
+    description: "Team details and members.",
   }),
   webhooks: (creating) => ({
     title: creating ? "New webhook" : "Webhook endpoint",
@@ -333,11 +333,6 @@ function AdminSectionPage({
               message="Couldn’t refresh the directory."
             />
           )}
-          {needsDirectory && (
-            <UnlistedDomainsNotice
-              domains={state.data?.unlistedMailDomains ?? []}
-            />
-          )}
           {view === "people" && (
             <div className="max-w-3xl space-y-3">
               <div className="flex justify-end">
@@ -369,8 +364,7 @@ function AdminSectionPage({
             <TeamsManager
               teams={state.data?.teams ?? []}
               users={state.data?.users ?? []}
-              mailboxes={state.data?.mailboxes ?? []}
-              domains={state.data?.mailDomains ?? []}
+              teamPermissions={state.data?.teamPermissions ?? []}
               loading={state.isLoading}
               selectedId={selectedId}
               onSelect={(id) => go("teams", id)}
@@ -392,7 +386,7 @@ function AdminSectionPage({
           {view === "invite" && state.data && (
             <div className="max-w-3xl">
               <InviteForm
-                domains={state.data.mailDomains}
+                domains={state.data.domains}
                 onInvited={() => void invalidateAdminData(client)}
               />
             </div>
@@ -420,13 +414,9 @@ function AdminSectionPage({
                 onDelete={() => deleteUser.mutate(selectedUser.id)}
                 onSubmit={saveSelectedUser}
               />
-              <UserMailboxes
-                key={`mailboxes-${selectedUser.id}`}
+              <PersonSections
+                key={`modules-${selectedUser.id}`}
                 user={selectedUser}
-                mailboxes={(state.data?.mailboxes ?? []).filter(
-                  (mailbox) => mailbox.ownerUserId === selectedUser.id
-                )}
-                domains={state.data?.mailDomains ?? []}
               />
               <UserTeamsEditor
                 key={`teams-${selectedUser.id}`}
@@ -446,7 +436,7 @@ function AdminSectionPage({
                   kind={generatedLink.kind}
                   url={generatedLink.url}
                   key={generatedLink.url}
-                  recipient={selectedUser.personalEmail ?? selectedUser.name}
+                  recipient={selectedUser.email}
                 />
               )}
             </div>
@@ -506,7 +496,7 @@ function UnmanageablePerson({
       <AdminPanelHeader
         Icon={ShieldAlert}
         title={user.name}
-        description={user.personalEmail ?? undefined}
+        description={user.email}
       />
       <AdminPanelBody>
         <p className="text-[0.8125rem] font-semibold">
@@ -514,7 +504,7 @@ function UnmanageablePerson({
         </p>
         <p className="text-muted-foreground mt-1 text-xs leading-5 text-pretty">
           {user.role === "admin"
-            ? "They are an administrator. Their account, mailboxes, teams and sessions are managed by other administrators."
+            ? "They are an administrator. Their account, teams and sessions are managed by other administrators."
             : `They can also ${beyond.map((label) => label.toLocaleLowerCase()).join(", ")}, which you can't. You can only manage people whose permissions you also hold.`}
         </p>
       </AdminPanelBody>
@@ -543,34 +533,5 @@ function MissingAdminRecord({
 }
 
 async function invalidateAdminData(client: ReturnType<typeof useQueryClient>) {
-  await Promise.all([
-    client.invalidateQueries({ queryKey: ["admin-state"] }),
-    client.invalidateQueries({ queryKey: ["mailboxes"] }),
-  ]);
-}
-
-/**
- * Addresses on domains that `mailDomains` no longer lists keep working, but
- * no new address can go there; says so until they are moved or deleted.
- */
-function UnlistedDomainsNotice({ domains }: { domains: readonly string[] }) {
-  if (domains.length === 0) return null;
-
-  return (
-    <div
-      role="status"
-      className="border-destructive/30 bg-destructive/5 mb-4 flex max-w-3xl gap-2 rounded-lg border px-3 py-2.5 text-xs leading-5"
-    >
-      <ShieldAlert className="text-destructive mt-0.5 size-4 shrink-0" />
-      <p className="text-pretty">
-        <span className="font-semibold">
-          {domains.join(", ")} {domains.length === 1 ? "is" : "are"} no longer
-          in mailDomains.
-        </span>{" "}
-        Addresses there keep working, but no new ones can be created. Add{" "}
-        {domains.length === 1 ? "it" : "them"} back in alchemy.run.ts, or delete
-        those addresses.
-      </p>
-    </div>
-  );
+  await client.invalidateQueries({ queryKey: ["admin-state"] });
 }

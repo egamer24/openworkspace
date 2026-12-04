@@ -7,11 +7,13 @@ export type WebhookEventDeclaration = {
   label: string;
   description: string;
   /**
-   * The event carries a mailbox's mail: an endpoint subscribed to it names
-   * the mailboxes it covers, and gets their mail only while the person who
-   * saved it can open them. Its source names the mailbox (`mailboxId`).
+   * The kind of resource the event is about, one of a module's
+   * `resources`, e.g. "mailbox" for a mailbox's mail: an endpoint
+   * subscribed to it names the resources it covers, and gets their events
+   * only while the person who saved it may route them. Its source names
+   * the resource (`resourceId`).
    */
-  mailboxes?: boolean;
+  resource?: string;
 };
 
 /** An event's type: area, a dot, a name, e.g. user.joined. */
@@ -34,18 +36,6 @@ export const coreWebhookEvents = {
     label: "User deleted",
     description:
       "A disabled person was permanently deleted by an administrator.",
-  },
-  "mailbox.created": {
-    label: "Mailbox created",
-    description: "A personal or shared mailbox was provisioned.",
-  },
-  "mailbox.updated": {
-    label: "Mailbox updated",
-    description: "Display name or shared membership changed.",
-  },
-  "mailbox.deleted": {
-    label: "Mailbox deleted",
-    description: "A mailbox was permanently removed.",
   },
 } satisfies Record<WebhookEventType, WebhookEventDeclaration>;
 

@@ -138,19 +138,19 @@ defaults below and stops when a choice has no default.
 
 ```sh
 bun create @open-workspace acme-workspace --yes \
-  --account "Acme" --mail-domains acme.com,acme.org --hostname workspace.acme.com --ai cloudflare
+  --account "Acme" --domains acme.com,acme.org --hostname workspace.acme.com --ai cloudflare
 ```
 
-| Flag                    | Default                                                               |
-| ----------------------- | --------------------------------------------------------------------- |
-| `--account <id\|name>`  | The only account; required when the login reaches several             |
-| `--profile <name>`      | `$ALCHEMY_PROFILE`, else `default`                                    |
-| `--mail-domains <list>` | The account's only zone; required when it has several                 |
-| `--hostname <host>`     | `workspace.<primary domain>`                                          |
-| `--ai <provider>`       | `cloudflare`; also `openai`, `anthropic` (key from the env) or `none` |
-| `--no-deploy`           | Off: the project is deployed                                          |
-| `--no-git`              | Off: a git repository is created                                      |
-| `--yes`, `-y`           | Off: you're asked for anything without a default                      |
+| Flag                   | Default                                                               |
+| ---------------------- | --------------------------------------------------------------------- |
+| `--account <id\|name>` | The only account; required when the login reaches several             |
+| `--profile <name>`     | `$ALCHEMY_PROFILE`, else `default`                                    |
+| `--domains <list>`     | The account's only zone; required when it has several                 |
+| `--hostname <host>`    | `workspace.<primary domain>`                                          |
+| `--ai <provider>`      | `cloudflare`; also `openai`, `anthropic` (key from the env) or `none` |
+| `--no-deploy`          | Off: the project is deployed                                          |
+| `--no-git`             | Off: a git repository is created                                      |
+| `--yes`, `-y`          | Off: you're asked for anything without a default                      |
 
 A scripted run needs an existing Alchemy login, or `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`. It won't deploy while a mail domain has another

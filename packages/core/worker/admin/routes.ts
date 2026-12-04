@@ -1,26 +1,17 @@
 import { X509Certificate } from "node:crypto";
 
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 
 import { PEOPLE_READ_SCOPE, WORKSPACE_SCOPE } from "../../shared/oidc";
 import { requireAuth } from "../auth/middleware";
 import { mockDemoUpdates } from "../auth/mock";
-import { oauthScope, oauthScopeAnyOf } from "../auth/oauth-scopes";
+import { oauthScope } from "../auth/oauth-scopes";
 import { requestPermissions } from "../auth/permissions";
 import { backupAdminRoutes } from "../backups/routes";
-import {
-  configuredMailDomains,
-  unlistedMailboxDomains,
-} from "../config/mail-domains";
+import { workspaceDomains } from "../config/domains";
 import { createDb } from "../db/client";
 import {
-  mailboxAddressSql,
-  mailboxKind,
-  mailboxKindOrderSql,
-} from "../db/mailboxes";
-import {
-  mailboxes,
   oidcClientAccessTeams,
   oidcClients,
   samlApplicationAccessTeams,
@@ -30,7 +21,7 @@ import {
   users,
 } from "../db/schema";
 import type { AppEnv } from "../env";
-import { workspacePermissions } from "../modules";
+import { workspacePermissions, workspaceTeamPermissions } from "../modules";
 import { OIDC_ISSUER_PATHS } from "../oidc/constants";
 import { oidcError } from "../oidc/errors";
 import { oidcIssuer, publicJwks } from "../oidc/keys";
@@ -39,7 +30,6 @@ import { samlConfiguration, samlPublicUrls } from "../saml/configuration";
 import { samlError } from "../saml/errors";
 import { brandingAdminRoutes } from "../workspace-branding";
 import { adminAccessGuard } from "./access-guard";
-import { mailboxAdminRoutes } from "./mailbox-routes";
 import { rejectDeploymentManaged } from "./managed-apps";
 import { mcpClientAdminRoutes } from "./mcp-client-routes";
 import { oidcClientAdminRoutes } from "./oidc-client-routes";
@@ -188,8 +178,6 @@ export const adminRoutes = new Hono<AppEnv>()
   // link for someone not a plain invited member) also needs admin.access;
   // the routes check which (adminAccessRefusal).
   .use("/invitations", oauthScope("admin.people"))
-  // Personal mailboxes are people's, team addresses teams'; the routes check which.
-  .use("/mailboxes/*", oauthScopeAnyOf("admin.people", "admin.teams"))
   .use("/teams/*", oauthScope("admin.teams"))
   .use("/oidc-clients/*", oauthScope("admin.apps"))
   .use("/saml-applications/*", oauthScope("admin.apps"))
@@ -213,9 +201,7 @@ export const adminRoutes = new Hono<AppEnv>()
     const canManageApps = permissions.has("manage_apps");
 
     const [
-      unlistedDomains,
       userRows,
-      mailboxRows,
       clientRows,
       clientAccessTeams,
       teamRows,
@@ -223,7 +209,6 @@ export const adminRoutes = new Hono<AppEnv>()
       samlRows,
       samlAccessTeams,
     ] = await Promise.all([
-      unlistedMailboxDomains(c.env.DB),
       db
         .select({
           id: users.id,
@@ -233,41 +218,10 @@ export const adminRoutes = new Hono<AppEnv>()
           status: users.status,
           permissions: users.permissions,
           createdAt: users.createdAt,
-          personalEmail: mailboxAddressSql,
+          email: users.email,
         })
         .from(users)
-        .leftJoin(
-          mailboxes,
-          and(
-            eq(mailboxes.ownerUserId, users.id),
-            eq(mailboxes.isPrimary, true)
-          )
-        )
         .orderBy(desc(users.createdAt)),
-      db
-        .select({
-          id: mailboxes.id,
-          address: mailboxAddressSql,
-          displayName: mailboxes.displayName,
-          ownerUserId: mailboxes.ownerUserId,
-          teamId: mailboxes.teamId,
-          delivery: mailboxes.delivery,
-          listPosting: mailboxes.listPosting,
-          isPrimary: mailboxes.isPrimary,
-          aliasOf: mailboxes.aliasOf,
-          forwardTo: mailboxes.forwardTo,
-          catchAll: mailboxes.catchAll,
-          domain: mailboxes.domain,
-          createdByUserId: mailboxes.createdByUserId,
-          createdAt: mailboxes.createdAt,
-          updatedAt: mailboxes.updatedAt,
-        })
-        .from(mailboxes)
-        .orderBy(
-          mailboxKindOrderSql,
-          desc(mailboxes.isPrimary),
-          mailboxes.displayName
-        ),
       canManageApps
         ? db
             .select({
@@ -354,25 +308,19 @@ export const adminRoutes = new Hono<AppEnv>()
       permissions: [...permissions],
       /** Everything a member can be given: core's permissions and the modules'. */
       availablePermissions: [...workspacePermissions()],
+      /** What a team's members can be given, by the installed modules. */
+      teamPermissions: [...workspaceTeamPermissions()],
       /** Workspace scopes an administrator may let an app ask for, besides identity. */
       availableScopes: scopeInfo(workspaceScopeIds()),
-      /** Mail domains (`mailDomains` in alchemy.run.ts), primary first: where new addresses may go. */
-      mailDomains: configuredMailDomains(),
-      /**
-       * Domains of existing addresses that `mailDomains` no longer lists. Those
-       * addresses keep working; no new address can be created on them.
-       */
-      unlistedMailDomains: unlistedDomains,
+      /** The workspace's domains (`domains` in alchemy.run.ts), primary first: where people sign in. */
+      domains: workspaceDomains(),
       users: userRows,
-      mailboxes: mailboxRows.map((mailbox) => ({
-        ...mailbox,
-        kind: mailboxKind(mailbox.ownerUserId),
-      })),
       teams: teamRows.map((team) => ({
         ...team,
-        members: (teamMembersById.get(team.id) ?? []).map(
-          ({ userId, canSend }) => ({ userId, canSend })
-        ),
+        members: (teamMembersById.get(team.id) ?? []).map((member) => ({
+          userId: member.userId,
+          permissions: member.permissions,
+        })),
       })),
       oidcProvider,
       oidcClients: clientRows.map((client) => ({
@@ -401,7 +349,6 @@ export const adminRoutes = new Hono<AppEnv>()
   .route("/", userSessionAdminRoutes)
   .route("/", provisioningAdminRoutes)
   .route("/", samlApplicationAdminRoutes)
-  .route("/", mailboxAdminRoutes)
   .route("/", peopleAdminRoutes)
   .route("/", oidcClientAdminRoutes)
   .route("/", teamAdminRoutes)

@@ -64,8 +64,8 @@ export function McpSettings() {
               </Tooltip>
             </div>
             <p className="text-muted-foreground text-xs leading-relaxed">
-              When an app connects you choose what it gets: reading, sending or
-              organizing mail, or administration you manage. It never goes
+              When an app connects you choose what it gets: what it may read or
+              change for you, and administration you manage. It never goes
               beyond what you can do yourself today.
             </p>
           </div>

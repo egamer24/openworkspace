@@ -52,7 +52,7 @@ export function testWorkspaceStack(props: {
       return yield* OpenWorkspace({
         // Two mail domains, primary first. The harness deploys in dev
         // mode, so `Email()` sets up no Email Routing or Sending for them.
-        mailDomains: ["example.test", "secondary.test"],
+        domains: ["example.test", "secondary.test"],
         // The host tests address the Worker by (client.ts): under
         // `alchemy dev` the origin is http://example.test, which OIDC and
         // SAML sign for and passkeys belong to, and no custom domain is made.

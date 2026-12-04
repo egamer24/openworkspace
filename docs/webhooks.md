@@ -72,7 +72,7 @@ Effect.gen(function* () {
   });
   yield* OpenWorkspace({
     hostname: "mail.acme.com",
-    mailDomains: ["acme.com"],
+    domains: ["acme.com"],
     webhooks: [billing],
   });
   yield* Cloudflare.Worker("BillingWorker", {

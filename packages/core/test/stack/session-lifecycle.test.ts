@@ -22,7 +22,7 @@ const authState = z.looseObject({ authenticated: z.boolean() });
 async function createUser(name: string, role: "admin" | "member" = "member") {
   const userId = `usr_${crypto.randomUUID()}`;
   await env.DB.prepare(
-    "INSERT INTO users (id, name, role, status) VALUES (?, ?, ?, 'active')"
+    "INSERT INTO users (email, id, name, role, status) VALUES (?1 || '@example.test', ?1, ?, ?, 'active')"
   )
     .bind(userId, name, role)
     .run();

@@ -1,11 +1,5 @@
 import { z } from "zod";
 
-import {
-  listPostingPolicies,
-  mailboxDeliveries,
-  MAX_FORWARD_DESTINATIONS,
-} from "./workspace";
-
 const id = z.string().min(1).max(100);
 const name = z.string().min(1).max(500);
 const strings = z.array(z.string().max(2000)).max(100);
@@ -16,11 +10,13 @@ const accessTeams = z.array(
 
 /** core.json as `import backup` sends it back. */
 export const coreBackupSchema = z.object({
-  version: z.literal(4),
+  version: z.literal(5),
   people: z.array(
     z.object({
       id,
       name,
+      /** What they signed in as. */
+      email: z.string().min(3).max(320),
       role: z.enum(["admin", "member"]),
       status: z.enum(["invited", "active", "disabled"]),
       permissions: strings,
@@ -33,27 +29,11 @@ export const coreBackupSchema = z.object({
       slug: name,
       description: z.string().max(2000).nullable(),
       everyone: z.boolean(),
-      members: z.array(z.object({ userId: id, canSend: z.boolean() })),
+      members: z.array(z.object({ userId: id, permissions: strings })),
     })
   ),
-  addresses: z.array(
-    z.object({
-      id,
-      address: z.string().min(3).max(320),
-      displayName: name,
-      ownerUserId: id.nullable(),
-      teamId: id.nullable(),
-      delivery: z.enum(mailboxDeliveries),
-      aliasOf: id.nullable(),
-      forwardTo: z
-        .array(z.string().max(320))
-        .max(MAX_FORWARD_DESTINATIONS)
-        .nullable(),
-      catchAll: z.boolean(),
-      listPosting: z.enum(listPostingPolicies),
-      isPrimary: z.boolean(),
-    })
-  ),
+  /** Each module's part (`ModuleBackup.workspace`), by its name: mail's addresses, say. */
+  modules: z.record(z.string(), z.json()),
   ssoApps: z.object({
     oidc: z.array(
       z.object({
@@ -98,7 +78,7 @@ export const coreBackupSchema = z.object({
       name,
       url: z.string().min(1).max(2000),
       events: strings,
-      mailboxIds: strings,
+      resourceIds: strings,
     })
   ),
   branding: z.object({

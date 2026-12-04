@@ -21,6 +21,7 @@ export type {
   ModuleEventHandler,
   ModuleOauthScopes,
   ModuleProtectedResource,
+  ModuleResource,
   QueueConsumer,
   ScopedToolRegistrar,
   WorkspaceModule,
@@ -45,10 +46,19 @@ export type { SessionCompanion } from "./auth/session";
 export { oauthScope, oauthScopeAnyOf } from "./auth/oauth-scopes";
 
 // A route acting on the person it names, e.g. a section of their card.
-export { guardUserTarget } from "./admin/target-guard";
+export {
+  guardUserTarget,
+  userTargetRefusal,
+  type UserTargetRefusal,
+} from "./admin/target-guard";
+
+// A route that may change who may use which SSO app (an address someone
+// signs in with): once it succeeded, the apps follow.
+export { changesAccess } from "./admin/access-changes";
 
 export {
   can,
+  effectivePermissions,
   holdsScope,
   requestPermissions,
   requirePermission,
@@ -71,19 +81,12 @@ export type { BatchStatement } from "./lib/batch";
 // Lists longer than one statement binds: one JSON value for reads, slices for inserts.
 export { inJsonList, insertRowSlices } from "./lib/batch";
 
+// A write's unique conflict as the answer's message.
 export {
-  mailboxAddressPredicate,
-  mailboxAddressSql,
-  mailboxKind,
-  mailboxKindOrderSql,
-} from "./db/mailboxes";
-
-// Addresses, created and deleted with core's checks, webhooks and hooks.
-export {
-  createMailboxAddress,
-  deleteMailboxAddress,
-  mayManageAddress,
-} from "./admin/mailbox-routes";
+  uniqueConflict,
+  violatesConstraintOn,
+  violatesUniqueConstraint,
+} from "./db/errors";
 
 // Backups: who a backed-up person is here, as core's restore decides it.
 export {
@@ -139,9 +142,10 @@ export {
 
 export {
   createId,
+  addressParts,
   emailDomain,
   normalizeEmail,
-  normalizeMailboxAddress,
+  normalizeAddress,
 } from "./lib/ids";
 
 export {
@@ -170,18 +174,19 @@ export { entityIdSchema } from "./mcp/schemas";
 // Webhooks.
 export {
   deferWebhookTask,
+  queueUserWebhookEvent,
   queueWebhookEvent,
   type WebhookDeliveryJob,
   type WebhookDispatchJob,
 } from "./webhooks/service";
 
-// Mail domains, as configured in `OpenWorkspace({ mailDomains })`, primary first.
+// Mail domains, as configured in `OpenWorkspace({ domains })`, primary first.
 export {
-  configuredMailDomains,
-  mailDomainAllowed,
-  mailDomainRefusal,
-  primaryMailDomain,
-} from "./config/mail-domains";
+  workspaceDomains,
+  domainAllowed,
+  domainRefusal,
+  primaryDomain,
+} from "./config/domains";
 
 // AI, as configured in `OpenWorkspace({ ai })`.
 export { aiFeatureEnabled, aiModel, type AiModel } from "./ai/models";

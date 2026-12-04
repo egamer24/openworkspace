@@ -17,9 +17,9 @@ export type McpEventDefinition = {
   /** Permissions the person needs one of (administrators hold them all); none for an empty list. */
   permissions: readonly string[];
   /**
-   * What a subscription may narrow the event by. A mailbox event
-   * (`WebhookEventDeclaration.mailboxes`) also takes `mailboxes`, which core
-   * adds and checks.
+   * What a subscription may narrow the event by. An event about a
+   * resource (`WebhookEventDeclaration.resource`) also takes the resource's
+   * argument (e.g. `mailboxes`), which core adds and checks.
    */
   arguments: z.ZodObject;
   /** The shape of `data`. */

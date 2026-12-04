@@ -115,7 +115,7 @@ describe("team mailboxes", () => {
         name: "Sales",
         slug: "sales",
         description: null,
-        members: [{ userId: memberId, canSend: false }],
+        members: [{ userId: memberId, permissions: [] }],
       },
     });
 
@@ -279,7 +279,7 @@ describe("team mailboxes", () => {
         name: "Purchasing",
         slug: "purchasing",
         description: null,
-        members: [{ userId: memberId, canSend: false }],
+        members: [{ userId: memberId, permissions: [] }],
       },
     });
 
@@ -481,7 +481,7 @@ describe("permissions", () => {
         name: "Support",
         slug: "support",
         description: null,
-        members: [{ userId: otherId, canSend: true }],
+        members: [{ userId: otherId, permissions: ["send_mail"] }],
       },
     });
 

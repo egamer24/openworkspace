@@ -36,7 +36,7 @@ export const provisioned = Alchemy.Stack(
 
     const workspace = yield* OpenWorkspace({
       hostname: "mail.acme.com",
-      mailDomains: ["acme.com"],
+      domains: ["acme.com"],
       apps: [grafana],
     });
 
@@ -62,7 +62,7 @@ export const oidc = Alchemy.Stack(
 
     const workspace = yield* OpenWorkspace({
       hostname: "mail.acme.com",
-      mailDomains: ["acme.com"],
+      domains: ["acme.com"],
       apps: [access],
     });
 
@@ -105,7 +105,7 @@ export const saml = Alchemy.Stack(
 
     const workspace = yield* OpenWorkspace({
       hostname: "mail.acme.com",
-      mailDomains: ["acme.com"],
+      domains: ["acme.com"],
       apps: [access],
     });
 

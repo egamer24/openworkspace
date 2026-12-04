@@ -8,23 +8,41 @@ export type EmailWebhookEvent =
   | typeof EMAIL_RECEIVED_EVENT
   | typeof EMAIL_SENT_EVENT;
 
+/** Addresses created, changed or deleted, for whoever manages people or teams. */
+export type MailboxWebhookEvent =
+  | "mailbox.created"
+  | "mailbox.updated"
+  | "mailbox.deleted";
+
 /**
  * The module's events as core offers them (`webhookEvents` on its server and
- * browser halves). Both carry a mailbox's mail.
+ * browser halves). The `email.*` ones carry a mailbox's mail.
  */
 export const emailWebhookEvents: Record<
-  EmailWebhookEvent,
+  EmailWebhookEvent | MailboxWebhookEvent,
   WebhookEventDeclaration
 > = {
   [EMAIL_RECEIVED_EVENT]: {
     label: "Email received",
     description: "After spam and AI routing, including text and HTML body.",
-    mailboxes: true,
+    resource: "mailbox",
   },
   [EMAIL_SENT_EVENT]: {
     label: "Email sent",
     description: "After an outgoing message is persisted and submitted.",
-    mailboxes: true,
+    resource: "mailbox",
+  },
+  "mailbox.created": {
+    label: "Mailbox created",
+    description: "A personal or shared mailbox was provisioned.",
+  },
+  "mailbox.updated": {
+    label: "Mailbox updated",
+    description: "Display name or shared membership changed.",
+  },
+  "mailbox.deleted": {
+    label: "Mailbox deleted",
+    description: "A mailbox was permanently removed.",
   },
 };
 

@@ -88,8 +88,7 @@ test("previews, searches and translates PDF pages without downloading", async ({
   page.on("download", () => {
     downloadCount += 1;
   });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  // Before the demo opens: the list may load a conversation right away.
   await page.route("**/api/mail/conversations/*", async (route) => {
     const response = await route.fetch();
 
@@ -104,6 +103,8 @@ test("previews, searches and translates PDF pages without downloading", async ({
       json: { ...body, translationEnabled: true },
     });
   });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
   await page.route("**/api/mail/messages/*/attachments/**", async (route) => {
     const { pathname } = new URL(route.request().url());
 

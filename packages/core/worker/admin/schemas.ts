@@ -11,68 +11,13 @@ import {
   serverCallbackUrlSchema,
   XML_CHARACTERS_ERROR,
 } from "../../shared/sso-fields";
-import {
-  listPostingPolicies,
-  MAX_FORWARD_DESTINATIONS,
-  mailboxDeliveries,
-} from "../../shared/workspace";
 import { emailSchema, userNameSchema } from "../auth/schemas";
-import { workspacePermissions } from "../modules";
+import { allTeamPermissionIds, workspacePermissions } from "../modules";
 import { isKnownScope } from "../oidc/scopes";
 
 export const createInvitationSchema = z.object({
   name: userNameSchema,
   email: emailSchema,
-});
-
-/** A forward's outside addresses: distinct, lowercase, at most five. */
-const forwardToSchema = z
-  .array(emailSchema)
-  .min(1)
-  .max(MAX_FORWARD_DESTINATIONS)
-  .transform((values) => [
-    ...new Set(values.map((value) => value.toLowerCase())),
-  ]);
-
-/**
- * How an address delivers. An alias names the mailbox it delivers into, a
- * forward its outside addresses; only an inbox can be its domain's catch-all.
- * Checked against the stored rows in admin/mailbox-routes.ts.
- */
-const deliveryFields = {
-  aliasOf: z.string().min(1).nullable().optional(),
-  forwardTo: forwardToSchema.nullable().optional(),
-  catchAll: z.boolean().optional(),
-};
-
-/** A mailbox belongs to one person, or is shared by the members of one team. */
-export const createMailboxSchema = z
-  .object({
-    address: emailSchema,
-    displayName: z.string().trim().min(2).max(80),
-    ownerUserId: z.string().min(1).nullable(),
-    teamId: z.string().min(1).nullable(),
-    delivery: z.enum(mailboxDeliveries).default("inbox"),
-    listPosting: z.enum(listPostingPolicies).default("workspace"),
-    ...deliveryFields,
-  })
-  .refine((input) => Boolean(input.ownerUserId) !== Boolean(input.teamId), {
-    message: "Choose either an owner or a team",
-    path: ["teamId"],
-  })
-  .refine((input) => input.delivery !== "list" || Boolean(input.teamId), {
-    message: "Only a team address can be a mailing list",
-    path: ["delivery"],
-  });
-
-/** A change to an address: what it leaves out stays as it is. */
-export const updateMailboxSchema = z.object({
-  displayName: z.string().trim().min(2).max(80).optional(),
-  /** Team mailboxes only: the team. */
-  teamId: z.string().min(1).optional(),
-  delivery: z.enum(mailboxDeliveries).optional(),
-  listPosting: z.enum(listPostingPolicies).optional(),
-  ...deliveryFields,
 });
 
 export const updateUserSchema = z
@@ -238,12 +183,25 @@ export const personTeamsChangeSchema = z
 const teamNameSchema = z.string().trim().min(2).max(80);
 const teamDescriptionSchema = z.string().trim().max(240).nullable();
 
-/** People on a team, each with whether they may send from its addresses. */
+/**
+ * People on a team, each with the team permissions they hold: every one
+ * when left out, as a new member gets them.
+ */
 const teamMembersSchema = z
   .array(
     z.object({
       userId: z.string().min(1),
-      canSend: z.boolean().default(true),
+      permissions: uniqueStrings(
+        z
+          .string()
+          .refine(
+            (id) => allTeamPermissionIds().includes(id),
+            "Unknown team permission"
+          ),
+        50
+      )
+        .optional()
+        .transform((ids) => ids ?? allTeamPermissionIds()),
     })
   )
   .max(500)

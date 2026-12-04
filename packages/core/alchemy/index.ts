@@ -108,6 +108,13 @@ export type WorkspaceModuleInfra = {
    * for a bucket's CORS.
    */
   env?: ModuleEnv | ((workspace: { origin: string }) => ModuleEnv);
+  /**
+   * AI features the module offers, by name, with what each does, e.g.
+   * `{ translation: "Translating messages and attachments on request" }`.
+   * `OpenWorkspace`'s `ai.features` turns them on; the module asks for one
+   * with `aiModel(env, name)`. Names are unique across the workspace.
+   */
+  aiFeatures?: Record<string, string>;
   /** Names of optional secrets the module reads, bound when set. */
   secrets?: string[];
   /** Queues the Worker consumes. */
@@ -126,7 +133,7 @@ export type WorkspaceModuleInfra = {
     workerName: Cloudflare.Worker["workerName"];
     /**
      * The workspace's validated settings from `OpenWorkspace`'s props, as
-     * the Worker reads them: `mailDomains` (normalized, primary first) and `ai`.
+     * the Worker reads them: `domains` (normalized, primary first) and `ai`.
      */
     config: WorkspaceConfig;
   }) => Effect.Effect<unknown, unknown, unknown>;
@@ -148,13 +155,14 @@ export type OpenWorkspaceProps = {
    */
   hostname: string;
   /**
-   * Mail domains, primary first, at least one; the first is the primary
-   * domain. The only list of them: every new address must be on one, and
-   * addresses on a domain dropped from it keep working, but no new one is
-   * created there (docs/configuration.md). Modules get them too (`afterWorker`'s `config`): `Email()`
-   * sets up Email Routing and Email Sending for each.
+   * The workspace's domains, primary first, at least one. The only list of
+   * them: everyone signs in with an address on one, and every new address
+   * must be on one; addresses on a domain dropped from it keep working, but
+   * no new one is created there (docs/configuration.md). Modules get them
+   * too (`afterWorker`'s `config`): `Email()` sets up Email Routing and
+   * Email Sending for each.
    */
-  mailDomains: [string, ...string[]];
+  domains: [string, ...string[]];
   /**
    * AI providers and the features that use them. Secrets never go here:
    * a provider names the Worker secret that holds its key (`apiKeyEnv`).
@@ -338,6 +346,8 @@ type BackupEnv = {
   BACKUP_STORAGE?: ReturnType<typeof Cloudflare.R2.Bucket>;
 };
 
+type WorkersAiEnv = { AI?: Cloudflare.Workers.AIBinding };
+
 /** The runtime every workspace Worker targets. */
 const workerCompatibility = { date: "2026-07-21", flags: ["nodejs_compat"] };
 
@@ -356,6 +366,7 @@ const workspaceBindings = (
     | "mockAuth"
     | "backups"
     | "pushContact"
+    | "ai"
   >,
   origin: string,
   modules: WorkspaceModuleInfra[]
@@ -508,11 +519,24 @@ const workspaceBindings = (
       backup.BACKUP_STORAGE = Cloudflare.R2.Bucket("Backups", {});
     }
 
+    // Workers AI only for a `cloudflare` provider: the binding always runs
+    // remotely, even under `alchemy dev`, so without one local stacks need
+    // no Cloudflare session.
+    const workersAi: WorkersAiEnv = {};
+
+    if (
+      Object.values(props.ai?.providers ?? {}).some(
+        (provider) => provider.type === "cloudflare"
+      )
+    ) {
+      workersAi.AI = Cloudflare.Workers.AI();
+    }
+
     // The Worker's `Env` is derived from this object (`CoreEnv`), so each
     // binding is declared here only.
     const env = {
       DB: database,
-      AI: Cloudflare.Workers.AI(),
+      ...workersAi,
       // Profile photos and the workspace logo as uploaded
       // (`avatars/<userId>/<id>`, `workspace/logo/<id>`); the Worker serves them.
       MEDIA: Cloudflare.R2.Bucket("Media", {}),
@@ -571,6 +595,44 @@ const workspaceBindings = (
   });
 
 /**
+ * Each AI feature `ai.features` names is one a module offers, and offered
+ * by one module only, so a typo or a removed module fails the deploy
+ * instead of leaving the feature silently off.
+ */
+function checkAiFeatures(
+  config: WorkspaceConfig,
+  modules: readonly WorkspaceModuleInfra[]
+) {
+  const offeredBy = new Map<string, string>();
+
+  for (const module of modules) {
+    for (const feature of Object.keys(module.aiFeatures ?? {})) {
+      const other = offeredBy.get(feature);
+
+      if (other) {
+        throw new Error(
+          `Modules ${other} and ${module.name} both offer the AI feature ${feature}`
+        );
+      }
+
+      offeredBy.set(feature, module.name);
+    }
+  }
+
+  for (const feature of Object.keys(config.ai.features)) {
+    if (!offeredBy.has(feature)) {
+      throw new Error(
+        `ai.features.${feature}: no module offers this feature${
+          offeredBy.size
+            ? ` (offered: ${[...offeredBy.keys()].join(", ")})`
+            : ""
+        }`
+      );
+    }
+  }
+}
+
+/**
  * The workspace's configuration from these props: as written (for the
  * Worker entry, whose `createWorkspace` validates it again) and validated,
  * so a mistake fails the deploy.
@@ -578,7 +640,7 @@ const workspaceBindings = (
 function workspaceConfig(props: OpenWorkspaceProps) {
   // The entry writes it as JSON, which leaves out an `ai` that is undefined.
   const input: WorkspaceConfigInput = {
-    mailDomains: props.mailDomains,
+    domains: props.domains,
     ai: props.ai,
     backups: props.backups,
   };
@@ -683,7 +745,7 @@ function workerEntry(
  * ```ts
  * // alchemy.run.ts
  * export default Alchemy.Stack("Workspace", { providers: providers(), state: Cloudflare.state() },
- *   OpenWorkspace({ hostname: "mail.acme.com", mailDomains: ["acme.com"], modules: [Email()] }));
+ *   OpenWorkspace({ hostname: "mail.acme.com", domains: ["acme.com"], modules: [Email()] }));
  * ```
  *
  * Alchemy names every Cloudflare resource after the stack, the resource's
@@ -716,6 +778,7 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
     const modules = props.modules ?? [];
     const dir = yield* workDir;
     const { input, config } = yield* Effect.sync(() => workspaceConfig(props));
+    yield* Effect.sync(() => checkAiFeatures(config, modules));
     const crons = yield* Effect.sync(() => workerCrons(modules));
 
     const main = yield* Effect.sync(() =>

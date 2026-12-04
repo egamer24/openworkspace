@@ -1,5 +1,5 @@
 /** Imported mail: stored as history, placed as the importer says, announced once per batch. */
-import { createId, normalizeMailboxAddress } from "@open-workspace/core/module";
+import { createId, normalizeAddress } from "@open-workspace/core/module";
 import { and, desc, eq, or } from "drizzle-orm";
 
 import {
@@ -153,13 +153,13 @@ export async function importMessage(
 
   const sender = parsed.fromJson[0];
 
-  const fromAddress = sender && normalizeMailboxAddress(sender.address);
+  const fromAddress = sender && normalizeAddress(sender.address);
 
   const fromMailbox =
     fromAddress &&
-    (fromAddress === normalizeMailboxAddress(input.mailboxAddress) ||
+    (fromAddress === normalizeAddress(input.mailboxAddress) ||
       input.aliases.some(
-        (address) => normalizeMailboxAddress(address) === fromAddress
+        (address) => normalizeAddress(address) === fromAddress
       ));
 
   const direction =

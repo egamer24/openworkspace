@@ -1,4 +1,4 @@
-import { Button, Switch, useAddressSection } from "@open-workspace/core/ui";
+import { Button, Switch } from "@open-workspace/core/ui";
 import type { SuccessfulResponse } from "@open-workspace/core/ui";
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
@@ -6,6 +6,7 @@ import { useRef } from "react";
 import { useController, useForm } from "react-hook-form";
 import { toast } from "sonner";
 
+import { useAddressSection } from "../admin/address-sections";
 import type { mailApi } from "../lib/mail-api";
 import { signatureImageUrl } from "../mail/signature";
 import { RichContentEditor } from "./rich-content-editor";

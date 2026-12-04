@@ -1,6 +1,8 @@
 import { createDb, inJsonList } from "@open-workspace/core/module";
-import { mailboxAccess, sessions, users } from "@open-workspace/core/schema";
+import { sessions, users } from "@open-workspace/core/schema";
 import { and, eq, gt } from "drizzle-orm";
+
+import { mailboxAccess } from "../db/schema";
 
 export type ActiveMailboxSession = {
   id: string;

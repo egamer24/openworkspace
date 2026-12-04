@@ -3,9 +3,7 @@ import { z } from "zod";
 
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
-import { mailboxAddressSql } from "../db/mailboxes";
 import {
-  mailboxes,
   oidcClientAccess,
   oidcClientAccessTeams,
   oidcClients,
@@ -330,12 +328,8 @@ async function desiredState(db: Database, connection: Connection) {
   if (!owner) throw new Error("SCIM connection has no application");
 
   const people = db
-    .select({ id: users.id, name: users.name, email: mailboxAddressSql })
-    .from(users)
-    .innerJoin(
-      mailboxes,
-      and(eq(mailboxes.ownerUserId, users.id), eq(mailboxes.isPrimary, true))
-    );
+    .select({ id: users.id, name: users.name, email: users.email })
+    .from(users);
 
   const desiredUsers: DesiredUser[] =
     owner.protocol === "oidc"

@@ -378,7 +378,12 @@ test("a read-only team member sees reading actions without send actions", async 
     request.patch("/api/admin/teams/team_demo_support", {
       data: {
         members: {
-          added: [{ userId: "usr_demo_member", canSend }],
+          added: [
+            {
+              userId: "usr_demo_member",
+              permissions: canSend ? ["send_mail"] : [],
+            },
+          ],
           removed: [],
         },
       },

@@ -6,6 +6,7 @@ import { createAI } from "agents/models/ai-sdk";
 import type { WorkersAIModelId } from "agents/models/ai-sdk";
 import { z } from "zod";
 
+import { required } from "../../shared/invariant";
 import type { AiProvider } from "../config/schema";
 import { AiConfigurationError } from "./models";
 
@@ -38,7 +39,10 @@ export function languageModel(
     case "cloudflare": {
       // Mail is private: keep prompts and responses out of AI Gateway logs.
       const ai = createAI({
-        binding: env.AI,
+        binding: required(
+          env.AI,
+          "A cloudflare provider binds Workers AI (OpenWorkspace's ai.providers)"
+        ),
         collectLog: false,
         // Without a gateway id the binding uses the account's default gateway.
         id: provider.gateway,

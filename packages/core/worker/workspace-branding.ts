@@ -309,7 +309,7 @@ export async function webManifest(c: Context<AppEnv>) {
     background_color: appBackground,
     theme_color: appBackground,
     icons: [...anyIcons, ...maskableIcons],
-    shortcuts: [{ name: "Open inbox", short_name: "Inbox", url: "/" }],
+    shortcuts: [{ name: "Open the workspace", short_name: "Open", url: "/" }],
     // The system's share sheet posts here; the service worker takes it and
     // opens the /share screen, where the modules' share targets pick it up.
     share_target: {

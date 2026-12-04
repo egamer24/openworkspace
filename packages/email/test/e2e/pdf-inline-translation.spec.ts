@@ -37,8 +37,7 @@ test("translates PDF table text in place and restores the original on failure", 
   let source: string[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("/");
-  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  // Before the demo opens: the list may load a conversation right away.
   await page.route("**/api/mail/conversations/*", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -66,6 +65,8 @@ test("translates PDF table text in place and restores the original on failure", 
       json: { ...body, translationEnabled: true },
     });
   });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
   await page.route("**/api/mail/messages/*/attachments/*/preview?*", (route) =>
     route.fulfill({ contentType: "application/pdf", body: pdf })
   );

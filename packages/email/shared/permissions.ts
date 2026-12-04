@@ -1,4 +1,7 @@
-import type { PermissionDefinition } from "@open-workspace/core/shared";
+import type {
+  PermissionDefinition,
+  TeamPermissionDefinition,
+} from "@open-workspace/core/shared";
 
 /** Lets a member block senders and domains for every mailbox in the workspace. */
 export const MANAGE_BLOCKED_SENDERS = "manage_blocked_senders";
@@ -29,6 +32,18 @@ export const emailPermissions: PermissionDefinition[] = [
     label: "Import mail",
     scope: IMPORT_MAIL_SCOPE,
     description: "Import existing mail into any mailbox in the workspace.",
+  },
+];
+
+/** Lets a team's member send from the team's addresses; without it, they only read. */
+export const SEND_MAIL = "send_mail";
+
+/** What the mail module lets a team's members do. */
+export const emailTeamPermissions: TeamPermissionDefinition[] = [
+  {
+    id: SEND_MAIL,
+    label: "Can send",
+    description: "Send from the team's addresses, not only read their mail.",
   },
 ];
 

@@ -39,14 +39,18 @@ import {
   AdminPanelFooter,
   AdminPanelHeader,
 } from "./admin-panel";
-import type { AdminWebhook, AdminWebhookMailbox, WebhookInput } from "./types";
+import type {
+  AdminWebhook,
+  AdminWebhookResources,
+  WebhookInput,
+} from "./types";
 
 /** The events this app can send: the modules' first, in their order, then core's. */
 function offeredEvents() {
   return mergeWebhookEvents(clientModules());
 }
 
-/** What the endpoint needs to save; mail events need the mailboxes they cover. */
+/** What the endpoint needs to save; events about a resource need the ones they cover. */
 function webhookFormSchema(offered: ReturnType<typeof offeredEvents>) {
   return z
     .object({
@@ -61,16 +65,16 @@ function webhookFormSchema(offered: ReturnType<typeof offeredEvents>) {
         .startsWith("https://", "Webhook URL must use HTTPS")
         .max(2048),
       events: z.array(z.string()).min(1, "Choose at least one event"),
-      mailboxIds: z.array(z.string()),
+      resourceIds: z.array(z.string()),
       enabled: z.boolean(),
     })
     .refine(
       (input) =>
-        !input.events.some((event) => offered[event]?.mailboxes) ||
-        input.mailboxIds.length > 0,
+        !input.events.some((event) => offered[event]?.resource) ||
+        input.resourceIds.length > 0,
       {
-        path: ["mailboxIds"],
-        message: "Choose at least one mailbox for mail events.",
+        path: ["resourceIds"],
+        message: "Choose what its events are about.",
       }
     );
 }
@@ -80,20 +84,17 @@ export function webhookEventLabel(event: string) {
 }
 
 /**
- * Mailboxes of an endpoint whose mail no longer goes out: whoever saved it
- * can't open them any more, or they were deleted.
+ * What an endpoint covers that no longer gets events: whoever saved it
+ * can't open it any more, or it is gone.
  */
-export function UnavailableMailboxes({ webhook }: { webhook: AdminWebhook }) {
-  const unavailable = webhook.mailboxes.filter((mailbox) => !mailbox.available);
-
-  if (!unavailable.length) return null;
-  const deleted = unavailable.filter((mailbox) => mailbox.address === null);
-  const lost = unavailable.filter((mailbox) => mailbox.delivery === "inbox");
-
-  const rerouted = unavailable.filter(
-    (mailbox) => mailbox.delivery && mailbox.delivery !== "inbox"
+export function UnavailableResources({ webhook }: { webhook: AdminWebhook }) {
+  const unavailable = webhook.resources.filter(
+    (resource) => !resource.available
   );
 
+  if (!unavailable.length) return null;
+  const gone = unavailable.filter((resource) => resource.label === null);
+  const lost = unavailable.filter((resource) => resource.label !== null);
   const owner = webhook.savedBy ?? "Whoever saved this endpoint";
 
   return (
@@ -102,26 +103,20 @@ export function UnavailableMailboxes({ webhook }: { webhook: AdminWebhook }) {
         <p className="flex items-start gap-2">
           <TriangleAlert className="text-warning mt-0.5 size-3.5 shrink-0" />
           <span>
-            Mail from {lost.map((mailbox) => mailbox.address).join(", ")} is not
-            delivered: {owner}, who saved this endpoint, can no longer open{" "}
+            Events about {lost.map((resource) => resource.label).join(", ")} are
+            not delivered: {owner}, who saved this endpoint, can no longer open{" "}
             {lost.length === 1 ? "it" : "them"}.
           </span>
         </p>
       ) : null}
-      {rerouted.length ? (
-        <p>
-          {rerouted.map((mailbox) => mailbox.address).join(", ")}: mail events
-          require a personal or shared inbox. Update the selection below.
-        </p>
-      ) : null}
-      {deleted.length ? (
+      {gone.length ? (
         <p className="flex items-start gap-2">
           <TriangleAlert className="text-warning mt-0.5 size-3.5 shrink-0" />
           <span>
-            {deleted.length === 1
-              ? "A mailbox it covered was deleted"
-              : `${deleted.length} mailboxes it covered were deleted`}
-            ; remove {deleted.length === 1 ? "it" : "them"} here.
+            {gone.length === 1
+              ? "Something it covered is gone or no longer gets events"
+              : `${gone.length} things it covered are gone or no longer get events`}
+            ; remove {gone.length === 1 ? "it" : "them"} here.
           </span>
         </p>
       ) : null}
@@ -129,21 +124,27 @@ export function UnavailableMailboxes({ webhook }: { webhook: AdminWebhook }) {
   );
 }
 
-function webhookForm({ name, url, events, mailboxIds, enabled }: WebhookInput) {
-  return { name, url, events, mailboxIds, enabled };
+function webhookForm({
+  name,
+  url,
+  events,
+  resourceIds,
+  enabled,
+}: WebhookInput) {
+  return { name, url, events, resourceIds, enabled };
 }
 
 export function WebhookEditor({
   webhook,
-  mailboxes,
+  resources,
   onSaved,
   onCreated,
   onDeleted,
   onSecret,
 }: {
   webhook?: AdminWebhook;
-  /** Mailboxes the signed-in person may choose for mail events. */
-  mailboxes: AdminWebhookMailbox[];
+  /** What the signed-in person may choose for events about each kind of resource. */
+  resources: AdminWebhookResources;
   onSaved: () => Promise<void>;
   onCreated: (id: string) => void;
   onDeleted: () => Promise<void>;
@@ -169,56 +170,74 @@ export function WebhookEditor({
       name: "",
       url: "",
       events: Object.keys(offered).slice(0, 1),
-      mailboxIds: [],
+      resourceIds: [],
       enabled: true,
     },
   });
 
-  // A mail event says at once that it needs a mailbox.
+  // An event about a resource says at once that it needs one chosen.
   const { field: eventsField } = useController({
     control,
     name: "events",
-    rules: { deps: ["mailboxIds"] },
+    rules: { deps: ["resourceIds"] },
   });
 
-  const { field: mailboxIdsField } = useController({
+  const { field: resourceIdsField } = useController({
     control,
-    name: "mailboxIds",
+    name: "resourceIds",
   });
 
   const input = {
     events: eventsField.value,
-    mailboxIds: mailboxIdsField.value,
+    resourceIds: resourceIdsField.value,
   };
 
-  const mailEvents = input.events.some((event) => offered[event]?.mailboxes);
+  // The kinds of resource the chosen events are about, in the order listed.
+  const chosenKinds = new Set(
+    input.events.flatMap((event) => {
+      const kind = offered[event]?.resource;
 
-  const selectable = new Set(mailboxes.map((mailbox) => mailbox.id));
+      return kind === undefined ? [] : [kind];
+    })
+  );
+
+  const aboutResources = chosenKinds.size > 0;
+
+  const selectable = new Set(
+    resources.flatMap((resource) => resource.items.map((item) => item.id))
+  );
 
   const resumeDelivery =
     !isDirty &&
     webhook?.enabled &&
-    mailEvents &&
-    webhook.mailboxes.some((mailbox) => !mailbox.available) &&
-    webhook.mailboxIds.every((id) => selectable.has(id));
+    aboutResources &&
+    webhook.resources.some((resource) => !resource.available) &&
+    webhook.resourceIds.every((id) => selectable.has(id));
 
-  // The endpoint's own mailboxes stay listed, even ones the viewer can't choose.
-  const mailboxChoices = [
-    ...mailboxes,
-    ...(webhook?.mailboxes ?? [])
-      .filter((mailbox) => !selectable.has(mailbox.id))
-      .map((mailbox) => ({
-        id: mailbox.id,
-        address: mailbox.address ?? "Deleted mailbox",
-        displayName:
-          mailbox.address === null
-            ? "Removed from the workspace"
-            : mailbox.delivery === "inbox"
-              ? "You can't open this mailbox"
-              : "Does not store mail",
-        locked: true,
-      })),
-  ];
+  // The endpoint's own resources stay listed, even ones the viewer can't choose.
+  const choices = resources
+    .filter((resource) => chosenKinds.has(resource.kind))
+    .map((resource) => ({
+      ...resource,
+      items: [
+        ...resource.items.map((item) => ({ ...item, locked: false })),
+        ...(webhook?.resources ?? [])
+          .filter(
+            (own) =>
+              !selectable.has(own.id) &&
+              (own.kind ?? resources[0]?.kind) === resource.kind
+          )
+          .map((own) => ({
+            id: own.id,
+            label: own.label ?? "Removed",
+            description:
+              own.label === null
+                ? "Gone, or no longer gets events"
+                : "You can't open this",
+            locked: true,
+          })),
+      ],
+    }));
 
   // An endpoint keeps events no module here sends any more until they are unticked.
   const events = [...new Set([...Object.keys(offered), ...input.events])];
@@ -238,11 +257,11 @@ export function WebhookEditor({
               url: dirtyFields.url ? payload.url : undefined,
               enabled: dirtyFields.enabled ? payload.enabled : undefined,
               events: dirtyFields.events ? payload.events : undefined,
-              mailboxIds:
-                dirtyFields.mailboxIds ||
+              resourceIds:
+                dirtyFields.resourceIds ||
                 resumeDelivery ||
-                (dirtyFields.events && !mailEvents)
-                  ? payload.mailboxIds
+                (dirtyFields.events && !aboutResources)
+                  ? payload.resourceIds
                   : undefined,
             },
           })
@@ -322,20 +341,20 @@ export function WebhookEditor({
     );
   }
 
-  function toggleMailbox(mailboxId: string, checked: boolean) {
-    mailboxIdsField.onChange(
+  function toggleResource(id: string, checked: boolean) {
+    resourceIdsField.onChange(
       checked
-        ? [...input.mailboxIds, mailboxId]
-        : input.mailboxIds.filter((candidate) => candidate !== mailboxId)
+        ? [...input.resourceIds, id]
+        : input.resourceIds.filter((candidate) => candidate !== id)
     );
   }
 
   const submit = handleSubmit((submitted) =>
     save.mutate(
-      // Mailboxes belong to mail events only.
-      submitted.events.some((event) => offered[event]?.mailboxes)
+      // Resources belong to events about them only.
+      submitted.events.some((event) => offered[event]?.resource)
         ? submitted
-        : { ...submitted, mailboxIds: [] },
+        : { ...submitted, resourceIds: [] },
       {
         onSuccess: (result) => {
           if (!webhook) onCreated(result.webhook.id);
@@ -352,7 +371,7 @@ export function WebhookEditor({
         <AdminPanelHeader
           Icon={Webhook}
           title={webhook ? webhook.name : "New webhook"}
-          description="Selected events are delivered across the workspace; mail only from the mailboxes chosen below."
+          description="Selected events are delivered across the workspace; events about mailboxes and the like only for the ones chosen below."
         />
         <AdminPanelBody className="space-y-6">
           {managed ? (
@@ -430,62 +449,63 @@ export function WebhookEditor({
               <FieldError className="mt-3" errors={[errors.events]} />
             </fieldset>
 
-            {mailEvents && !managed ? (
-              <fieldset className="border-border/70 min-w-0 border-t pt-5">
-                <legend className="float-left w-full text-sm font-semibold">
-                  Mailboxes
-                </legend>
-                <p className="text-muted-foreground clear-left mb-3 pt-0.5 text-xs leading-relaxed">
-                  Mail events carry the full message. Only mail from these
-                  mailboxes is sent, and only while you can open them; you can
-                  choose mailboxes you have access to.
-                </p>
-                {webhook ? (
-                  <div className="mb-3">
-                    <UnavailableMailboxes webhook={webhook} />
-                  </div>
-                ) : null}
-                {mailboxChoices.length ? (
-                  <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-                    {mailboxChoices.map((mailbox) => {
-                      const locked = "locked" in mailbox;
-
-                      return (
-                        <label
-                          key={mailbox.id}
-                          className="flex cursor-pointer items-start gap-3"
-                        >
-                          <Checkbox
-                            className="mt-0.5"
-                            checked={input.mailboxIds.includes(mailbox.id)}
-                            // One you can't open may only be removed.
-                            disabled={
-                              locked && !input.mailboxIds.includes(mailbox.id)
-                            }
-                            onCheckedChange={(checked) =>
-                              toggleMailbox(mailbox.id, checked)
-                            }
-                          />
-                          <span className="min-w-0">
-                            <span className="block truncate text-sm font-medium">
-                              {mailbox.address}
+            {aboutResources && !managed ? (
+              <>
+                {webhook ? <UnavailableResources webhook={webhook} /> : null}
+                {choices.map((resource) => (
+                  <fieldset
+                    key={resource.kind}
+                    className="border-border/70 min-w-0 border-t pt-5"
+                  >
+                    <legend className="float-left w-full text-sm font-semibold">
+                      {resource.label}
+                    </legend>
+                    <p className="text-muted-foreground clear-left mb-3 pt-0.5 text-xs leading-relaxed">
+                      Events about these are sent only while you can open them;
+                      you can choose the ones you have access to.
+                    </p>
+                    {resource.items.length ? (
+                      <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+                        {resource.items.map((item) => (
+                          <label
+                            key={item.id}
+                            className="flex cursor-pointer items-start gap-3"
+                          >
+                            <Checkbox
+                              className="mt-0.5"
+                              checked={input.resourceIds.includes(item.id)}
+                              // One you can't open may only be removed.
+                              disabled={
+                                item.locked &&
+                                !input.resourceIds.includes(item.id)
+                              }
+                              onCheckedChange={(checked) =>
+                                toggleResource(item.id, checked)
+                              }
+                            />
+                            <span className="min-w-0">
+                              <span className="block truncate text-sm font-medium">
+                                {item.label}
+                              </span>
+                              {item.description ? (
+                                <span className="text-muted-foreground mt-0.5 block truncate text-xs">
+                                  {item.description}
+                                </span>
+                              ) : null}
                             </span>
-                            <span className="text-muted-foreground mt-0.5 block truncate text-xs">
-                              {mailbox.displayName}
-                            </span>
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="text-muted-foreground flex items-center gap-2 text-xs">
-                    <Inbox className="size-3.5" /> You can't open any mailbox,
-                    so no mail can be sent.
-                  </p>
-                )}
-                <FieldError className="mt-3" errors={[errors.mailboxIds]} />
-              </fieldset>
+                          </label>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-muted-foreground flex items-center gap-2 text-xs">
+                        <Inbox className="size-3.5" /> You can't open any of
+                        these, so none of their events can be sent.
+                      </p>
+                    )}
+                  </fieldset>
+                ))}
+                <FieldError errors={[errors.resourceIds]} />
+              </>
             ) : null}
 
             <div className="border-border/70 flex items-center justify-between gap-6 border-t pt-5">

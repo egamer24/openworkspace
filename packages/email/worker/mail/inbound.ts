@@ -1,4 +1,4 @@
-import { createId, normalizeMailboxAddress } from "@open-workspace/core/module";
+import { createId, normalizeAddress } from "@open-workspace/core/module";
 import type { Address } from "postal-mime";
 
 import { headerValues } from "../../shared/mail-headers";
@@ -69,7 +69,7 @@ export function rawMessageId(rawMime: ArrayBuffer | Uint8Array) {
 
 /** RFC 2919 list identifier: design@example.com is design.example.com. */
 export function listIdFor(listAddress: string) {
-  return normalizeMailboxAddress(listAddress).replace("@", ".");
+  return normalizeAddress(listAddress).replace("@", ".");
 }
 
 export function inboundMessageId(deliveryId: string) {
@@ -205,7 +205,7 @@ export async function prepareInboundEmail(input: {
   const inReplyTo = messageIds(parsed.inReplyTo);
   const references = messageIds(parsed.references);
   const parent = input.resolveParent(inReplyTo, references);
-  const recipient = normalizeMailboxAddress(job.envelopeTo);
+  const recipient = normalizeAddress(job.envelopeTo);
   const from = flattenAddresses(parsed.from ? [parsed.from] : []);
 
   if (!from.length) from.push(address(job.envelopeFrom || "unknown@invalid"));

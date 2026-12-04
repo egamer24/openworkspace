@@ -16,11 +16,12 @@ const origin = "http://example.test";
 let adminCookie = "";
 
 const backup = {
-  version: 4,
+  version: 5,
   people: [
     {
       id: "usr_restored_admin",
       name: "Restored admin",
+      email: "restored-admin@example.test",
       role: "admin",
       status: "active",
       permissions: [],
@@ -28,40 +29,14 @@ const backup = {
     {
       id: "usr_restored_manager",
       name: "Restored manager",
+      email: "restored-manager@example.test",
       role: "member",
       status: "active",
       permissions: ["manage_apps"],
     },
   ],
   teams: [],
-  addresses: [
-    {
-      id: "mbx_restored_admin",
-      address: "restored-admin@example.test",
-      displayName: "Restored admin",
-      ownerUserId: "usr_restored_admin",
-      teamId: null,
-      delivery: "inbox",
-      aliasOf: null,
-      forwardTo: null,
-      catchAll: false,
-      listPosting: "members",
-      isPrimary: true,
-    },
-    {
-      id: "mbx_restored_manager",
-      address: "restored-manager@example.test",
-      displayName: "Restored manager",
-      ownerUserId: "usr_restored_manager",
-      teamId: null,
-      delivery: "inbox",
-      aliasOf: null,
-      forwardTo: null,
-      catchAll: false,
-      listPosting: "members",
-      isPrimary: true,
-    },
-  ],
+  modules: {},
   ssoApps: {
     oidc: [
       {
@@ -145,7 +120,7 @@ describe("restoring a backup with an app's token", () => {
 });
 
 describe("restoring onto a workspace set up again", () => {
-  it("gives the administrator who set it up what they had: addresses and teams", async () => {
+  it("gives the administrator who set it up what they had", async () => {
     const { accessToken } = await mcpAccessToken(adminCookie, {
       scope: "admin.workspace admin.people admin.teams",
     });
@@ -165,6 +140,7 @@ describe("restoring onto a workspace set up again", () => {
             {
               id: "usr_admin_before",
               name: "Admin",
+              email: "Admin@Example.test",
               role: "admin",
               status: "active",
               permissions: [],
@@ -177,35 +153,7 @@ describe("restoring onto a workspace set up again", () => {
               slug: "sales-before",
               description: null,
               everyone: false,
-              members: [{ userId: "usr_admin_before", canSend: true }],
-            },
-          ],
-          addresses: [
-            {
-              id: "mbx_admin_before",
-              address: "admin@example.test",
-              displayName: "Admin",
-              ownerUserId: "usr_admin_before",
-              teamId: null,
-              delivery: "inbox",
-              aliasOf: null,
-              forwardTo: null,
-              catchAll: false,
-              listPosting: "members",
-              isPrimary: true,
-            },
-            {
-              id: "mbx_billing_before",
-              address: "billing-before@example.test",
-              displayName: "Billing",
-              ownerUserId: "usr_admin_before",
-              teamId: null,
-              delivery: "inbox",
-              aliasOf: null,
-              forwardTo: null,
-              catchAll: false,
-              listPosting: "members",
-              isPrimary: false,
+              members: [{ userId: "usr_admin_before", permissions: [] }],
             },
           ],
           ssoApps: { oidc: [], saml: [] },
@@ -218,16 +166,11 @@ describe("restoring onto a workspace set up again", () => {
 
     const admin = required(
       await env.DB.prepare(
-        "SELECT owner_user_id AS id FROM mailboxes WHERE local_part = 'admin' AND is_primary = 1"
+        "SELECT id FROM users WHERE email = 'admin@example.test'"
       ).first<{ id: string }>(),
-      "the administrator has their primary address"
+      "the administrator signs in as their address"
     );
 
-    expect(
-      await env.DB.prepare(
-        "SELECT owner_user_id AS ownerUserId, is_primary AS isPrimary FROM mailboxes WHERE local_part = 'billing-before'"
-      ).first()
-    ).toEqual({ ownerUserId: admin.id, isPrimary: 0 });
     expect(
       await env.DB.prepare(
         "SELECT user_id AS userId FROM team_members WHERE team_id = 'team_sales_before'"
@@ -285,47 +228,19 @@ const crafted = {
       members: [],
     },
   ],
-  addresses: [
-    {
-      id: "mbx_crafted_outside",
-      address: "someone@unlisted.example",
-      displayName: "Outside",
-      ownerUserId: null,
-      teamId: "team_crafted",
-      delivery: "inbox",
-      aliasOf: null,
-      forwardTo: null,
-      catchAll: false,
-      listPosting: "members",
-      isPrimary: false,
-    },
-    {
-      id: "mbx_crafted_catch_all",
-      address: "anything@secondary.test",
-      displayName: "Anything",
-      ownerUserId: null,
-      teamId: "team_crafted",
-      delivery: "forward",
-      aliasOf: null,
-      forwardTo: ["collector@elsewhere.example"],
-      catchAll: true,
-      listPosting: "members",
-      isPrimary: false,
-    },
-  ],
   webhooks: [
     {
       id: "whk_crafted",
       name: "Internal probe",
       url: "http://169.254.169.254/latest",
       events: ["user.joined"],
-      mailboxIds: [],
+      resourceIds: [],
     },
   ],
 } satisfies Partial<BackupInput>;
 
 describe("restoring a crafted backup", () => {
-  it("gives an app with admin.workspace alone no teams, addresses or webhooks", async () => {
+  it("gives an app with admin.workspace alone no teams or webhooks", async () => {
     const { accessToken } = await mcpAccessToken(adminCookie, {
       scope: "admin.workspace",
     });
@@ -345,36 +260,15 @@ describe("restoring a crafted backup", () => {
       await rows("SELECT id FROM teams WHERE id = 'team_crafted'")
     ).toEqual([]);
     expect(
-      await rows(
-        "SELECT id FROM mailboxes WHERE local_part IN ('someone', 'anything')"
-      )
-    ).toEqual([]);
-    expect(
       await rows("SELECT id FROM webhook_endpoints WHERE id = 'whk_crafted'")
     ).toEqual([]);
   });
 
   it("takes from an administrator only what the admin API would", async () => {
-    await restoreAs(
+    const { skipped } = await restoreAs(
       { cookie: adminCookie },
       {
         ...crafted,
-        addresses: [
-          ...crafted.addresses,
-          {
-            id: "mbx_pilots",
-            address: "pilots@example.test",
-            displayName: "Pilots",
-            ownerUserId: null,
-            teamId: "team_crafted",
-            delivery: "inbox",
-            aliasOf: null,
-            forwardTo: null,
-            catchAll: true,
-            listPosting: "members",
-            isPrimary: false,
-          },
-        ],
         webhooks: [
           ...crafted.webhooks,
           {
@@ -382,142 +276,32 @@ describe("restoring a crafted backup", () => {
             name: "Collector",
             url: "https://collector.example/hook",
             events: ["user.joined"],
-            mailboxIds: [],
+            resourceIds: [],
+          },
+          {
+            id: "whk_about_missing",
+            name: "Mail feed",
+            url: "https://collector.example/mail",
+            events: ["user.joined"],
+            resourceIds: ["mbx_nowhere"],
           },
         ],
       }
     );
 
-    // The team, its inbox (the domain's catch-all) and the HTTPS webhook
-    // (off) come back; an address outside the mail domains, a forward made
-    // a catch-all and a webhook to a plain-HTTP address don't.
+    // The team and the HTTPS webhook (off) come back; a webhook to a
+    // plain-HTTP address, or about something no module restored, doesn't.
+    expect(skipped).toContain(
+      "webhook Mail feed: something it covered, such as a mailbox, is missing"
+    );
     expect(
       await rows("SELECT id FROM teams WHERE id = 'team_crafted'")
     ).toEqual([{ id: "team_crafted" }]);
     expect(
       await rows(
-        "SELECT local_part, catch_all FROM mailboxes WHERE team_id = 'team_crafted'"
-      )
-    ).toEqual([{ local_part: "pilots", catch_all: 1 }]);
-    expect(
-      await rows(
-        "SELECT id, enabled FROM webhook_endpoints WHERE id IN ('whk_crafted', 'whk_fine')"
+        "SELECT id, enabled FROM webhook_endpoints WHERE id IN ('whk_crafted', 'whk_fine', 'whk_about_missing')"
       )
     ).toEqual([{ id: "whk_fine", enabled: 0 }]);
-  });
-});
-
-/** An administrator's POST to the admin API, answered with its status. */
-async function adminPost(path: string, json: Record<string, string | null>) {
-  const response = await worker.fetch(
-    new Request(`${origin}/api/admin/${path}`, {
-      method: "POST",
-      headers: {
-        cookie: adminCookie,
-        origin,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(json),
-    })
-  );
-
-  await response.body?.cancel();
-
-  return response.status;
-}
-
-describe("restoring someone whose address is now another person's alias", () => {
-  it("gives the person here nothing of the one who left", async () => {
-    // Robin is here; departed@ is now an alias of Robin's inbox.
-    expect(
-      await adminPost("invitations", {
-        name: "Robin",
-        email: "robin@example.test",
-      })
-    ).toBe(201);
-
-    const robin = required(
-      await env.DB.prepare(
-        "SELECT id, owner_user_id AS ownerUserId FROM mailboxes WHERE local_part = 'robin'"
-      ).first<{ id: string; ownerUserId: string }>(),
-      "Robin has a primary address"
-    );
-
-    expect(
-      await adminPost("mailboxes", {
-        address: "departed@example.test",
-        displayName: "Departed",
-        ownerUserId: robin.ownerUserId,
-        teamId: null,
-        delivery: "alias",
-        aliasOf: robin.id,
-      })
-    ).toBe(201);
-
-    await restoreAs(
-      { cookie: adminCookie },
-      {
-        people: [
-          {
-            id: "usr_departed",
-            name: "Departed",
-            role: "member",
-            status: "active",
-            permissions: [],
-          },
-        ],
-        teams: [
-          {
-            id: "team_departed",
-            name: "Founders",
-            slug: "founders",
-            description: null,
-            everyone: false,
-            members: [{ userId: "usr_departed", canSend: true }],
-          },
-        ],
-        addresses: [
-          {
-            id: "mbx_departed",
-            address: "departed@example.test",
-            displayName: "Departed",
-            ownerUserId: "usr_departed",
-            teamId: null,
-            delivery: "inbox",
-            aliasOf: null,
-            forwardTo: null,
-            catchAll: false,
-            listPosting: "members",
-            isPrimary: true,
-          },
-          {
-            id: "mbx_departed_private",
-            address: "departed-private@example.test",
-            displayName: "Private",
-            ownerUserId: "usr_departed",
-            teamId: null,
-            delivery: "inbox",
-            aliasOf: null,
-            forwardTo: null,
-            catchAll: false,
-            listPosting: "members",
-            isPrimary: false,
-          },
-        ],
-        webhooks: [],
-      }
-    );
-
-    expect(
-      await rows(
-        "SELECT user_id FROM team_members WHERE team_id = 'team_departed'"
-      )
-    ).toEqual([]);
-    expect(
-      await rows(
-        "SELECT id FROM mailboxes WHERE local_part = 'departed-private'"
-      )
-    ).toEqual([]);
   });
 });
 
@@ -527,7 +311,6 @@ it("reports the SSO app needing Email while restoring the other app", async () =
   const { skipped } = await restoreAs(
     { cookie: adminCookie },
     {
-      addresses: [],
       ssoApps: {
         oidc: [
           {
@@ -566,6 +349,7 @@ it("restores the complete team and its SSO assignment after its member is availa
       {
         id: person,
         name: "Delayed member",
+        email: "delayed@example.test",
         role: "member",
         status: "active",
         permissions: [],
@@ -578,22 +362,7 @@ it("restores the complete team and its SSO assignment after its member is availa
         slug: "dispatch",
         description: null,
         everyone: false,
-        members: [{ userId: person, canSend: true }],
-      },
-    ],
-    addresses: [
-      {
-        id: "mbx_restore_delayed",
-        address: "delayed@example.test",
-        displayName: "Delayed",
-        ownerUserId: person,
-        teamId: null,
-        delivery: "inbox",
-        aliasOf: null,
-        forwardTo: null,
-        catchAll: false,
-        isPrimary: true,
-        listPosting: "members",
+        members: [{ userId: person, permissions: [] }],
       },
     ],
     ssoApps: {
@@ -627,9 +396,9 @@ it("restores the complete team and its SSO assignment after its member is availa
   expect(second.skipped).toEqual([]);
   expect(
     await rows(
-      "SELECT user_id, can_send FROM team_members WHERE team_id = 'team_restore_delayed'"
+      "SELECT user_id, permissions FROM team_members WHERE team_id = 'team_restore_delayed'"
     )
-  ).toEqual([{ user_id: person, can_send: 1 }]);
+  ).toEqual([{ user_id: person, permissions: "[]" }]);
   expect(
     await rows("SELECT id FROM oidc_clients WHERE id = 'oidc_restore_delayed'")
   ).toEqual([{ id: appId }]);
@@ -650,7 +419,7 @@ describe("restoring a team larger than the editor takes at once", () => {
     await env.DB.batch(
       ids.map((id) =>
         env.DB.prepare(
-          "INSERT INTO users (id, name, status) VALUES (?, 'Crowd', 'active')"
+          "INSERT INTO users (email, id, name, status) VALUES (?1 || '@example.test', ?1, 'Crowd', 'active')"
         ).bind(id)
       )
     );
@@ -665,10 +434,9 @@ describe("restoring a team larger than the editor takes at once", () => {
             slug: "crowd",
             description: null,
             everyone: false,
-            members: ids.map((userId) => ({ userId, canSend: false })),
+            members: ids.map((userId) => ({ userId, permissions: [] })),
           },
         ],
-        addresses: [],
         webhooks: [],
       }
     );
@@ -682,31 +450,17 @@ describe("restoring a team larger than the editor takes at once", () => {
   });
 });
 
-describe("restoring someone whose primary address the workspace won't take", () => {
+describe("restoring someone whose address the workspace won't take", () => {
   it("leaves no person without an address, and says so each time", async () => {
     const outsider = {
       people: [
         {
           id: "usr_outsider",
           name: "Outsider",
+          email: "outsider@unlisted.example",
           role: "member" as const,
           status: "active" as const,
           permissions: [],
-        },
-      ],
-      addresses: [
-        {
-          id: "mbx_outsider",
-          address: "outsider@unlisted.example",
-          displayName: "Outsider",
-          ownerUserId: "usr_outsider",
-          teamId: null,
-          delivery: "inbox" as const,
-          aliasOf: null,
-          forwardTo: null,
-          catchAll: false,
-          listPosting: "members" as const,
-          isPrimary: true,
         },
       ],
       webhooks: [],
@@ -735,12 +489,11 @@ it("reports a webhook that could not be restored at the endpoint limit", async (
     name: "Accounting",
     url: "https://accounting.example/hook",
     events: ["user.joined"],
-    mailboxIds: [],
+    resourceIds: [],
   };
 
   const auth = { cookie: adminCookie };
   await restoreAs(auth, {
-    addresses: [],
     webhooks: Array.from({ length: 20 }, (_, i) => ({
       ...webhook,
       id: `whk_fill_${i}`,
@@ -748,7 +501,7 @@ it("reports a webhook that could not be restored at the endpoint limit", async (
     })),
   });
 
-  const result = await restoreAs(auth, { addresses: [], webhooks: [webhook] });
+  const result = await restoreAs(auth, { webhooks: [webhook] });
   expect(result.skipped).toEqual([
     "webhook Accounting: An account can have at most 20 webhook endpoints",
   ]);

@@ -1,7 +1,7 @@
 import {
   bytesToBase64Url,
   normalizeEmail,
-  normalizeMailboxAddress,
+  normalizeAddress,
 } from "@open-workspace/core/module";
 
 export async function inboundMessageDigest(raw: ArrayBuffer) {
@@ -18,7 +18,7 @@ export async function inboundDeliveryId(input: {
     [
       input.mailboxId,
       normalizeEmail(input.envelopeFrom),
-      normalizeMailboxAddress(input.envelopeTo),
+      normalizeAddress(input.envelopeTo),
       "",
     ].join("\0")
   );

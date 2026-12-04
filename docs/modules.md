@@ -18,7 +18,7 @@ import { Notes } from "./modules/notes/alchemy.ts";
 
 OpenWorkspace({
   hostname: "mail.acme.com",
-  mailDomains: ["acme.com"],
+  domains: ["acme.com"],
   modules: [Email(), Notes()],
 });
 ```
@@ -79,11 +79,12 @@ The rest of `WorkspaceModuleInfra`:
 | `server.classes` | Durable Object and Container classes `server.entry` exports, so bindings can name them as `className`.                                                                       |
 | `env`            | Worker bindings: R2 buckets, Durable Objects, queues, plain values. An Effect when they come from resources; a function `({ origin }) => …` when they need the app's origin. |
 | `secrets`        | Names of optional secrets, bound when set in the environment or `.env` at deploy.                                                                                            |
+| `aiFeatures`     | AI features the module offers, `{ name: description }`. `ai.features` in alchemy.run.ts turns them on; the Worker gets one with `aiModel(env, name)`.                        |
 | `consumers`      | Queues the Worker consumes: `{ id, role, queue, settings }`. A batch goes to the server's `queues[role]`.                                                                    |
 | `crons`          | Cron schedules of the module's own (see [Cron](#cron)).                                                                                                                      |
 | `routes`         | Path prefixes outside `/api` the module's `routes` serve, e.g. `["/jmap"]`. Without it, the app's static files answer them.                                                  |
 | `client.assets`  | Folders copied into the app as they are: `{ from, to }`.                                                                                                                     |
-| `afterWorker`    | Runs once the Worker exists, with its name and the workspace's `mailDomains`, e.g. to route mail to it.                                                                      |
+| `afterWorker`    | Runs once the Worker exists, with its name and the workspace's `domains`, e.g. to route mail to it.                                                                          |
 
 Type the bindings by extending the global `Env`:
 
@@ -102,19 +103,19 @@ export {};
 Import core and mail only through these entry points; anything else can change in any
 release. The doc comments in each entry file are the reference.
 
-| Entry                                                                       | Where it runs | What's in it                                                                                                                 |
-| --------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| [`@open-workspace/core/alchemy`](../packages/core/alchemy/index.ts)         | Deploy        | `OpenWorkspace`, `WorkspaceModuleInfra`, `OidcClient`, `SamlApp`, `Webhook`, and their types                                 |
-| [`@open-workspace/core/module`](../packages/core/worker/module-api.ts)      | Worker        | `WorkspaceModule`, auth and permission middleware, the database, MCP, webhook and push helpers, AI helpers                   |
-| [`@open-workspace/core/schema`](../packages/core/worker/db/schema.ts)       | Worker, tools | Core's tables (`users`, `teams`, `mailboxes`, `mailboxAccess`…), for a module's schema and queries; loads in drizzle-kit too |
-| [`@open-workspace/core/shared`](../packages/core/shared/index.ts)           | Both          | Permission and webhook event types, email address helpers, `invariant`, `required`                                           |
-| [`@open-workspace/core/ui`](../packages/core/src/ui.ts)                     | Browser       | `ClientModule`, UI components, admin panel layout, `AppSwitcher`, `useAuth`, the API client                                  |
-| [`@open-workspace/core/dev`](../packages/core/dev/stack.ts)                 | Local         | `devWorkspaceStack`, `demoSeed`                                                                                              |
-| [`@open-workspace/core/testing`](../packages/core/testing/index.ts)         | `bun test`    | `testWorkspaceStack`, `deployTestStack`, `useFreshWorkspace`, MCP token helpers                                              |
-| [`@open-workspace/core/testing/worker`](../packages/core/testing/worker.ts) | Test Worker   | `testWorker` and test hooks                                                                                                  |
-| [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`, `shareToApp`                                                                                  |
-| [`@open-workspace/email/module`](../packages/email/worker/module-api.ts)    | Worker        | Mail for other modules: `sendMail`, `mailEventData`, `readReceivedMessage` (see [Sending mail](#sending-mail))               |
-| [`@open-workspace/email/client`](../packages/email/src/extensions.ts)       | Browser       | Types of mail's slots (see [Mail's slots](#mails-slots))                                                                     |
+| Entry                                                                       | Where it runs | What's in it                                                                                                     |
+| --------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [`@open-workspace/core/alchemy`](../packages/core/alchemy/index.ts)         | Deploy        | `OpenWorkspace`, `WorkspaceModuleInfra`, `OidcClient`, `SamlApp`, `Webhook`, and their types                     |
+| [`@open-workspace/core/module`](../packages/core/worker/module-api.ts)      | Worker        | `WorkspaceModule`, auth and permission middleware, the database, MCP, webhook and push helpers, AI helpers       |
+| [`@open-workspace/core/schema`](../packages/core/worker/db/schema.ts)       | Worker, tools | Core's tables (`users`, `teams`, `teamMembership`…), for a module's schema and queries; loads in drizzle-kit too |
+| [`@open-workspace/core/shared`](../packages/core/shared/index.ts)           | Both          | Permission and webhook event types, email address helpers, `invariant`, `required`                               |
+| [`@open-workspace/core/ui`](../packages/core/src/ui.ts)                     | Browser       | `ClientModule`, UI components, admin panel layout, `AppSwitcher`, `useAuth`, the API client                      |
+| [`@open-workspace/core/dev`](../packages/core/dev/stack.ts)                 | Local         | `devWorkspaceStack`, `demoSeed`                                                                                  |
+| [`@open-workspace/core/testing`](../packages/core/testing/index.ts)         | `bun test`    | `testWorkspaceStack`, `deployTestStack`, `useFreshWorkspace`, MCP token helpers                                  |
+| [`@open-workspace/core/testing/worker`](../packages/core/testing/worker.ts) | Test Worker   | `testWorker` and test hooks                                                                                      |
+| [`@open-workspace/core/testing/e2e`](../packages/core/testing/e2e.ts)       | Playwright    | `e2eConfig`, `deployE2eStack`, `shareToApp`                                                                      |
+| [`@open-workspace/email/module`](../packages/email/worker/module-api.ts)    | Worker        | Mail for other modules: `sendMail`, `mailEventData`, `readReceivedMessage` (see [Sending mail](#sending-mail))   |
+| [`@open-workspace/email/client`](../packages/email/src/extensions.ts)       | Browser       | Types of mail's slots (see [Mail's slots](#mails-slots))                                                         |
 
 ## Tables and migrations
 
@@ -153,24 +154,11 @@ const ownNotes = new Hono<AppEnv>()
   everyday ones `byDefault`.
 - Permissions are what an administrator can grant a member. Guard their
   routes with `requirePermission(id)`, under `/api/admin/<section>`.
-- A `teamAddress` section on `ClientModule` adds settings to a team's address
-  under **Administration → Teams**, such as a shared inbox's signature. Call
-  `useAddressSection({ dirty, save })` from `@open-workspace/core/ui`: **Save
-  address** saves the address, then calls `save` for each dirty section, and
-  keeps the editor open with the error if one throws. Guard the routes `save`
-  calls with `requirePermission("manage_teams")`. The section gets the form's
-  `delivery` (and `forwardTo`); unmount it when it no longer applies.
-- A `userAddress` section does the same under **Administration → People**,
-  with `requirePermission("manage_people")`.
-- An address delivers as `inbox`, `list` (a team's mailing list), `alias`
-  (into `aliasOf`) or `forward` (to `forwardTo`), and an inbox may be its
-  domain's `catchAll`.
-- Create and delete addresses with `createMailboxAddress` and
-  `deleteMailboxAddress` from `@open-workspace/core/module`, never by writing
-  `mailboxes`. They validate the address, send the `mailbox.*` webhooks and run
-  the hooks; checking who may create it is up to you. An alias takes the owner
-  of the mailbox it delivers into, and `createdByUserId` names who it was made
-  for.
+- Team permissions (`teamPermissions`) are what a team's members may do with
+  what the team holds, set per member in the team editor: mail's `send_mail`
+  lets a member send from the team's addresses. A new member gets every one;
+  everyone on a team for everyone holds them all (`teamMembership.permissions`
+  is then null). Ids are unique across the workspace.
 - Register MCP tools through `tool(scope)`, and implement them by calling your
   own routes through `api`, so a token only sees what its scopes allow.
 - Declare webhook events once in `shared/`, on both the server and client
@@ -182,26 +170,28 @@ const ownNotes = new Hono<AppEnv>()
 
 ### Hooks
 
-Core calls a module's `hooks` when people or addresses change. Each runs for
+Core calls a module's `hooks` when people or teams change. Each runs for
 every module, even when another module's fails.
 
-| Hook                          | Runs                                                                                           |
-| ----------------------------- | ---------------------------------------------------------------------------------------------- |
-| `mailboxSaved(env, id)`       | After an address is created or changed. A failure is logged, not undone.                       |
-| `mailboxDeleted(env, id)`     | After an address is deleted, and for each alias deleted with it.                               |
-| `mailboxAccessChanged(env)`   | When someone may have lost access to a mailbox. A failure is logged, not undone.               |
-| `personErased(env, userId)`   | When an administrator deletes a disabled person, before core deletes anything of theirs.       |
-| `sessionsRevoked(db, userId)` | When all of a person's sessions are revoked. Returns D1 statements core runs in its own batch. |
+| Hook                                 | Runs                                                                                                  |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `personCreating(db, person)`         | When a person is added. Returns D1 statements core runs in the batch that adds them (mail's mailbox). |
+| `personCreated(env, userId)`         | After an invitation or a restore added someone. A failure is logged.                                  |
+| `personRenamed(db, person)`          | When an administrator renames someone. Returns D1 statements core runs with the rename.               |
+| `teamsChanged(env, teamIds)`         | After teams' members, their team permissions, or "everyone" changed. A failure is logged.             |
+| `personErased(env, userId, actorId)` | When an administrator deletes a disabled person, before core deletes anything of theirs.              |
+| `sessionsRevoked(db, userId)`        | When all of a person's sessions are revoked. Returns D1 statements core runs in its own batch.        |
 
-- On `mailboxAccessChanged`, recheck what the module keeps per person and
-  mailbox against `mailboxAccess` (`canSend`) and `users.status`: a disabled
-  person keeps their `mailboxAccess` rows. A team's mailing list isn't in
-  `mailboxAccess`; check `teamMembership`.
+- A person signs in as `users.email`, on one of the workspace's `domains`.
+  If a `personCreating` statement fails, as when the address is already
+  taken, the person isn't added.
 - An administrator deletes a disabled person under **Administration →
-  People**. In `personErased`, delete what the module keeps for them outside
-  their own addresses: rows, R2 objects, Durable Object state. Their addresses
-  follow through `mailboxDeleted`. A failure stops the deletion and the
-  administrator can try again, so make it idempotent.
+  People**. In `personErased`, delete what the module keeps for them (rows,
+  R2 objects, Durable Object state), and give what they made for the
+  workspace to `actorId`. A failure stops the deletion and the
+  administrator can try again, so make it idempotent. A row of the module
+  that still references the person or a team (a foreign key) keeps it from
+  being deleted.
 
 ### Events
 
@@ -241,8 +231,25 @@ mcpEvents: {
 },
 ```
 
-For a mailbox event, core adds a `mailboxes` argument and delivers only to
-people who can open the event's mailbox.
+An event can be about something people open one by one, a resource: mail's
+`email.received` is about a mailbox. The module declares the kind in
+`resources`, with a view of who can open which and a list for the webhook
+editor, and the event names it (`resource: "mailbox"` on its declaration,
+`resourceId` on its source). Core then adds the resource's argument
+(`mailboxes`) to subscriptions and delivers only to people who can open it,
+and a webhook gets it only for the resources it names while whoever saved
+it may route them (administrators: any).
+
+```ts
+resources: {
+  mailbox: {
+    label: "Mailboxes",
+    argument: { name: "mailboxes", description: "Mailbox ids to listen to." },
+    access: { from: mailboxAccess, resourceId: mailboxAccess.mailboxId, userId: mailboxAccess.userId },
+    list: (db) => db.select({ id: mailboxes.id, label: mailboxAddressSql }).from(mailboxes),
+  },
+},
+```
 
 ### Cron
 
@@ -438,6 +445,13 @@ const object = await snapshot.putObject(
 snapshot.writeLines("files", [{ id: row.id, object }]);
 ```
 
+What sets the module up again with people and teams, such as mail's
+addresses, goes in core's part of the snapshot instead: `backup.workspace`
+exports it as JSON, and its `restore` runs within core's, after people and
+teams and before SSO apps and webhooks, with who each backed-up person is
+here. It answers how many of each it added, and each backed-up resource's id
+here, so a webhook that named it comes back naming it.
+
 `import backup` restores core's data, then passes each of the module's lines
 to `restore`. A line that names an object gets it as `object`: `{ body, size,
 sha256 }`, with `body` streamed from the request. Core checks the bytes
@@ -484,12 +498,14 @@ More fields of `ClientModule` put a module's parts in core's screens:
 
 | Field           | What it adds                                                                                                    |
 | --------------- | --------------------------------------------------------------------------------------------------------------- |
-| `person`        | Sections in a person's card under **Administration → People**: `{ id, Component }`, which gets `{ user }`.      |
-| `team`          | Sections in a saved team's card under **Administration → Teams**, which get `{ team }`.                         |
+| `person`        | Panels below a person's card under **Administration → People**: `{ id, Component }`, which gets `{ user }`.     |
+| `team`          | Panels below a saved team's card under **Administration → Teams**, which get `{ team }`.                        |
 | `notifications` | Blocks on **Settings → Notifications**, below this device's switch, e.g. mail's choice of mailboxes.            |
 | `personErasure` | A sentence on what the module's `personErased` deletes, e.g. "Their notes are deleted.", for **Delete person**. |
 
-A `person` or `team` section saves on its own, with its own buttons, through
+A `person` or `team` section draws its own panel (`adminPanelClass`,
+`AdminPanelHeader`, `AdminPanelBody` from `@open-workspace/core/ui`) and
+saves on its own, with its own buttons, through
 routes guarded with `requirePermission("manage_people")` or
 `requirePermission("manage_teams")`. A route about a person also takes
 `guardUserTarget("<param>")`, so only administrators act on an

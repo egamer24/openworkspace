@@ -3,9 +3,7 @@ import {
   holdsScope,
   resolveBackedUpPeople,
   createDb,
-  mailboxAddressPredicate,
-  mailboxAddressSql,
-  normalizeMailboxAddress,
+  normalizeAddress,
 } from "@open-workspace/core/module";
 import type {
   AppEnv,
@@ -15,7 +13,6 @@ import type {
   BackupSnapshot,
   Database,
 } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -28,8 +25,10 @@ import {
   MAIL_ORGANIZE_SCOPE,
   MAIL_SEND_SCOPE,
 } from "../../shared/permissions";
+import { mailboxAddressPredicate, mailboxAddressSql } from "../db/mailboxes";
 import {
   blockedSenders,
+  mailboxes,
   mailboxNotificationPreferences,
   signatures,
 } from "../db/schema";
@@ -399,7 +398,7 @@ export async function writePieces(
 
 /** The address a folder of the snapshot is for, if it is here and keeps mail. */
 export async function mailboxAt(env: Env, folder: string) {
-  const address = normalizeMailboxAddress(folder);
+  const address = normalizeAddress(folder);
 
   const [mailbox] = await createDb(env.DB)
     .select({ id: mailboxes.id, address: mailboxAddressSql })

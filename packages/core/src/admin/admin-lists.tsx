@@ -43,7 +43,7 @@ export function PeopleList({
     return (
       <div className={adminListClass}>
         <AdminListEmpty Icon={Users} title="No people yet">
-          Invite someone to create their personal mailbox.
+          Invite someone to join the workspace.
         </AdminListEmpty>
       </div>
     );
@@ -55,7 +55,7 @@ export function PeopleList({
     ? users.filter(
         (user) =>
           user.name.toLocaleLowerCase().includes(needle) ||
-          Boolean(user.personalEmail?.toLocaleLowerCase().includes(needle))
+          Boolean(user.email.toLocaleLowerCase().includes(needle))
       )
     : users;
 
@@ -89,7 +89,7 @@ export function PeopleList({
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold">{user.name}</p>
               <p className="text-muted-foreground truncate text-xs">
-                {user.personalEmail}
+                {user.email}
               </p>
             </div>
             <div className="hidden flex-wrap justify-end gap-1 sm:flex">
@@ -120,8 +120,8 @@ export function PeopleList({
         {users.length === 1 && !needle ? (
           <div className="bg-surface-sunken/70 flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center">
             <p className="text-muted-foreground min-w-0 flex-1 text-sm text-pretty">
-              It's just you so far. Invite people to give them a personal
-              mailbox and a passkey sign-in.
+              It's just you so far. Invite people to give them a passkey
+              sign-in.
             </p>
             <Button
               size="sm"

@@ -1,27 +1,20 @@
 import { Suspense } from "react";
 
 import { clientModules } from "../modules";
-import { AdminPanelBody } from "./admin-panel";
 import type { AdminTeam, AdminUser } from "./types";
 
-/** The modules' sections in a person's card (`ClientModule.person`). */
+/** The modules' panels below a person's card (`ClientModule.person`). */
 export function PersonSections({ user }: { user: AdminUser }) {
-  const sections = clientModules().flatMap((module) => module.person ?? []);
-
-  if (!sections.length) return null;
-
-  return (
-    <AdminPanelBody className="space-y-5 pt-0">
-      {sections.map(({ id, Component }) => (
-        <Suspense key={id} fallback={null}>
-          <Component user={user} />
-        </Suspense>
-      ))}
-    </AdminPanelBody>
+  return clientModules().flatMap((module) =>
+    (module.person ?? []).map(({ id, Component }) => (
+      <Suspense key={id} fallback={null}>
+        <Component user={user} />
+      </Suspense>
+    ))
   );
 }
 
-/** The modules' sections in a saved team's card (`ClientModule.team`). */
+/** The modules' panels below a saved team's card (`ClientModule.team`). */
 export function TeamSections({ team }: { team: AdminTeam }) {
   return clientModules().flatMap((module) =>
     (module.team ?? []).map(({ id, Component }) => (

@@ -235,7 +235,7 @@ async function samlFixture(suffix: string) {
           name: "Engineering",
           slug: groupSlug,
           description: null,
-          members: [{ userId, canSend: true }],
+          members: [{ userId }],
         }),
       })
     ),

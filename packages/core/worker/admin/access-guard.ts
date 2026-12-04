@@ -18,9 +18,6 @@ const sectionPermissions = new Map<string, readonly WorkspacePermission[]>([
   ["users", ["manage_people"]],
   ["invitations", ["manage_people"]],
   ["teams", ["manage_teams"]],
-  // Personal mailboxes belong to people, team addresses to teams; the
-  // mailbox routes check which one a request touches.
-  ["mailboxes", ["manage_people", "manage_teams"]],
   ["webhooks", ["manage_webhooks"]],
   ["oidc-clients", ["manage_apps"]],
   ["saml-applications", ["manage_apps"]],

@@ -619,7 +619,7 @@ describe("account MCP", () => {
           members: [
             {
               userId: required(adminUser, "the workspace has an admin").id,
-              canSend: true,
+              permissions: ["send_mail"],
             },
           ],
         },

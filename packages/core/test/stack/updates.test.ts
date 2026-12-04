@@ -67,7 +67,7 @@ beforeAll(async () => {
   adminCookie = sessionCookie(bootstrap);
   // A member who may manage everything a member can be given, but isn't an administrator.
   await env.DB.prepare(
-    "INSERT INTO users (id, name, role, status, permissions) VALUES (?, ?, 'member', 'active', ?)"
+    "INSERT INTO users (email, id, name, role, status, permissions) VALUES (?1 || '@example.test', ?1, ?, 'member', 'active', ?)"
   )
     .bind(
       "usr_update_member",

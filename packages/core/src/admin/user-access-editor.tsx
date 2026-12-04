@@ -32,7 +32,7 @@ import {
   AdminPanelFooter,
   AdminPanelHeader,
 } from "./admin-panel";
-import { PersonSections, personErasureCopy } from "./module-sections";
+import { personErasureCopy } from "./module-sections";
 import type {
   AdminPermission,
   AdminTeam,
@@ -112,7 +112,7 @@ export function UserAccessEditor({
       <form id={formId} onSubmit={submit}>
         <AdminPanelHeader
           title={`Manage ${user.name}`}
-          description={`Personal mailbox: ${user.personalEmail}`}
+          description={user.email}
         >
           <Avatar className="size-10 shrink-0">
             <AvatarImage src={avatarSrc(user)} />
@@ -147,7 +147,6 @@ export function UserAccessEditor({
           )}
         </AdminPanelBody>
       </form>
-      <PersonSections user={user} />
 
       <AdminPanelFooter className="justify-between">
         <Button
@@ -291,7 +290,7 @@ export function UserPermissionsEditor({
         description={
           role.value === "admin"
             ? "Administrators manage everything in the workspace."
-            : "Members use their mail and apps. Give them parts of the workspace to manage here."
+            : "Members use the workspace's apps. Give them parts of the workspace to manage here."
         }
       />
       <AdminPanelBody className="space-y-5">
@@ -301,7 +300,7 @@ export function UserPermissionsEditor({
               Administrator
             </span>
             <span className="text-muted-foreground block text-xs">
-              Workspace settings, mail domains, and everything below.
+              Workspace settings, sign-in, and everything below.
             </span>
           </span>
           <Switch
@@ -439,7 +438,7 @@ export function UserTeamsEditor({
       <AdminPanelHeader
         Icon={UsersRound}
         title="Teams"
-        description={`Teams give access to their mailboxes and to single sign-on apps. ${
+        description={`Teams give access to what they hold, such as mailboxes, and to single sign-on apps. ${
           user.status === "active"
             ? "Everyone includes this person automatically."
             : "Everyone includes active people only."

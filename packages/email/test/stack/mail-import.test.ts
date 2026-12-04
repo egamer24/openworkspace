@@ -231,7 +231,7 @@ beforeAll(async () => {
         name: "Support",
         slug: "support",
         description: null,
-        members: [{ userId: memberId, canSend: true }],
+        members: [{ userId: memberId, permissions: ["send_mail"] }],
       },
     }
   );

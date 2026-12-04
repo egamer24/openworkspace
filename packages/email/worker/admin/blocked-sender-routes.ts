@@ -7,7 +7,7 @@ import {
   requirePermission,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
-import { mailboxes, users } from "@open-workspace/core/schema";
+import { users } from "@open-workspace/core/schema";
 import { desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 
@@ -16,7 +16,7 @@ import {
   BLOCK_SENDERS_SCOPE,
   MANAGE_BLOCKED_SENDERS,
 } from "../../shared/permissions";
-import { blockedSenders } from "../db/schema";
+import { blockedSenders, mailboxes } from "../db/schema";
 import {
   blocksOwnMailDomain,
   forgetWorkspaceBlockPatterns,
@@ -65,10 +65,15 @@ async function moveBlockedMailToSpam(env: Env, pattern: string) {
 
 /** Workspace-wide sender blocks, managed by members allowed to block senders. */
 export const blockedSenderAdminRoutes = new Hono<AppEnv>()
-  .use("*", requireAuth, requirePermission(MANAGE_BLOCKED_SENDERS))
-  // An app's token needs this permission's scope (the path, not "*": these
-  // routes sit under /admin next to core's).
-  .use("/blocked-senders", oauthScope(BLOCK_SENDERS_SCOPE))
+  // By path, not "*": these routes sit under /admin next to core's and the
+  // module's other sections.
+  .use(
+    "/blocked-senders",
+    requireAuth,
+    requirePermission(MANAGE_BLOCKED_SENDERS),
+    // An app's token needs this permission's scope.
+    oauthScope(BLOCK_SENDERS_SCOPE)
+  )
   .get("/blocked-senders", async (c) => {
     const rows = await createDb(c.env.DB)
       .select({

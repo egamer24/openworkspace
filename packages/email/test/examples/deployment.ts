@@ -14,7 +14,7 @@ export const minimal = Alchemy.Stack(
   { providers: providers(), state: Cloudflare.state() },
   OpenWorkspace({
     hostname: "mail.acme.com",
-    mailDomains: ["acme.com"],
+    domains: ["acme.com"],
     modules: [Email()],
   })
 );
@@ -24,7 +24,7 @@ export const configured = Alchemy.Stack(
   { providers: providers(), state: Cloudflare.state() },
   OpenWorkspace({
     hostname: "mail.example.com",
-    mailDomains: ["example.com", "example.org"],
+    domains: ["example.com", "example.org"],
     ai: {
       providers: {
         cloudflare: { type: "cloudflare" },

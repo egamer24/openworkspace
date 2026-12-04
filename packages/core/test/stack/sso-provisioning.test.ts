@@ -138,7 +138,7 @@ function teamInput(name: string, slug: string, userIds: string[]) {
     name,
     slug,
     description: null,
-    members: userIds.map((userId) => ({ userId, canSend: true })),
+    members: userIds.map((userId) => ({ userId })),
   };
 }
 
@@ -472,7 +472,7 @@ describe("access by team", () => {
     // Joining again lets them back in.
     await send(`/api/admin/teams/${pilots}`, {
       method: "PATCH",
-      body: { members: { added: [{ userId: person.userId, canSend: true }] } },
+      body: { members: { added: [{ userId: person.userId }] } },
     });
     await signIn(person.cookie, client, "openid");
 

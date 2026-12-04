@@ -19,7 +19,7 @@ import {
   rotateWebhookSecret,
   updateWebhookEndpoint,
   WebhookEndpointLimitError,
-  WebhookMailboxError,
+  WebhookResourceError,
 } from "../webhooks/service";
 import { rejectDeploymentManaged } from "./managed-apps";
 
@@ -29,7 +29,7 @@ const webhookError: ErrorHandler<AppEnv> = (error, c) => {
     return apiError(c, 409, "CONFLICT", error.message);
   }
 
-  if (error instanceof WebhookMailboxError) {
+  if (error instanceof WebhookResourceError) {
     return apiError(c, 403, "FORBIDDEN", error.message);
   }
 
@@ -81,7 +81,7 @@ export const webhookAdminRoutes = new Hono<AppEnv>()
         name: webhookEndpoints.name,
         url: webhookEndpoints.url,
         events: webhookEndpoints.events,
-        mailboxIds: webhookEndpoints.mailboxIds,
+        resourceIds: webhookEndpoints.resourceIds,
         enabled: webhookEndpoints.enabled,
       })
       .from(webhookEndpoints)
@@ -92,7 +92,7 @@ export const webhookAdminRoutes = new Hono<AppEnv>()
       return apiError(c, 404, "NOT_FOUND", "Webhook endpoint not found");
     }
 
-    // Mailbox selection and subscribed events are validated together on the current configuration.
+    // What it is for and its events are validated together on the current configuration.
     const next = webhookEndpointInputSchema.safeParse({
       ...current,
       ...changes,

@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  check,
   index,
   integer,
   primaryKey,
@@ -9,13 +8,11 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 
 import { accessLinkKinds } from "../../shared/auth";
 import { oidcClientRegistrations } from "../../shared/oidc";
 import { webhookDeliveryStatuses } from "../../shared/webhooks";
 import type { WebhookEventType } from "../../shared/webhooks";
-import { listPostingPolicies, mailboxDeliveries } from "../../shared/workspace";
 import type { WorkspacePermission } from "../../shared/workspace";
 import type { JsonObject } from "../lib/json";
 import type {
@@ -39,6 +36,11 @@ export const users = sqliteTable(
   {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
+    /**
+     * What they sign in as, lowercase, on one of the workspace's domains;
+     * a mail module gives them a mailbox at it.
+     */
+    email: text("email").notNull(),
     /** The avatar's key (shared/avatar.ts, auth/avatar.ts); null without one. */
     avatarId: text("avatar_id"),
     role: text("role", { enum: ["admin", "member"] })
@@ -55,6 +57,7 @@ export const users = sqliteTable(
     ...timestamps,
   },
   (table) => [
+    uniqueIndex("users_email_unique").on(table.email),
     index("users_status_idx").on(table.status),
     index("users_role_idx").on(table.role),
   ]
@@ -68,80 +71,6 @@ export const settings = sqliteTable("settings", {
     .default(sql`(unixepoch() * 1000)`),
 });
 
-export const mailboxes = sqliteTable(
-  "mailboxes",
-  {
-    id: text("id").primaryKey(),
-    localPart: text("local_part").notNull(),
-    /** One of `mailDomains` in alchemy.run.ts, lowercase; checked in code, not by a foreign key. */
-    domain: text("domain").notNull(),
-    displayName: text("display_name").notNull(),
-    ownerUserId: text("owner_user_id").references(() => users.id, {
-      onDelete: "restrict",
-    }),
-    /** The team whose members share this mailbox; null for personal mailboxes. */
-    teamId: text("team_id").references(() => teams.id, {
-      onDelete: "restrict",
-    }),
-    /**
-     * An address with its own mailbox (inbox); for a team, a mailing list
-     * that copies each message into every member's own mailbox (list); an
-     * alias that delivers into `aliasOf`; or a forward to `forwardTo`.
-     * Only an inbox can be primary or a catch-all (admin/mailbox-routes.ts).
-     */
-    delivery: text("delivery", { enum: mailboxDeliveries })
-      .notNull()
-      .default("inbox"),
-    /**
-     * The inbox or list an alias delivers into, of the same owner or team.
-     * Deleting a mailbox deletes its aliases first, each as an address of its
-     * own, so nothing relies on a cascade (restrict catches a missed one).
-     */
-    aliasOf: text("alias_of").references(
-      () => {
-        // Typed, so the table's type doesn't depend on itself.
-        const target: AnySQLiteColumn = mailboxes.id;
-
-        return target;
-      },
-      { onDelete: "restrict" }
-    ),
-    /** A forward's outside addresses, each an Email Routing destination. */
-    forwardTo: text("forward_to", { mode: "json" }).$type<string[]>(),
-    /** Gets mail for addresses on its domain that nothing else takes. */
-    catchAll: integer("catch_all", { mode: "boolean" })
-      .notNull()
-      .default(false),
-    /** Who may write to a mailing list; unused for inboxes. */
-    listPosting: text("list_posting", { enum: listPostingPolicies })
-      .notNull()
-      .default("workspace"),
-    isPrimary: integer("is_primary", { mode: "boolean" })
-      .notNull()
-      .default(false),
-    createdByUserId: text("created_by_user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "restrict" }),
-    ...timestamps,
-  },
-  (table) => [
-    uniqueIndex("mailboxes_address_unique").on(table.domain, table.localPart),
-    uniqueIndex("mailboxes_owner_primary_unique")
-      .on(table.ownerUserId)
-      .where(sql`${table.isPrimary} = 1`),
-    index("mailboxes_owner_idx").on(table.ownerUserId),
-    index("mailboxes_team_idx").on(table.teamId),
-    index("mailboxes_alias_of_idx").on(table.aliasOf),
-    uniqueIndex("mailboxes_catch_all_unique")
-      .on(table.domain)
-      .where(sql`${table.catchAll} = 1`),
-    check(
-      "mailboxes_primary_owner_check",
-      sql`${table.isPrimary} = 0 OR ${table.ownerUserId} IS NOT NULL`
-    ),
-  ]
-);
-
 /**
  * Each team's members: everyone active in the workspace for an "everyone"
  * team, otherwise the people added to it. Derived, never written.
@@ -149,37 +78,18 @@ export const mailboxes = sqliteTable(
 export const teamMembership = sqliteView("team_membership", {
   teamId: text("team_id").notNull(),
   userId: text("user_id").notNull(),
-  canSend: integer("can_send", { mode: "boolean" }).notNull(),
+  /** The member's team permissions; null on a team for everyone, whose members hold them all. */
+  permissions: text("permissions", { mode: "json" }).$type<string[] | null>(),
 }).as(sql`
-  SELECT team_members.team_id, team_members.user_id, team_members.can_send
+  SELECT team_members.team_id, team_members.user_id, team_members.permissions
   FROM team_members
   INNER JOIN teams ON teams.id = team_members.team_id
   WHERE teams.everyone = 0
   UNION ALL
-  SELECT teams.id, users.id, 1
+  SELECT teams.id, users.id, NULL
   FROM teams
   INNER JOIN users ON users.status = 'active'
   WHERE teams.everyone = 1
-`);
-
-/**
- * Who may open each mailbox: the owner of a personal mailbox, or the members
- * of the team a shared inbox belongs to. Mailing lists, aliases and forwards
- * are never opened; their mail lands in other mailboxes. Derived, never written.
- */
-export const mailboxAccess = sqliteView("mailbox_access", {
-  mailboxId: text("mailbox_id").notNull(),
-  userId: text("user_id").notNull(),
-  canSend: integer("can_send", { mode: "boolean" }).notNull(),
-}).as(sql`
-  SELECT id AS mailbox_id, owner_user_id AS user_id, 1 AS can_send
-  FROM mailboxes
-  WHERE owner_user_id IS NOT NULL AND delivery = 'inbox'
-  UNION ALL
-  SELECT mailboxes.id, team_membership.user_id, team_membership.can_send
-  FROM mailboxes
-  INNER JOIN team_membership ON team_membership.team_id = mailboxes.team_id
-  WHERE mailboxes.delivery = 'inbox'
 `);
 
 export const passkeyCredentials = sqliteTable(
@@ -348,11 +258,12 @@ export const webhookEndpoints = sqliteTable(
       .$type<WebhookEventType[]>()
       .notNull(),
     /**
-     * For mail events, the mailboxes whose mail it receives, as long as the
-     * person who saved it (created_by_user_id) can open them. An endpoint
-     * declared in alchemy.run.ts covers every mailbox.
+     * For events about a module's resources (a mailbox's mail), the ones it
+     * gets them for, as long as the person who saved it
+     * (created_by_user_id) may route them. An endpoint declared in
+     * alchemy.run.ts covers every one.
      */
-    mailboxIds: text("mailbox_ids", { mode: "json" })
+    resourceIds: text("resource_ids", { mode: "json" })
       .$type<string[]>()
       .notNull()
       .default(sql`'[]'`),
@@ -573,8 +484,11 @@ export const teamMembers = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    /** Whether this member may send from the team's mailboxes. */
-    canSend: integer("can_send", { mode: "boolean" }).notNull().default(true),
+    /** The team permissions (`WorkspaceModule.teamPermissions`) this member holds. */
+    permissions: text("permissions", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(unixepoch() * 1000)`),
@@ -989,8 +903,6 @@ export const oidcAuditEvents = sqliteTable(
 
 export type User = typeof users.$inferSelect;
 
-export type Mailbox = typeof mailboxes.$inferSelect;
-
 /**
  * One row per snapshot in BACKUP_STORAGE (worker/backups/job.ts). `module`
  * and `cursor` are where the hourly job resumes: the module whose part it is
@@ -1042,8 +954,8 @@ export const eventJournal = sqliteTable(
     seq: integer("seq").primaryKey({ autoIncrement: true }),
     eventId: text("event_id").notNull(),
     eventType: text("event_type").notNull(),
-    /** A mailbox event's mailbox; whose mail it is decides who may read it. */
-    mailboxId: text("mailbox_id"),
+    /** The resource the event is about (a mailbox); who can open it decides who may read the event. */
+    resourceId: text("resource_id"),
     data: text("data", { mode: "json" }).$type<JsonObject>().notNull(),
     occurredAt: integer("occurred_at", { mode: "timestamp_ms" }).notNull(),
     journaledAt: integer("journaled_at", { mode: "timestamp_ms" })

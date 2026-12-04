@@ -12,16 +12,13 @@ import {
   serverCallbackUrlSchema,
 } from "../../shared/sso-fields";
 import { workspaceLogo } from "../../shared/workspace";
-import { createMailboxAddress } from "../admin/mailbox-routes";
 import { createPerson } from "../admin/people-routes";
 import { teamInputSchema } from "../admin/schemas";
 import { createTeam } from "../admin/team-routes";
 import { actsAsAdministrator, can } from "../auth/permissions";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
-import { mailboxAddressSql } from "../db/mailboxes";
 import {
-  mailboxes,
   oidcClientAccessTeams,
   oidcClients,
   samlApplicationAccessTeams,
@@ -33,10 +30,14 @@ import {
   webhookEndpoints,
 } from "../db/schema";
 import type { AppEnv } from "../env";
-import { mailboxAddressParts } from "../lib/ids";
+import { normalizeAddress } from "../lib/ids";
 import { describeIssues } from "../lib/issues";
 import { newImageKey, sniffImageType, storeImage } from "../lib/stored-image";
-import { workspaceWebhookEvents } from "../modules";
+import {
+  allTeamPermissionIds,
+  workspaceModules,
+  workspaceWebhookEvents,
+} from "../modules";
 import { savedSamlAppStatements } from "../saml/app-statements";
 import { accessTeamStatements } from "../sso/access-team-statements";
 import { oidcScopesProblem, samlCertificate } from "../sso/app-checks";
@@ -44,7 +45,7 @@ import { webhookEndpointInputSchema } from "../webhooks/schemas";
 import {
   createWebhookEndpoint,
   WebhookEndpointLimitError,
-  WebhookMailboxError,
+  WebhookResourceError,
 } from "../webhooks/service";
 import {
   loadBranding,
@@ -66,7 +67,7 @@ export async function coreBackup(env: Env, db: Database) {
     people,
     teamRows,
     memberRows,
-    addresses,
+    modules,
     oidc,
     oidcTeams,
     saml,
@@ -78,6 +79,7 @@ export async function coreBackup(env: Env, db: Database) {
       .select({
         id: users.id,
         name: users.name,
+        email: users.email,
         role: users.role,
         status: users.status,
         permissions: users.permissions,
@@ -98,25 +100,10 @@ export async function coreBackup(env: Env, db: Database) {
       .select({
         teamId: teamMembers.teamId,
         userId: teamMembers.userId,
-        canSend: teamMembers.canSend,
+        permissions: teamMembers.permissions,
       })
       .from(teamMembers),
-    db
-      .select({
-        id: mailboxes.id,
-        address: mailboxAddressSql,
-        displayName: mailboxes.displayName,
-        ownerUserId: mailboxes.ownerUserId,
-        teamId: mailboxes.teamId,
-        delivery: mailboxes.delivery,
-        aliasOf: mailboxes.aliasOf,
-        forwardTo: mailboxes.forwardTo,
-        catchAll: mailboxes.catchAll,
-        listPosting: mailboxes.listPosting,
-        isPrimary: mailboxes.isPrimary,
-      })
-      .from(mailboxes)
-      .orderBy(asc(mailboxes.id)),
+    moduleWorkspaceBackups(db),
     db
       .select({
         id: oidcClients.id,
@@ -167,7 +154,7 @@ export async function coreBackup(env: Env, db: Database) {
         name: webhookEndpoints.name,
         url: webhookEndpoints.url,
         events: webhookEndpoints.events,
-        mailboxIds: webhookEndpoints.mailboxIds,
+        resourceIds: webhookEndpoints.resourceIds,
       })
       .from(webhookEndpoints)
       .where(isNull(webhookEndpoints.managedBy)),
@@ -179,15 +166,15 @@ export async function coreBackup(env: Env, db: Database) {
     : null;
 
   return {
-    version: 4 as const,
+    version: 5 as const,
     people,
     teams: teamRows.map((team) => ({
       ...team,
       members: memberRows
         .filter((member) => member.teamId === team.id)
-        .map(({ userId, canSend }) => ({ userId, canSend })),
+        .map(({ userId, permissions }) => ({ userId, permissions })),
     })),
-    addresses,
+    modules,
     ssoApps: {
       oidc: oidc.map((client) => ({
         ...client,
@@ -208,6 +195,21 @@ export async function coreBackup(env: Env, db: Database) {
       logo: logo ? new Uint8Array(await logo.arrayBuffer()).toBase64() : null,
     },
   } satisfies CoreBackup;
+}
+
+/** Each installed module's part of core.json (`ModuleBackup.workspace`), by name. */
+async function moduleWorkspaceBackups(db: Database) {
+  const parts = await Promise.all(
+    workspaceModules().flatMap((module) => {
+      const workspace = module.backup?.workspace;
+
+      return workspace
+        ? [workspace.export(db).then((data) => [module.name, data] as const)]
+        : [];
+    })
+  );
+
+  return Object.fromEntries(parts);
 }
 
 /** A backed-up team's own fields, as the team editor takes them. */
@@ -234,24 +236,21 @@ const restorableSamlApp = z.object({
 
 /**
  * Puts core.json back: people (invited again, since passkeys can't be
- * restored), teams, addresses (with new ids), SSO apps, webhooks and
- * branding. Anything that exists, by id or by its unique name (an address,
- * a team's handle, a SAML entity id), is left as it is, so running it
- * again finishes one that stopped partway.
+ * restored), teams, the modules' parts (`ModuleBackup.workspace`: mail's
+ * addresses), SSO apps, webhooks and branding. Anything that exists, by id
+ * or by its unique name (an address, a team's handle, a SAML entity id),
+ * is left as it is, so running it again finishes one that stopped partway.
  *
  * Each row goes through what the admin API checks and writes with, as far
- * as this request may go there: people and their addresses need
- * `manage_people`, teams and theirs `manage_teams` (members through
- * `changeMembership`), webhooks `manage_webhooks` (an HTTPS URL, events
- * this workspace sends), SSO apps `manage_apps`; roles, permissions and
- * apps also need an administrator's `admin.access`. A person comes back
- * with their primary address through `createPerson`, as an invitation, or
- * not at all; other addresses go through `createMailboxAddress` (the
- * workspace's domains, one inbox catch-all a domain, forwards outside only,
- * aliases of the same owner). A row it wouldn't take is left out; people
- * left out are listed in `skipped`. Restored webhooks get a new signing secret and
- * stay off; restored confidential OIDC clients have no secret until one is
- * rotated.
+ * as this request may go there: people need `manage_people`, teams
+ * `manage_teams` (members through `changeMembership`), webhooks
+ * `manage_webhooks` (an HTTPS URL, events this workspace sends), SSO apps
+ * `manage_apps`; roles, permissions and apps also need an administrator's
+ * `admin.access`. A person comes back through `createPerson`, as an
+ * invitation (with what the modules set up for them), or not at all. A row
+ * it wouldn't take is left out, and listed in `skipped`. Restored webhooks
+ * get a new signing secret and stay off; restored confidential OIDC clients
+ * have no secret until one is rotated.
  */
 export async function restoreCoreBackup(
   c: Context<AppEnv>,
@@ -269,20 +268,10 @@ export async function restoreCoreBackup(
     apps: can(c, "manage_apps") && access,
   };
 
-  const [userRows, teamRows, addressRows, oidcRows, samlRows, webhookRows] =
+  const [userRows, teamRows, oidcRows, samlRows, webhookRows] =
     await Promise.all([
-      db.select({ id: users.id }).from(users),
+      db.select({ id: users.id, email: users.email }).from(users),
       db.select({ id: teams.id, slug: teams.slug }).from(teams),
-      db
-        .select({
-          id: mailboxes.id,
-          address: mailboxAddressSql,
-          domain: mailboxes.domain,
-          ownerUserId: mailboxes.ownerUserId,
-          isPrimary: mailboxes.isPrimary,
-          catchAll: mailboxes.catchAll,
-        })
-        .from(mailboxes),
       db.select({ id: oidcClients.id }).from(oidcClients),
       db
         .select({
@@ -294,101 +283,66 @@ export async function restoreCoreBackup(
     ]);
 
   const taken = new Set([
-    ...userRows.map((row) => row.id),
+    ...userRows.flatMap((row) => [row.id, `email:${row.email}`]),
     ...teamRows.flatMap((row) => [row.id, `slug:${row.slug}`]),
-    ...addressRows.flatMap((row) => [row.id, `address:${row.address}`]),
     ...oidcRows.map((row) => row.id),
     ...samlRows.flatMap((row) => [row.id, `entity:${row.entityId}`]),
     ...webhookRows.map((row) => row.id),
   ]);
 
-  const primaryOf = new Map(
-    backup.addresses.flatMap((address) =>
-      address.isPrimary && address.ownerUserId
-        ? [[address.ownerUserId, address]]
-        : []
-    )
-  );
-
-  const existingByAddress = new Map(
-    addressRows.map((row) => [row.address, row])
-  );
-
-  // A person whose primary address is taken is someone already here, or
-  // was replaced at it: they don't come back.
+  // A person whose address is taken is someone already here, or was
+  // replaced at it: they don't come back.
   const people = may.people
     ? backup.people.filter(
         (person) =>
           !taken.has(person.id) &&
-          !taken.has(`address:${primaryOf.get(person.id)?.address}`)
+          !taken.has(`email:${normalizeAddress(person.email)}`)
       )
     : [];
+
+  const emailOf = new Map(
+    backup.people.map((person) => [person.id, person.email])
+  );
 
   // Who each backed-up person is here, as every module's restore decides
   // it too; someone restored now keeps their id.
   const here = await backedUpPeople(db);
 
   const personId = (backupId: string) =>
-    here({ id: backupId, address: primaryOf.get(backupId)?.address ?? null }) ??
-    backupId;
+    here({ id: backupId, address: emailOf.get(backupId) ?? null }) ?? backupId;
 
   /** What the backup holds that this restore leaves out, and why. */
   const skipped: string[] = [];
 
-  // A new id, so a module never finds what it kept for a deleted address
-  // under the restored one (mail's Durable Object, say).
-  const mailboxIds = new Map<string, string>();
-
-  // A domain that has a catch-all here keeps it: the restored one comes
-  // back as an ordinary address.
-  const catchAllDomains = new Set(
-    addressRows.filter((row) => row.catchAll).map((row) => row.domain)
-  );
-
   const restoredPeople = new Set<string>();
 
-  // ponytail: a person, a team, an address, a webhook at a time, as the
-  // admin API writes them, which fits a workspace of some hundreds of people.
+  // ponytail: a person, a team, a webhook at a time, as the admin API
+  // writes them, which fits a workspace of some hundreds of people.
   for (const person of people) {
-    const primary = primaryOf.get(person.id);
-
-    if (!primary) {
-      skipped.push(`person ${person.name}: no primary address in the backup`);
-      continue;
-    }
-
-    const { domain } = mailboxAddressParts(primary.address);
-    const catchAll = primary.catchAll && !catchAllDomains.has(domain);
-
     // oxlint-disable-next-line eslint/no-await-in-loop -- one person at a time, as invitations write them
-    const created = await createPerson(
+    const refusal = await createPerson(
       env,
       db,
       {
         userId: person.id,
         name: person.name,
-        email: primary.address,
+        email: person.email,
         role: access ? person.role : "member",
         status: person.status === "disabled" ? "disabled" : "invited",
         permissions: access ? person.permissions : [],
-        displayName: primary.displayName,
-        catchAll,
         createdByUserId: actorUserId,
       },
       []
     );
 
-    if ("refusal" in created) {
+    if (refusal) {
       skipped.push(
-        `person ${person.name} <${primary.address}>: ${created.refusal}`
+        `person ${person.name} <${person.email}>: ${refusal.refusal}`
       );
       continue;
     }
 
     restoredPeople.add(person.id);
-    mailboxIds.set(primary.id, created.mailboxId);
-
-    if (catchAll) catchAllDomains.add(domain);
   }
 
   const userIds = new Set([
@@ -418,7 +372,12 @@ export async function restoreCoreBackup(
       members.map((member) => {
         const userId = personId(member.userId);
 
-        return [userId, { userId, canSend: member.canSend }];
+        // Of what it held, what this workspace still has.
+        const permissions = member.permissions.filter((permission) =>
+          allTeamPermissionIds().includes(permission)
+        );
+
+        return [userId, { userId, permissions }];
       })
     );
 
@@ -447,67 +406,31 @@ export async function restoreCoreBackup(
 
   const teamIds = new Set([...teamRows.map((row) => row.id), ...restoredTeams]);
 
-  // Aliases last, after what they deliver into.
-  const order = (address: CoreBackup["addresses"][number]) =>
-    address.delivery === "alias" ? 1 : 0;
+  // The modules' parts (mail's addresses), with each backed-up resource's
+  // id here, for the webhooks that named it.
+  const resourceIds = new Map<string, string>();
+  const moduleCounts: Record<string, number> = {};
 
-  const candidates = backup.addresses
-    .map((address) => ({
-      ...address,
-      ownerUserId: address.ownerUserId && personId(address.ownerUserId),
-    }))
-    .filter(
-      (address) =>
-        // A restored person's primary came back with them.
-        !mailboxIds.has(address.id) &&
-        !taken.has(address.id) &&
-        !taken.has(`address:${address.address}`) &&
-        (address.ownerUserId
-          ? may.people && userIds.has(address.ownerUserId)
-          : may.teams && teamIds.has(address.teamId ?? ""))
-    )
-    .toSorted((a, b) => order(a) - order(b));
+  for (const module of workspaceModules()) {
+    const workspace = module.backup?.workspace;
 
-  const backupAddress = new Map(
-    backup.addresses.map((address) => [address.id, address.address])
-  );
+    if (!workspace || !Object.hasOwn(backup.modules, module.name)) continue;
 
-  for (const { id: backupId, address, aliasOf, ...mailbox } of candidates) {
-    const { domain } = mailboxAddressParts(address);
-    const catchAll = mailbox.catchAll && !catchAllDomains.has(domain);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- in install order, as a module's may build on an earlier one's
+    const restored = await workspace.restore(c, backup.modules[module.name], {
+      personId,
+      userIds,
+      restoredPeople,
+      teamIds,
+      may: { people: may.people, teams: may.teams },
+      skip: (reason) => skipped.push(reason),
+    });
 
-    // oxlint-disable-next-line eslint/no-await-in-loop -- in order: an alias after what it delivers into
-    const created = await createMailboxAddress(
-      env,
-      db,
-      {
-        address,
-        displayName: mailbox.displayName,
-        ownerUserId: mailbox.ownerUserId,
-        teamId: mailbox.ownerUserId ? null : mailbox.teamId,
-        delivery: mailbox.delivery,
-        listPosting: mailbox.listPosting,
-        // What it delivers into: restored alongside it, or already here
-        // at that address (the writer checks it is the same owner's).
-        aliasOf: aliasOf
-          ? (mailboxIds.get(aliasOf) ??
-            existingByAddress.get(backupAddress.get(aliasOf) ?? "")?.id ??
-            null)
-          : null,
-        forwardTo: mailbox.forwardTo,
-        catchAll,
-      },
-      actorUserId
-    );
+    Object.assign(moduleCounts, restored.restored);
 
-    if ("refusal" in created) {
-      skipped.push(`address ${address}: ${created.refusal}`);
-      continue;
+    for (const [backupId, id] of restored.resourceIds) {
+      resourceIds.set(backupId, id);
     }
-
-    mailboxIds.set(backupId, created.mailboxId);
-
-    if (catchAll) catchAllDomains.add(domain);
   }
 
   function skipApp(name: string, reason: string) {
@@ -595,16 +518,16 @@ export async function restoreCoreBackup(
 
     // As the admin API takes one; off until an administrator rotates the
     // secret and turns it on.
-    const targets = webhook.mailboxIds.flatMap((mailboxId) => {
-      const target =
-        mailboxIds.get(mailboxId) ??
-        existingByAddress.get(backupAddress.get(mailboxId) ?? "")?.id;
+    const targets = webhook.resourceIds.flatMap((backupId) => {
+      const target = resourceIds.get(backupId);
 
       return target ? [target] : [];
     });
 
-    if (targets.length !== webhook.mailboxIds.length) {
-      skipped.push(`webhook ${webhook.name}: missing mailbox`);
+    if (targets.length !== webhook.resourceIds.length) {
+      skipped.push(
+        `webhook ${webhook.name}: something it covered, such as a mailbox, is missing`
+      );
       continue;
     }
 
@@ -612,7 +535,7 @@ export async function restoreCoreBackup(
       name: webhook.name,
       url: webhook.url,
       events: webhook.events.filter((event) => events.has(event)),
-      mailboxIds: targets,
+      resourceIds: targets,
       enabled: false,
     });
 
@@ -629,7 +552,7 @@ export async function restoreCoreBackup(
       webhooks += 1;
     } catch (error) {
       if (
-        !(error instanceof WebhookMailboxError) &&
+        !(error instanceof WebhookResourceError) &&
         !(error instanceof WebhookEndpointLimitError)
       ) {
         throw error;
@@ -643,7 +566,7 @@ export async function restoreCoreBackup(
     restored: {
       people: restoredPeople.size,
       teams: restoredTeams.size,
-      addresses: mailboxIds.size,
+      ...moduleCounts,
       ssoApps: oidc.length + saml.length,
       webhooks,
       branding: await restoreBranding(env, db, backup.branding),

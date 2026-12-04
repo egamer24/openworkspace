@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * The workspace's settings: `OpenWorkspace`'s `mailDomains`, `ai` and `backups` in
+ * The workspace's settings: `OpenWorkspace`'s `domains`, `ai` and `backups` in
  * alchemy.run.ts, checked on deploy and passed to createWorkspace by the
  * generated Worker entry. Secrets never go here; providers read their API keys from the Worker
  * secrets named by apiKeyEnv.
@@ -120,9 +120,12 @@ export const aiProviderTypes = providerSchema.options.map(
 
 export type AiProvider = z.infer<typeof providerSchema>;
 
-export const aiFeatures = ["classification", "translation"] as const;
+/** A feature's name, as a module declares it (`WorkspaceModuleInfra.aiFeatures`), e.g. "translation". */
+const aiFeatureName = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]*$/u, "Use lowercase letters, digits and underscores");
 
-export type AiFeature = (typeof aiFeatures)[number];
+export type AiFeature = string;
 
 const aiSchema = z
   .object({
@@ -133,24 +136,16 @@ const aiSchema = z
         "Model providers by a name of your choice, referenced from each feature"
       ),
     features: z
-      .object({
-        classification: featureSchema
-          .optional()
-          .describe("Spam checks and filing incoming mail into folders"),
-        translation: featureSchema
-          .optional()
-          .describe("Translating messages and attachments on request"),
-      })
-      .strict()
+      .record(aiFeatureName, featureSchema)
       .default({})
-      .describe("AI features; one that is missing is off"),
+      .describe(
+        "AI features by name, as the modules offer them; one that is missing is off"
+      ),
   })
   .strict()
   .superRefine((ai, context) => {
-    for (const feature of aiFeatures) {
-      const setting = ai.features[feature];
-
-      if (!setting?.enabled) continue;
+    for (const [feature, setting] of Object.entries(ai.features)) {
+      if (!setting.enabled) continue;
       const provider = ai.providers[setting.provider];
 
       if (!provider) {
@@ -175,15 +170,15 @@ const aiSchema = z
 
 export const workspaceConfigSchema = z
   .object({
-    /** Mail domains, primary first. The first administrator signs up on one. */
-    mailDomains: z
+    /** The workspace's domains, primary first: everyone signs in with an address on one. */
+    domains: z
       .array(domainName)
-      .min(1, "List at least one mail domain")
+      .min(1, "List at least one domain")
       .refine(
         (domains) => new Set(domains).size === domains.length,
-        "List each mail domain once"
+        "List each domain once"
       )
-      .describe("Mail domains, primary first"),
+      .describe("The workspace's domains, primary first"),
     ai: aiSchema.default({ providers: {}, features: {} }),
     /**
      * Daily snapshots to a bucket of their own (worker/backups/job.ts); off

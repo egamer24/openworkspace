@@ -5,7 +5,7 @@ import type { ComponentType } from "react";
 import modules from "virtual:open-workspace/modules";
 
 import type { WebhookEventDeclaration } from "../shared/webhooks";
-import type { MailboxDelivery, WorkspacePermission } from "../shared/workspace";
+import type { WorkspacePermission } from "../shared/workspace";
 import type { AdminTeam, AdminUser } from "./admin/types";
 
 /**
@@ -65,34 +65,11 @@ export type ClientModule = {
     description: string;
   } & SectionScreen)[];
   /**
-   * Sections in the editor of a team's saved address, under Administration →
-   * Teams, e.g. a shared inbox's signature. Only people who can manage teams
-   * see them. A section registers with `useAddressSection({ dirty, save })`,
-   * and the editor's "Save address" saves it after the address; `save` uses
-   * the module's own routes, guarded with `requirePermission("manage_teams")`.
-   */
-  teamAddress?: {
-    /** Unique among every module's team address sections. */
-    id: string;
-    Component: ComponentType<{ address: TeamAddress }>;
-  }[];
-  /**
-   * Sections in the editor of a person's saved address, under
-   * Administration → People, e.g. a forward's destinations. The counterpart
-   * of `teamAddress`: a section registers with `useAddressSection` and saves
-   * with "Save address", through routes guarded with
-   * `requirePermission("manage_people")`.
-   */
-  userAddress?: {
-    /** Unique among every module's person address sections. */
-    id: string;
-    Component: ComponentType<{ address: UserAddress }>;
-  }[];
-  /**
-   * Sections in a person's card under Administration → People, below its
-   * own fields, e.g. what the module keeps for them. Only people who can
-   * manage people see them. A section saves on its own, with its own
-   * buttons and routes guarded with `requirePermission("manage_people")`.
+   * Panels below a person's card under Administration → People, e.g. what
+   * the module keeps for them; each draws its own (`adminPanelClass`,
+   * `AdminPanelHeader`, `AdminPanelBody`). Only people who can manage
+   * people see them. A panel saves on its own, with its own buttons and
+   * routes guarded with `requirePermission("manage_people")`.
    */
   person?: {
     /** Unique among every module's person sections. */
@@ -100,8 +77,8 @@ export type ClientModule = {
     Component: ComponentType<{ user: AdminUser }>;
   }[];
   /**
-   * Sections in a saved team's card under Administration → Teams, below its
-   * addresses. Like `person`, they save on their own, through routes
+   * Panels below a saved team's card under Administration → Teams. Like
+   * `person`, each draws its own and saves on its own, through routes
    * guarded with `requirePermission("manage_teams")`.
    */
   team?: {
@@ -221,30 +198,6 @@ export type SectionScreen = {
   preload?: () => Promise<ComponentType>;
   /** Starts the API requests the screen opens with, e.g. `queryClient.prefetchQuery`. */
   prefetch?: (queryClient: QueryClient) => void;
-};
-
-/** What an address section gets in either editor: the address as the form has it. */
-type EditedAddress = {
-  mailboxId: string;
-  address: string;
-  displayName: string;
-  /**
-   * How it delivers: its own mailbox, a mailing list (teams), an alias, or
-   * a forward. The editor's current choice, which may not be saved yet.
-   */
-  delivery: MailboxDelivery;
-  /** A forward's outside addresses as the form has them; empty otherwise. */
-  forwardTo: string[];
-};
-
-/** A team's address, as a module's `teamAddress` section gets it. */
-export type TeamAddress = EditedAddress & { teamId: string };
-
-/** A person's address, as a module's `userAddress` section gets it. */
-export type UserAddress = EditedAddress & {
-  userId: string;
-  /** Their primary address, which always keeps its own mailbox. */
-  isPrimary: boolean;
 };
 
 /** URL segments of core's own sections under /settings and /admin. */

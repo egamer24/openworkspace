@@ -14,11 +14,11 @@ export function normalizeEmail(value: string) {
 }
 
 /**
- * Addresses provisioned for this account use one explicit,
- * case-insensitive mailbox namespace. Keep this policy separate from external
- * transport normalization.
+ * An address on the workspace's domains (a sign-in, a module's address),
+ * one case-insensitive namespace: lowercase. Keep this policy separate from
+ * external transport normalization.
  */
-export function normalizeMailboxAddress(value: string) {
+export function normalizeAddress(value: string) {
   return normalizeEmail(value).toLocaleLowerCase("en-US");
 }
 
@@ -26,8 +26,8 @@ export function emailDomain(value: string) {
   return normalizeEmail(value).split("@").at(-1) ?? "";
 }
 
-export function mailboxAddressParts(value: string) {
-  const normalized = normalizeMailboxAddress(value);
+export function addressParts(value: string) {
+  const normalized = normalizeAddress(value);
   const separator = normalized.lastIndexOf("@");
 
   return {

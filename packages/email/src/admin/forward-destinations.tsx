@@ -1,13 +1,9 @@
-import {
-  Badge,
-  Skeleton,
-  responseJson,
-  useAddressSection,
-} from "@open-workspace/core/ui";
-import type { TeamAddress, UserAddress } from "@open-workspace/core/ui";
+import { Badge, Skeleton, responseJson } from "@open-workspace/core/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { mailApi } from "../lib/mail-api";
+import { useAddressSection } from "./address-sections";
+import type { TeamAddress, UserAddress } from "./address-types";
 
 /**
  * A forward's destinations in the address editor (People or Teams), each

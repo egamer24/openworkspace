@@ -293,7 +293,7 @@ export type EmailEnv = Cloudflare.InferEnv<
 /**
  * The mail module's Cloudflare resources: the mail bucket, a SQLite Durable
  * Object per mailbox, the Office preview container, its queues, and the
- * outbound mail binding. For each of the workspace's `mailDomains` (each a zone
+ * outbound mail binding. For each of the workspace's `domains` (each a zone
  * in the account) it turns on Email Routing, which adds and locks the zone's
  * MX and SPF records, sends every address to the Worker, onboards the domain
  * to Email Sending, and queues its delivery events.
@@ -321,6 +321,10 @@ export function Email(props: EmailInfraProps = {}) {
       assets: pdfjsAssets(),
     },
     secrets: [...emailSecrets],
+    aiFeatures: {
+      classification: "Spam checks and filing incoming mail into folders",
+      translation: "Translating messages and attachments on request",
+    },
     env: ({ origin }) => emailEnv(props, resources, origin),
     consumers: [
       // Each preview converts in a container; two at a time.
@@ -359,7 +363,7 @@ export function Email(props: EmailInfraProps = {}) {
         if (Option.isSome(alchemy) && alchemy.value.dev) return;
         const { queueId: deliveryQueueId } = yield* deliveryEventsQueue;
 
-        for (const domain of config.mailDomains) {
+        for (const domain of config.domains) {
           const id = domain.replaceAll(".", "-");
 
           const routing = yield* Cloudflare.Email.Routing(`Routing-${id}`, {

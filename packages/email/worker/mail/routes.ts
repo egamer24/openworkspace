@@ -2,10 +2,9 @@ import {
   oauthScope,
   zValidator,
   requireAuthWith,
-  mailboxKind,
   apiError,
   createId,
-  normalizeMailboxAddress,
+  normalizeAddress,
   aiObjectRunner,
   aiFeatureEnabled,
   aiModel,
@@ -32,6 +31,7 @@ import {
   MAIL_READ_SCOPE,
   MAIL_SEND_SCOPE,
 } from "../../shared/permissions";
+import { mailboxKind } from "../db/mailboxes";
 import { mailboxStub } from "../mailbox";
 import type { MailboxDO } from "../mailbox";
 import { isRetentionFolder } from "../mailbox/retention";
@@ -242,7 +242,7 @@ function workspaceListAddress(email: Email) {
   return email.direction === "incoming" &&
     email.listPostAddress &&
     email.envelopeTo &&
-    normalizeMailboxAddress(email.envelopeTo) === email.listPostAddress
+    normalizeAddress(email.envelopeTo) === email.listPostAddress
     ? email.listPostAddress
     : null;
 }

@@ -1,5 +1,4 @@
 import { DelayedFallback, responseJson } from "@open-workspace/core/ui";
-import type { TeamAddress } from "@open-workspace/core/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 
@@ -7,6 +6,7 @@ import { mailApi } from "../lib/mail-api";
 import { mailboxesQuery } from "../mail/mail-queries";
 import { SignatureEditor } from "../settings/signature-editor";
 import type { SignatureBody } from "../settings/signature-editor";
+import type { TeamAddress } from "./address-types";
 
 /**
  * A shared inbox's signature, in its address editor under Administration →

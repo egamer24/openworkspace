@@ -2,58 +2,57 @@ import { sql } from "drizzle-orm";
 
 import type { WorkspacePermission } from "../../shared/workspace";
 import type { Database } from "../db/client";
-import { mailboxes, passkeyCredentials, teams, users } from "../db/schema";
-import { mailboxAddressParts } from "../lib/ids";
+import { passkeyCredentials, teams, users } from "../db/schema";
+import { normalizeAddress } from "../lib/ids";
+import { moduleHookStatements } from "../modules";
 
 export type PersonalAccountInput = {
   userId: string;
-  mailboxId: string;
   name: string;
   email: string;
   role: "admin" | "member";
   status: "invited" | "active" | "disabled";
   /** What a member may manage; none when left out. */
   permissions?: WorkspacePermission[];
-  /** The primary address's name; the person's when left out. */
-  displayName?: string;
-  /** The primary address is its domain's catch-all. */
-  catchAll?: boolean;
   createdByUserId: string;
   now: Date;
 };
 
-/** The user and personal mailbox rows; the caller has checked `mailDomainAllowed(email)`. */
-export function personalAccountRecords(input: PersonalAccountInput) {
-  const address = mailboxAddressParts(input.email);
+/**
+ * The user row, and the modules' statements for a new person
+ * (`personCreating`, e.g. mail's personal mailbox); the caller has checked
+ * `domainAllowed(email)`.
+ */
+export function personalAccountRecords(
+  db: Database,
+  input: PersonalAccountInput
+) {
+  const user = {
+    id: input.userId,
+    name: input.name,
+    email: normalizeAddress(input.email),
+    role: input.role,
+    status: input.status,
+    permissions: input.permissions ?? [],
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
 
   return {
-    user: {
-      id: input.userId,
-      name: input.name,
-      role: input.role,
-      status: input.status,
-      permissions: input.permissions ?? [],
-      createdAt: input.now,
-      updatedAt: input.now,
-    },
-    mailbox: {
-      id: input.mailboxId,
-      localPart: address.localPart,
-      domain: address.domain,
-      displayName: input.displayName ?? input.name,
-      ownerUserId: input.userId,
-      catchAll: input.catchAll ?? false,
-      isPrimary: true,
+    user,
+    modules: moduleHookStatements("personCreating", db, {
+      id: user.id,
+      name: user.name,
+      email: user.email,
       createdByUserId: input.createdByUserId,
-      createdAt: input.now,
-      updatedAt: input.now,
-    },
+      now: input.now,
+    }),
   };
 }
 
 /**
- * Creates the first administrator, their personal mailbox and the
- * Everyone team, in one D1 batch. The user row goes in only while there are
+ * Creates the first administrator, what the modules keep for them
+ * (`personCreating`) and the Everyone team, in one D1 batch. The user row goes in only while there are
  * no users at all, in the same statement; everything after it references
  * that row, so when another setup won the race the batch fails as a whole
  * and nothing is left behind. Throws `FirstAccountTakenError` then.
@@ -64,20 +63,20 @@ export async function provisionBootstrapAccount(
     credential?: typeof passkeyCredentials.$inferInsert;
   }
 ) {
-  const account = personalAccountRecords(input);
+  const account = personalAccountRecords(db, input);
   const { user } = account;
 
   const firstUser = db
     .insert(users)
     .select(sql`
-    SELECT ${user.id}, ${user.name}, NULL, ${user.role}, ${user.status}, '[]',
+    SELECT ${user.id}, ${user.name}, ${user.email}, NULL, ${user.role}, ${user.status}, '[]',
       ${user.createdAt.getTime()}, ${user.updatedAt.getTime()}
     WHERE NOT EXISTS (SELECT 1 FROM ${users})
   `)
     .returning({ id: users.id });
 
   const rest = [
-    db.insert(mailboxes).values(account.mailbox),
+    ...account.modules,
     // Everyone active belongs to this team; it feeds an all@ list and SSO groups.
     db
       .insert(teams)

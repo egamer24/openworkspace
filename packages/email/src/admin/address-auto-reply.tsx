@@ -1,8 +1,8 @@
-import type { TeamAddress, UserAddress } from "@open-workspace/core/ui";
 import { useQuery } from "@tanstack/react-query";
 
 import { mailboxesQuery } from "../mail/mail-queries";
 import { MailboxAutoReply } from "../settings/auto-reply-editor";
+import type { TeamAddress, UserAddress } from "./address-types";
 
 /**
  * An address's auto-reply, in its editor under Administration → Teams or

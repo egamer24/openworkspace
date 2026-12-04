@@ -49,8 +49,8 @@ async function createPerson(
   const mailboxId = `mbx_${suffix}`;
   await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO users (id, name, role, status) VALUES (?, ?, 'member', 'active')"
-    ).bind(userId, name),
+      "INSERT INTO users (id, name, email, role, status) VALUES (?, ?, ?, 'member', 'active')"
+    ).bind(userId, name, `${userId}@example.test`),
     env.DB.prepare(`
       INSERT INTO mailboxes (id, local_part, domain, display_name, owner_user_id, created_by_user_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)

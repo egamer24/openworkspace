@@ -24,7 +24,7 @@ test("a mail webhook names its mailboxes and says when one stops", async ({
       name: "Webhook test team",
       slug: "webhook-test-team",
       description: null,
-      members: [{ userId: member, canSend: true }],
+      members: [{ userId: member, permissions: ["send_mail"] }],
     },
   });
 
@@ -69,9 +69,7 @@ test("a mail webhook names its mailboxes and says when one stops", async ({
   const create = page.getByRole("button", { name: "Create webhook" });
   await expect(create).toBeDisabled();
 
-  const noMailbox = mailboxes.getByText(
-    "Choose at least one mailbox for mail events."
-  );
+  const noMailbox = page.getByText("Choose what its events are about.");
 
   await expect(noMailbox).toBeVisible();
   await mailboxes.getByText("hooks@demo.example").click();
@@ -108,7 +106,7 @@ test("a mail webhook names its mailboxes and says when one stops", async ({
 
   await resume.click();
   expect((await resaved).postDataJSON()).toEqual({
-    mailboxIds: [mailboxId],
+    resourceIds: [mailboxId],
   });
   await expect(resume).toHaveCount(0);
   await expect(
@@ -127,13 +125,13 @@ test("a mail webhook names its mailboxes and says when one stops", async ({
   await page.goto("/admin/webhooks");
   const row = page.getByRole("button", { name: /Help desk/u });
   await expect(row.getByText("Partly unavailable")).toBeVisible();
-  await expect(row).toContainText(
-    "Mail from 1 of 1 mailboxes is not delivered"
-  );
+  await expect(row).toContainText("Events about 1 of 1 are not delivered");
   await row.click();
   await expect(resume).toHaveCount(0);
   await expect(
-    page.getByText("A mailbox it covered was deleted; remove it here.")
+    page.getByText(
+      "Something it covered is gone or no longer gets events; remove it here."
+    )
   ).toBeVisible();
 });
 
@@ -149,7 +147,7 @@ test("renaming a webhook preserves a pause made by another administrator", async
     name: "Rename this endpoint",
     url: "https://hooks.example.org/notify",
     events: ["email.received"],
-    mailboxIds: ["mbx_demo_personal"],
+    resourceIds: ["mbx_demo_personal"],
     enabled: true,
   };
 

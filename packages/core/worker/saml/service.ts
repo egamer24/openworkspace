@@ -2,11 +2,9 @@ import { and, eq, gt } from "drizzle-orm";
 
 import { samlNameIdFormatUris } from "../../shared/saml";
 import type { Database } from "../db/client";
-import { mailboxAddressSql } from "../db/mailboxes";
 import {
   teamMembership,
   teams,
-  mailboxes,
   samlApplicationAccess,
   samlApplicationAccessTeams,
   samlApplications,
@@ -103,13 +101,9 @@ async function samlIdentity(
       .select({
         userId: users.id,
         name: users.name,
-        email: mailboxAddressSql,
+        email: users.email,
       })
       .from(users)
-      .innerJoin(
-        mailboxes,
-        and(eq(mailboxes.ownerUserId, users.id), eq(mailboxes.isPrimary, true))
-      )
       .where(and(eq(users.id, userId), eq(users.status, "active")))
       .limit(1),
     db

@@ -70,7 +70,7 @@ export function InviteForm({
             </Field>
             <Field>
               <FieldLabel className="sr-only" htmlFor="invite-email">
-                Personal mailbox
+                Email
               </FieldLabel>
               <DomainAddressInput
                 id="invite-email"

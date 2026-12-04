@@ -100,7 +100,8 @@ test("keeps pasted table cells through a body edit, draft reopen and send", asyn
     );
   });
   await editor.getByText("Budget", { exact: true }).click();
-  await page.keyboard.press("Home");
+  // The line's start on macOS (Home scrolls there), the word's elsewhere: the line is one word.
+  await page.keyboard.press("ControlOrMeta+ArrowLeft");
   await page.keyboard.insertText("FYI: ");
 
   async function expectBudget(scope: Locator) {

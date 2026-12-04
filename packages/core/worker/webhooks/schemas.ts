@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { isMailboxEvent, workspaceWebhookEvents } from "../modules";
+import { eventResource, workspaceWebhookEvents } from "../modules";
 
 const webhookUrlSchema = z
   .url()
@@ -49,17 +49,15 @@ const webhookFields = {
   url: webhookUrlSchema,
   events: webhookEventsSchema,
   /**
-   * The mailboxes whose mail its mailbox events deliver: required with
-   * them, and only mailboxes the person saving the endpoint can open
-   * (administrators: any). Mail is delivered only while that stays so.
+   * The resources (e.g. mailboxes) its events about them are delivered
+   * for: required with such events, and only ones the person saving the
+   * endpoint can open (administrators: any). Delivered only while that
+   * stays so.
    */
-  mailboxIds: z
+  resourceIds: z
     .array(z.string().min(1))
     .max(100)
-    .refine(
-      (ids) => new Set(ids).size === ids.length,
-      "Mailboxes must be unique"
-    ),
+    .refine((ids) => new Set(ids).size === ids.length, "Choose each one once"),
   enabled: z.boolean(),
 };
 
@@ -75,24 +73,24 @@ export const webhookChangesSchema = z
 export const webhookEndpointInputSchema = z
   .object({
     ...webhookFields,
-    mailboxIds: webhookFields.mailboxIds.default([]),
+    resourceIds: webhookFields.resourceIds.default([]),
   })
   .superRefine((input, context) => {
-    const mail = input.events.some(isMailboxEvent);
+    const about = input.events.some((event) => eventResource(event));
 
-    if (mail && !input.mailboxIds.length) {
+    if (about && !input.resourceIds.length) {
       context.addIssue({
         code: "custom",
-        path: ["mailboxIds"],
-        message: "Choose the mailboxes whose mail it receives",
+        path: ["resourceIds"],
+        message: "Choose what its events are about, such as mailboxes",
       });
     }
 
-    if (!mail && input.mailboxIds.length) {
+    if (!about && input.resourceIds.length) {
       context.addIssue({
         code: "custom",
-        path: ["mailboxIds"],
-        message: "Mailboxes are only for mail events",
+        path: ["resourceIds"],
+        message: "None of its events is about these",
       });
     }
   });

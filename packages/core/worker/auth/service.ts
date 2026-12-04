@@ -5,25 +5,20 @@ import type {
 import { and, eq, exists, gt, isNull, sql } from "drizzle-orm";
 
 import type { AccessLinkKind } from "../../shared/auth";
-import {
-  accessibleMailboxIds,
-  announceAddressChanges,
-} from "../admin/mailbox-routes";
-import { mailDomainAllowed, mailDomainRefusal } from "../config/mail-domains";
+import { teamsChanged, teamsOf } from "../admin/team-routes";
+import { domainAllowed, domainRefusal } from "../config/domains";
 import type { Database } from "../db/client";
 import { violatesConstraintOn } from "../db/errors";
 import { challengePayloadSchema } from "../db/json";
-import { mailboxAddressSql } from "../db/mailboxes";
 import {
   accessLinkClaims,
   accessLinks,
-  mailboxes,
   passkeyCredentials,
   users,
 } from "../db/schema";
 import { hashToken } from "../lib/crypto";
 import type { RelyingPartyEnv } from "../lib/http";
-import { createId, normalizeMailboxAddress } from "../lib/ids";
+import { createId, normalizeAddress } from "../lib/ids";
 import { AuthRequestError, authConflict } from "./errors";
 import {
   FirstAccountTakenError,
@@ -51,8 +46,8 @@ export async function beginBootstrap(
 ) {
   if (await hasUsers(db)) throw authConflict("Account is already set up");
 
-  if (!mailDomainAllowed(input.email)) {
-    throw new AuthRequestError(mailDomainRefusal());
+  if (!domainAllowed(input.email)) {
+    throw new AuthRequestError(domainRefusal());
   }
 
   const userId = createId("usr");
@@ -62,11 +57,11 @@ export async function beginBootstrap(
   return beginRegistration(db, env, {
     kind: "bootstrap",
     userId,
-    userName: normalizeMailboxAddress(input.email),
+    userName: normalizeAddress(input.email),
     userDisplayName: input.name.trim(),
     payload: {
       name: input.name.trim(),
-      email: normalizeMailboxAddress(input.email),
+      email: normalizeAddress(input.email),
       userId,
     },
   });
@@ -111,10 +106,10 @@ export async function createFirstAdministrator(
 ) {
   if (await hasUsers(db)) throw authConflict("Account is already set up");
 
-  const email = normalizeMailboxAddress(input.email);
+  const email = normalizeAddress(input.email);
 
-  if (!mailDomainAllowed(email)) {
-    throw new AuthRequestError(mailDomainRefusal());
+  if (!domainAllowed(email)) {
+    throw new AuthRequestError(domainRefusal());
   }
 
   const userId = input.userId ?? createId("usr");
@@ -123,7 +118,6 @@ export async function createFirstAdministrator(
   try {
     await provisionBootstrapAccount(db, {
       userId,
-      mailboxId: createId("mbx"),
       name: input.name.trim(),
       email,
       role: "admin",
@@ -225,14 +219,10 @@ async function findAccessLink(
       id: accessLinks.id,
       userId: users.id,
       name: users.name,
-      email: mailboxAddressSql,
+      email: users.email,
     })
     .from(accessLinks)
     .innerJoin(users, eq(accessLinks.userId, users.id))
-    .leftJoin(
-      mailboxes,
-      and(eq(mailboxes.ownerUserId, users.id), eq(mailboxes.isPrimary, true))
-    )
     .where(
       and(
         eq(accessLinks.tokenHash, tokenHash),
@@ -249,11 +239,7 @@ async function findAccessLink(
     );
   }
 
-  if (!link.email) {
-    throw new AuthRequestError("Account has no personal mailbox");
-  }
-
-  return { ...link, email: link.email };
+  return link;
 }
 
 export async function getAccessLinkPreview(
@@ -362,10 +348,6 @@ export async function finishAccessLinkRegistration(
           ),
         consumeLink,
       ] as const);
-      // Now a member of every mailbox their teams (and everyone's) have.
-      await announceAddressChanges(env, {
-        updated: await accessibleMailboxIds(db, challenge.userId),
-      });
     }
   } catch (error) {
     if (violatesConstraintOn(error, "access_link_claims.access_link_id")) {
@@ -375,6 +357,11 @@ export async function finishAccessLinkRegistration(
     }
 
     throw error;
+  }
+
+  // Now active, they count on their teams and join the ones for everyone.
+  if (kind !== "recovery") {
+    await teamsChanged(env, await teamsOf(db, challenge.userId));
   }
 
   return challenge.userId;

@@ -22,8 +22,7 @@ test("a sent message's srcset never loads straight from the sender's server", as
       direct.push(request.url());
     }
   });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  // Before the demo opens: the list may load a conversation right away.
   await page.route("**/api/mail/conversations/*", async (route) => {
     const response = await route.fetch();
 
@@ -38,6 +37,8 @@ test("a sent message's srcset never loads straight from the sender's server", as
 
     await route.fulfill({ response, json: body });
   });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
   await page
     .getByRole("button", { name: "Open The craft behind fast software" })
     .click();

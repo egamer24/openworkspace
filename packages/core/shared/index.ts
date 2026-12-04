@@ -5,16 +5,11 @@
  */
 export type {
   PermissionDefinition,
+  TeamPermissionDefinition,
   WorkspacePermission,
-  ListPostingPolicy,
-  MailboxDelivery,
 } from "./workspace";
 
-export {
-  hasWorkspacePermission,
-  isAliasTarget,
-  workspaceIconPath,
-} from "./workspace";
+export { hasWorkspacePermission, workspaceIconPath } from "./workspace";
 
 export type { WebhookEventDeclaration } from "./webhooks";
 
@@ -33,3 +28,6 @@ export { InvariantError, invariant, required } from "./invariant";
 
 /** The OAuth scope of administrator-only settings (branding, backups, a module's own). */
 export { WORKSPACE_SCOPE } from "./oidc";
+
+/** The OAuth scope that lets an app see people, teams and what they hold. */
+export { PEOPLE_READ_SCOPE } from "./oidc";

@@ -201,8 +201,8 @@ describe("team mailing lists", () => {
         slug: "design",
         description: null,
         members: [
-          { userId: adminId, canSend: true },
-          { userId: leadId, canSend: false },
+          { userId: adminId, permissions: ["send_mail"] },
+          { userId: leadId, permissions: [] },
         ],
       },
     });

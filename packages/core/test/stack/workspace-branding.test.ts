@@ -122,7 +122,7 @@ beforeAll(async () => {
   adminCookie = sessionCookie(bootstrap);
   // A member who may manage everything a member can be given.
   await env.DB.prepare(
-    "INSERT INTO users (id, name, role, status, permissions) VALUES (?, ?, 'member', 'active', ?)"
+    "INSERT INTO users (email, id, name, role, status, permissions) VALUES (?1 || '@example.test', ?1, ?, 'member', 'active', ?)"
   )
     .bind(
       "usr_logo_member",
@@ -133,7 +133,7 @@ beforeAll(async () => {
   memberCookie = await signIn("usr_logo_member");
   // Logo changes are limited per person; the limit test uses up the first administrator's.
   await env.DB.prepare(
-    "INSERT INTO users (id, name, role, status) VALUES ('usr_logo_admin_2', 'Second Logo Admin', 'admin', 'active')"
+    "INSERT INTO users (email, id, name, role, status) VALUES ('usr_logo_admin_2@example.test', 'usr_logo_admin_2', 'Second Logo Admin', 'admin', 'active')"
   ).run();
   secondAdminCookie = await signIn("usr_logo_admin_2");
 });

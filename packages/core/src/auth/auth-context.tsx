@@ -364,7 +364,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value: AuthContextValue = {
     needsBootstrap: state.data?.needsBootstrap ?? false,
-    setupMailDomains: state.data?.setupMailDomains ?? [],
+    setupDomains: state.data?.setupDomains ?? [],
     authenticated: state.data?.authenticated ?? false,
     sessionVersion: state.data?.sessionVersion ?? null,
     user: state.data?.user ?? null,

@@ -1,10 +1,11 @@
-import { createDb, normalizeMailboxAddress } from "@open-workspace/core/module";
-import { mailboxes, users } from "@open-workspace/core/schema";
-import { isAliasTarget } from "@open-workspace/core/shared";
-import type { MailboxDelivery } from "@open-workspace/core/shared";
+import { createDb, normalizeAddress } from "@open-workspace/core/module";
+import { users } from "@open-workspace/core/schema";
 import { and, eq, inArray, or } from "drizzle-orm";
 
+import { isAliasTarget } from "../../shared/addresses";
+import type { MailboxDelivery } from "../../shared/addresses";
 import { headerValues } from "../../shared/mail-headers";
+import { mailboxes } from "../db/schema";
 import { parseInboundAuthentication } from "./auth-headers";
 import { rawFromAddress, rawHeaderText } from "./inbound";
 import { screenSender } from "./workspace-safety";
@@ -93,7 +94,7 @@ export type InboundRoute =
  * rejects it. One query, plus one for an alias's mailbox.
  */
 export async function resolveInboundRoute(db: D1Database, address: string) {
-  const recipient = normalizeMailboxAddress(address);
+  const recipient = normalizeAddress(address);
   const at = recipient.lastIndexOf("@");
   const localPart = recipient.slice(0, at);
   const domain = recipient.slice(at + 1);
@@ -213,7 +214,7 @@ export async function forwardInbound(input: {
   archive: () => Promise<void>;
 }) {
   const { env, message, raw } = input;
-  const recipient = normalizeMailboxAddress(message.to);
+  const recipient = normalizeAddress(message.to);
   const refusal = await forwardRefusal(env.DB, message, raw);
 
   if (refusal?.bounce) {
@@ -230,10 +231,10 @@ export async function forwardInbound(input: {
     return;
   }
 
-  const sender = normalizeMailboxAddress(message.from);
+  const sender = normalizeAddress(message.from);
 
   const destinations = input.forwardTo.filter(
-    (destination) => normalizeMailboxAddress(destination) !== sender
+    (destination) => normalizeAddress(destination) !== sender
   );
 
   if (!destinations.length) {

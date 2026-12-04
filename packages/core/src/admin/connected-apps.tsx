@@ -144,7 +144,7 @@ export function ConnectedApps() {
                 Allow apps to register themselves
               </span>
               <span className="text-muted-foreground mt-0.5 block text-xs leading-5 text-pretty">
-                AI agents, editors and mail apps connect by registering
+                AI agents, editors and other apps connect by registering
                 themselves, then each person approves what they get. When this
                 is off, new ones can't connect; apps already connected keep
                 working until you turn them off below.
@@ -312,7 +312,7 @@ export function ConnectedApps() {
           ) : (
             <div className={adminPanelClass}>
               <AdminListEmpty Icon={Bot} title="No apps have connected yet">
-                When anyone in the workspace connects an AI agent or a mail app
+                When anyone in the workspace connects an AI agent or another app
                 to their account, it shows up here. Each person manages their
                 own under Settings → Connected apps.
               </AdminListEmpty>

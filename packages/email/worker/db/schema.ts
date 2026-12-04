@@ -1,4 +1,4 @@
-import { mailboxes, oidcGrants, users } from "@open-workspace/core/schema";
+import { oidcGrants, teams, users } from "@open-workspace/core/schema";
 import { sql } from "drizzle-orm";
 import {
   check,
@@ -7,13 +7,121 @@ import {
   integer,
   primaryKey,
   sqliteTable,
+  sqliteView,
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 
+import { listPostingPolicies, mailboxDeliveries } from "../../shared/addresses";
 import type { RichImage } from "../../shared/rich-content";
 
 /** D1 tables of the mail module; core's tables are in @open-workspace/core. */
+
+/**
+ * Addresses: a person's (their primary one is the address they sign in
+ * with) or a team's, each with how it delivers.
+ */
+export const mailboxes = sqliteTable(
+  "mailboxes",
+  {
+    id: text("id").primaryKey(),
+    localPart: text("local_part").notNull(),
+    /** One of `domains` in alchemy.run.ts, lowercase; checked in code, not by a foreign key. */
+    domain: text("domain").notNull(),
+    displayName: text("display_name").notNull(),
+    ownerUserId: text("owner_user_id").references(() => users.id, {
+      onDelete: "restrict",
+    }),
+    /** The team whose members share this mailbox; null for personal mailboxes. */
+    teamId: text("team_id").references(() => teams.id, {
+      onDelete: "restrict",
+    }),
+    /**
+     * An address with its own mailbox (inbox); for a team, a mailing list
+     * that copies each message into every member's own mailbox (list); an
+     * alias that delivers into `aliasOf`; or a forward to `forwardTo`.
+     * Only an inbox can be primary or a catch-all (admin/mailbox-routes.ts).
+     */
+    delivery: text("delivery", { enum: mailboxDeliveries })
+      .notNull()
+      .default("inbox"),
+    /**
+     * The inbox or list an alias delivers into, of the same owner or team.
+     * Deleting a mailbox deletes its aliases first, each as an address of its
+     * own, so nothing relies on a cascade (restrict catches a missed one).
+     */
+    aliasOf: text("alias_of").references(
+      () => {
+        // Typed, so the table's type doesn't depend on itself.
+        const target: AnySQLiteColumn = mailboxes.id;
+
+        return target;
+      },
+      { onDelete: "restrict" }
+    ),
+    /** A forward's outside addresses, each an Email Routing destination. */
+    forwardTo: text("forward_to", { mode: "json" }).$type<string[]>(),
+    /** Gets mail for addresses on its domain that nothing else takes. */
+    catchAll: integer("catch_all", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    /** Who may write to a mailing list; unused for inboxes. */
+    listPosting: text("list_posting", { enum: listPostingPolicies })
+      .notNull()
+      .default("workspace"),
+    isPrimary: integer("is_primary", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    uniqueIndex("mailboxes_address_unique").on(table.domain, table.localPart),
+    uniqueIndex("mailboxes_owner_primary_unique")
+      .on(table.ownerUserId)
+      .where(sql`${table.isPrimary} = 1`),
+    index("mailboxes_owner_idx").on(table.ownerUserId),
+    index("mailboxes_team_idx").on(table.teamId),
+    index("mailboxes_alias_of_idx").on(table.aliasOf),
+    uniqueIndex("mailboxes_catch_all_unique")
+      .on(table.domain)
+      .where(sql`${table.catchAll} = 1`),
+    check(
+      "mailboxes_primary_owner_check",
+      sql`${table.isPrimary} = 0 OR ${table.ownerUserId} IS NOT NULL`
+    ),
+  ]
+);
+
+/**
+ * Who may open each mailbox: the owner of a personal mailbox, or the members
+ * of the team a shared inbox belongs to. Mailing lists, aliases and forwards
+ * are never opened; their mail lands in other mailboxes. Derived, never written.
+ */
+export const mailboxAccess = sqliteView("mailbox_access", {
+  mailboxId: text("mailbox_id").notNull(),
+  userId: text("user_id").notNull(),
+  canSend: integer("can_send", { mode: "boolean" }).notNull(),
+}).as(sql`
+  SELECT id AS mailbox_id, owner_user_id AS user_id, 1 AS can_send
+  FROM mailboxes
+  WHERE owner_user_id IS NOT NULL AND delivery = 'inbox'
+  UNION ALL
+  SELECT mailboxes.id, team_membership.user_id,
+    team_membership.permissions IS NULL
+      OR 'send_mail' IN (SELECT value FROM json_each(team_membership.permissions))
+  FROM mailboxes
+  INNER JOIN team_membership ON team_membership.team_id = mailboxes.team_id
+  WHERE mailboxes.delivery = 'inbox'
+`);
 
 export const mailboxNotificationPreferences = sqliteTable(
   "mailbox_notification_preferences",

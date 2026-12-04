@@ -13,7 +13,6 @@ import {
   Switch,
   queryErrorBlocksContent,
   responseJson,
-  useAddressSection,
   useDelayedPending,
 } from "@open-workspace/core/ui";
 import type { SuccessfulResponse } from "@open-workspace/core/ui";
@@ -27,6 +26,7 @@ import { z } from "zod";
 
 import { autoReplyAudiences } from "../../shared/mail";
 import type { AutoReplyAudience } from "../../shared/mail";
+import { useAddressSection } from "../admin/address-sections";
 import { mailApi } from "../lib/mail-api";
 import { RichContentEditor } from "./rich-content-editor";
 import type { RichContentEditorHandle } from "./rich-content-editor";

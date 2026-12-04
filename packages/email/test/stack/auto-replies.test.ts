@@ -262,7 +262,7 @@ beforeAll(async () => {
       name: "Support",
       slug: "support",
       description: null,
-      members: [{ userId: adminId, canSend: true }],
+      members: [{ userId: adminId, permissions: ["send_mail"] }],
     },
   });
 

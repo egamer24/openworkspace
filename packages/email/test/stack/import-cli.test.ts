@@ -86,7 +86,7 @@ describe("import CLI", () => {
       await Bun.write(
         join(snapshot, "core.json"),
         JSON.stringify({
-          version: 4,
+          version: 5,
           people: [],
           teams: [
             {
@@ -98,7 +98,7 @@ describe("import CLI", () => {
               members: [],
             },
           ],
-          addresses: [],
+          modules: {},
           ssoApps: { oidc: [], saml: [] },
           webhooks: [],
           branding: { name: null, logo: null },

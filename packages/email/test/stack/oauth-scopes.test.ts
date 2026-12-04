@@ -326,6 +326,36 @@ describe("OAuth scopes", () => {
     await refused.body?.cancel();
   });
 
+  it("let people.read see the addresses, as it sees the people, and change none", async () => {
+    const { accessToken } = await mcpAccessToken(adminCookie, {
+      scope: "people.read",
+    });
+
+    const listed = await api(accessToken, "/api/admin/mailboxes");
+
+    expect(listed.status).toBe(200);
+
+    const { mailboxes } = await readJson(
+      listed,
+      z.looseObject({ mailboxes: z.array(z.looseObject({ id: z.string() })) })
+    );
+
+    expect(mailboxes.length).toBeGreaterThan(0);
+
+    const created = await api(accessToken, "/api/admin/mailboxes", {
+      method: "POST",
+      json: {
+        address: "readonly@example.test",
+        displayName: "Read only",
+        ownerUserId: null,
+        teamId: null,
+      },
+    });
+
+    expect(created.status).toBe(403);
+    await created.body?.cancel();
+  });
+
   it("show on consent what the person may not grant, and leave it out", async () => {
     const { requestId } = await startConsent(memberCookie, {
       scope: "mail.read admin.people admin.access offline_access",

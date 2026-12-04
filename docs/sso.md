@@ -111,7 +111,7 @@ Effect.gen(function* () {
   });
   const workspace = yield* OpenWorkspace({
     hostname: "mail.acme.com",
-    mailDomains: ["acme.com"],
+    domains: ["acme.com"],
     modules: [Email()],
     apps: [grafana],
   });
@@ -159,7 +159,7 @@ Effect.gen(function* () {
   });
   const workspace = yield* OpenWorkspace({
     hostname: "mail.acme.com",
-    mailDomains: ["acme.com"],
+    domains: ["acme.com"],
     apps: [access],
   });
   yield* Cloudflare.Access.IdentityProvider("WorkspaceLogin", {

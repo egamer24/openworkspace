@@ -7,10 +7,17 @@ import { Hono } from "hono";
 
 import { EMAIL_MODULE, emailQueueRoles, JMAP_PATH } from "../shared/module";
 import type { EmailQueueRole } from "../shared/module";
-import { emailPermissions, mailOauthScopes } from "../shared/permissions";
+import {
+  emailPermissions,
+  emailTeamPermissions,
+  mailOauthScopes,
+} from "../shared/permissions";
 import { EMAIL_WEBHOOK_SOURCE, emailWebhookEvents } from "../shared/webhooks";
+import { addressEventHandlers, addressHooks } from "./admin/address-hooks";
 import { blockedSenderAdminRoutes } from "./admin/blocked-sender-routes";
-import { forgetBackupHashes, mailBackup } from "./backups/mail-backup";
+import { mailboxAdminRoutes } from "./admin/mailbox-routes";
+import { addressBackup } from "./backups/address-backup";
+import { mailBackup } from "./backups/mail-backup";
 import { jmapRoutes } from "./jmap/routes";
 import { runArchiveTick } from "./mail/archive";
 import { mailArchiveRoutes } from "./mail/archive-routes";
@@ -18,15 +25,11 @@ import { mailBootstrap } from "./mail/bootstrap";
 import { consumeDeliveryEvents } from "./mail/delivery-events";
 import { demoRoutes } from "./mail/demo-routes";
 import { mailDownloadRoutes } from "./mail/downloads";
-import {
-  addForwardDestinations,
-  forwardDestinationRoutes,
-} from "./mail/forward-destinations";
+import { forwardDestinationRoutes } from "./mail/forward-destinations";
 import { mailImportRoutes } from "./mail/import-routes";
-import { deleteMailboxStorage } from "./mail/mailbox-deletion";
+import { mailboxResource } from "./mail/mailbox-resource";
 import { emailMcpEvents } from "./mail/mcp-events";
 import { consumeOfficePreviews } from "./mail/office-preview-queue";
-import { erasePersonMail } from "./mail/person-erasure";
 import {
   consumePushNotifications,
   deleteUserJmapPushSubscriptions,
@@ -35,6 +38,7 @@ import {
 import { receiveEmail } from "./mail/receive";
 import { mailRemoteRoutes } from "./mail/remote-routes";
 import { mailRoutes } from "./mail/routes";
+import { reportUnlistedMailboxDomains } from "./mail/unlisted-domains";
 import { emailWebhookData } from "./mail/webhook-source";
 import { seedEmailDemo } from "./mailbox/demo-seed";
 
@@ -47,7 +51,8 @@ export const mailAccountApi = new Hono<AppEnv>()
   .route("/mail/forward-destinations", forwardDestinationRoutes)
   .route("/mail/archive", mailArchiveRoutes)
   .route("/mail", mailRoutes)
-  .route("/admin", blockedSenderAdminRoutes);
+  .route("/admin", blockedSenderAdminRoutes)
+  .route("/admin", mailboxAdminRoutes);
 
 const mailPublicRoutes = new Hono<AppEnv>()
   .route("/", jmapRoutes)
@@ -73,13 +78,18 @@ export function email() {
     accountApi: mailAccountApi,
     bootstrap: mailBootstrap,
     permissions: emailPermissions,
+    teamPermissions: emailTeamPermissions,
     oauthScopes: mailOauthScopes,
     routes: mailPublicRoutes,
     // Mail apps get tokens for JMAP alone (jmap/routes.ts checks them).
     protectedResources: [
       { path: JMAP_PATH, name: "OpenWorkspace mail (JMAP)" },
     ],
-    email: (message, env) => receiveEmail(message, env),
+    email: (message, env, ctx) => {
+      ctx.waitUntil(reportUnlistedMailboxDomains(env.DB));
+
+      return receiveEmail(message, env);
+    },
     queues: {
       [emailQueueRoles.officePreviews]: (batch, env) =>
         consumeOfficePreviews(batch, env),
@@ -89,23 +99,20 @@ export function email() {
         consumeDeliveryEvents(batch, env),
     } satisfies Record<EmailQueueRole, QueueConsumer>,
     // Hourly: the mail archive's retries (a no-op without its bucket).
-    scheduled: (controller, env) =>
-      runArchiveTick(env, new Date(controller.scheduledTime)),
+    scheduled: async (controller, env) => {
+      await reportUnlistedMailboxDomains(env.DB);
+      await runArchiveTick(env, new Date(controller.scheduledTime));
+    },
     mcpTools: () =>
       import("./mcp/tools").then((tools) => tools.registerMailTools),
+    resources: { mailbox: mailboxResource },
     webhookEvents: emailWebhookEvents,
     mcpEvents: emailMcpEvents,
     webhookSources: { [EMAIL_WEBHOOK_SOURCE]: emailWebhookData },
-    backup: mailBackup,
+    backup: { ...mailBackup, workspace: addressBackup },
+    on: addressEventHandlers,
     hooks: {
-      mailboxSaved: async (env, mailboxId) => {
-        await Promise.all([
-          addForwardDestinations(env, mailboxId),
-          forgetBackupHashes(env, mailboxId),
-        ]);
-      },
-      mailboxDeleted: deleteMailboxStorage,
-      personErased: erasePersonMail,
+      ...addressHooks,
       sessionsRevoked: deleteUserJmapPushSubscriptions,
       seedDemo: (env) => seedEmailDemo(env),
     },

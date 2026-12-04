@@ -1,9 +1,9 @@
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 
 import { z } from "zod";
 
 import { required } from "../../shared/invariant.ts";
-import { env, useFreshWorkspace, worker } from "../../testing/client.ts";
+import { env, hooks, useFreshWorkspace, worker } from "../../testing/client.ts";
 
 // D1 binds at most 100 values a statement; these lists are longer.
 useFreshWorkspace();
@@ -57,7 +57,12 @@ async function count(query: string, ...values: string[]) {
   ).n;
 }
 
+// A module that lets members `post` and `edit`, so taking them away is a change.
+afterAll(() => hooks.call("modules.recordPeopleHooks", false));
+
 beforeAll(async () => {
+  await hooks.call("modules.recordPeopleHooks", true);
+
   const bootstrap = await worker.fetch(
     new Request(`${origin}/api/auth/mock/bootstrap`, {
       method: "POST",
@@ -81,7 +86,7 @@ beforeAll(async () => {
   await env.DB.batch([
     ...people.map((id) =>
       env.DB.prepare(
-        "INSERT INTO users (id, name, status) VALUES (?, 'Many', 'active')"
+        "INSERT INTO users (email, id, name, status) VALUES (?1 || '@example.test', ?1, 'Many', 'active')"
       ).bind(id)
     ),
     ...teamIds.map((id) =>
@@ -100,7 +105,7 @@ describe("a team with more people than a statement binds", () => {
         name: "Many",
         slug: "many",
         description: null,
-        members: people.map((userId) => ({ userId, canSend: true })),
+        members: people.map((userId) => ({ userId })),
       },
     });
 
@@ -123,13 +128,13 @@ describe("a team with more people than a statement binds", () => {
       method: "PATCH",
       json: {
         members: {
-          added: people.map((userId) => ({ userId, canSend: false })),
+          added: people.map((userId) => ({ userId, permissions: [] })),
         },
       },
     });
     expect(
       await count(
-        "SELECT count(*) AS n FROM team_members WHERE team_id = ? AND can_send = 0",
+        "SELECT count(*) AS n FROM team_members WHERE team_id = ? AND permissions = '[]'",
         added
       )
     ).toBe(people.length);
@@ -164,7 +169,7 @@ describe("a team of more people than one request names", () => {
     await env.DB.batch([
       ...crowd.map((id) =>
         env.DB.prepare(
-          "INSERT INTO users (id, name, status) VALUES (?, 'Crowd', 'active')"
+          "INSERT INTO users (email, id, name, status) VALUES (?1 || '@example.test', ?1, 'Crowd', 'active')"
         ).bind(id)
       ),
       env.DB.prepare(
@@ -172,7 +177,7 @@ describe("a team of more people than one request names", () => {
       ).bind(teamId, adminId),
       ...crowd.map((id) =>
         env.DB.prepare(
-          "INSERT INTO team_members (team_id, user_id, can_send) VALUES (?, ?, 1)"
+          "INSERT INTO team_members (team_id, user_id) VALUES (?, ?)"
         ).bind(teamId, id)
       ),
     ]);

@@ -50,7 +50,7 @@ describe("bun create @open-workspace", () => {
         "--yes",
         "--account",
         "Acme",
-        "--mail-domains",
+        "--domains",
         "acme.org,acme.com",
       ],
       [],
@@ -64,7 +64,7 @@ describe("bun create @open-workspace", () => {
 
     expect(alchemyRun).toContain('Alchemy.Stack(\n  "ow-acme-workspace"');
     expect(alchemyRun).toContain('hostname: "workspace.acme.org"');
-    expect(alchemyRun).toContain('mailDomains: ["acme.org","acme.com"]');
+    expect(alchemyRun).toContain('domains: ["acme.org","acme.com"]');
     expect(alchemyRun).toContain('provider: "cloudflare"');
     expect(read(run.cwd, ".env")).not.toContain("ALCHEMY_PROFILE");
     expect(read(run.cwd, "README.md")).toContain(
@@ -165,7 +165,7 @@ describe("bun create @open-workspace", () => {
       const run = await create(
         [
           "acme-workspace",
-          "--mail-domains",
+          "--domains",
           "acme.com",
           "--hostname",
           "workspace.acme.com",
@@ -229,7 +229,7 @@ describe("bun create @open-workspace", () => {
     const run = await create(
       [
         "acme-workspace",
-        "--mail-domains",
+        "--domains",
         "acme.com",
         "--hostname",
         "workspace.acme.com",
@@ -348,7 +348,7 @@ describe("bun create @open-workspace", () => {
         "acme-workspace",
         "--account",
         LABS.id,
-        "--mail-domains",
+        "--domains",
         "acme.com",
         "--ai",
         "none",
@@ -378,7 +378,7 @@ describe("bun create @open-workspace", () => {
     });
 
     const run = await create(
-      ["acme-workspace", "--yes", "--mail-domains", "acme.com"],
+      ["acme-workspace", "--yes", "--domains", "acme.com"],
       [],
       state
     );
@@ -395,7 +395,7 @@ describe("bun create @open-workspace", () => {
         "--yes",
         "--account",
         ACME.id,
-        "--mail-domains",
+        "--domains",
         "acme.com",
       ],
       [],
@@ -445,7 +445,7 @@ describe("bun create @open-workspace", () => {
       [
         "acme-workspace",
         "--yes",
-        "--mail-domains",
+        "--domains",
         "acme.com",
         "--hostname",
         "mail.acme.org",
@@ -479,7 +479,7 @@ describe("bun create @open-workspace", () => {
         [
           "acme-workspace",
           "--yes",
-          "--mail-domains",
+          "--domains",
           "acme.com",
           "--ai",
           "openai",
@@ -505,7 +505,7 @@ describe("bun create @open-workspace", () => {
       [
         "acme-workspace",
         "--yes",
-        "--mail-domains",
+        "--domains",
         "acme.com",
         "--hostname",
         "mail.example.com",
@@ -520,7 +520,7 @@ describe("bun create @open-workspace", () => {
     );
 
     const domains = await create(
-      ["acme-workspace", "--yes", "--mail-domains", "acme.com,example.com"],
+      ["acme-workspace", "--yes", "--domains", "acme.com,example.com"],
       [],
       state
     );
@@ -539,7 +539,7 @@ describe("bun create @open-workspace", () => {
     });
 
     const run = await create(
-      ["acme-workspace", "--yes", "--mail-domains", "acme.com"],
+      ["acme-workspace", "--yes", "--domains", "acme.com"],
       [],
       state
     );
@@ -560,7 +560,7 @@ describe("bun create @open-workspace", () => {
     });
 
     const run = await create(
-      ["acme-workspace", "--yes", "--mail-domains", "acme.com"],
+      ["acme-workspace", "--yes", "--domains", "acme.com"],
       [],
       state,
       {
@@ -612,7 +612,7 @@ describe("the generated project", () => {
       [
         "acme-workspace",
         "--yes",
-        "--mail-domains",
+        "--domains",
         "acme.com,acme.org",
         "--ai",
         "anthropic",
@@ -678,7 +678,7 @@ describe("the generated project", () => {
     // The deploy prints the stack's result: only the URL, not every endpoint.
     expect(source).toContain("return workspace.url;");
     expect(source).toContain('hostname: "workspace.acme.com"');
-    expect(source).toContain('mailDomains: ["acme.com","acme.org"]');
+    expect(source).toContain('domains: ["acme.com","acme.org"]');
     expect(source).toContain('apiKeyEnv: "ANTHROPIC_API_KEY"');
     expect(source).toContain("state: Cloudflare.state()");
 

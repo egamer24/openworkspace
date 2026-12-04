@@ -2,14 +2,12 @@ import {
   backupObject,
   createDb,
   restoredReaderIds,
-  mailboxAddressSql,
 } from "@open-workspace/core/module";
 import type {
   BackupSnapshot,
   Database,
   ModuleBackup,
 } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 
@@ -25,6 +23,8 @@ import {
   MAX_IMPORT_MESSAGE_BYTES,
 } from "../../shared/mail-import";
 import { IMPORT_MAIL_SCOPE } from "../../shared/permissions";
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import {
   importCopyKey,
   importedEmailId,

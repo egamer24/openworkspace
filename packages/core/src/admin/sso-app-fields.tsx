@@ -419,9 +419,9 @@ export function OidcScopesField({
         <div className="bg-surface-sunken/50 ring-border mt-3 rounded-xl p-3.5 ring-1">
           <p className="text-xs font-semibold">Workspace access</p>
           <p className="text-muted-foreground mt-0.5 text-xs leading-5 text-pretty">
-            For apps that work with mail or the workspace for the person, never
-            beyond what that person may do themselves. People always approve it
-            on the consent screen.
+            For apps that work with the workspace for the person, never beyond
+            what that person may do themselves. People always approve it on the
+            consent screen.
             {admin ? null : " Only administrators can allow it."}
           </p>
           <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
@@ -573,7 +573,7 @@ export function OidcAdvancedFields({
           description={
             <>
               People go straight back to the app instead of approving what it
-              can see. Use for apps your organization runs. Mail access is
+              can see. Use for apps your organization runs. Workspace access is
               always shown to people for approval.
               {!admin && !input.trusted
                 ? " Only administrators can turn this on."

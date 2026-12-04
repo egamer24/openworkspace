@@ -20,7 +20,10 @@ import {
   describePlan,
   directorySchema,
   planDirectory,
-  workspaceStateSchema,
+  adminMailboxesSchema,
+  adminStateSchema,
+  SEND_MAIL,
+  workspaceState,
 } from "./plan.ts";
 import type { Action, Directory, Plan, WorkspaceState } from "./plan.ts";
 
@@ -69,6 +72,8 @@ type ApplyContext = {
   workspace: Workspace;
   userIds: Map<string, string>;
   failedTeams: Set<string>;
+  /** Every team permission there is, for the members the plan adds. */
+  teamPermissions: readonly string[];
   aliasTargets?: Map<string, WorkspaceState["mailboxes"][number]>;
   invites?: ReturnType<typeof invitationFile>;
 };
@@ -95,17 +100,36 @@ function memberSlices<T>(members: T[]) {
   return slices;
 }
 
-/** Resolve the planned memberships after invitations have supplied their user IDs. */
+/** The workspace's people, teams and addresses, as the plan reads them. */
+async function loadWorkspaceState(workspace: Workspace) {
+  const [admin, addresses] = await Promise.all([
+    workspace.json("/api/admin/state", adminStateSchema),
+    workspace.json("/api/admin/mailboxes", adminMailboxesSchema),
+  ]);
+
+  return workspaceState(admin, addresses);
+}
+
+/**
+ * Resolve the planned memberships after invitations have supplied their
+ * user IDs: a member who may send holds every team permission, one who may
+ * only read every one but sending.
+ */
 function teamMembers(
   action: Extract<Action, { memberEmails: string[] }>,
-  userIds: Map<string, string>
+  userIds: Map<string, string>,
+  teamPermissions: readonly string[]
 ) {
+  const permissions = action.canSend
+    ? [...teamPermissions]
+    : teamPermissions.filter((permission) => permission !== SEND_MAIL);
+
   return action.memberEmails.map((email) => {
     const userId = userIds.get(email);
 
     if (!userId) throw new Error(`Team member ${email} was not imported`);
 
-    return { userId, canSend: action.canSend };
+    return { userId, permissions };
   });
 }
 
@@ -117,7 +141,7 @@ function teamMembers(
 async function addTeamMembers(
   workspace: Workspace,
   teamId: string,
-  slices: { userId: string; canSend: boolean }[][]
+  slices: { userId: string; permissions: string[] }[][]
 ) {
   for (const added of slices) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- one request at a time adds a big group's members in order, each within the API's limit
@@ -135,11 +159,9 @@ async function addTeamMembers(
  * still invited (their invitation was saved, its answer lost), else null.
  */
 async function savedInvitationLink(workspace: Workspace, email: string) {
-  const state = await workspace.json("/api/admin/state", workspaceStateSchema);
+  const state = await loadWorkspaceState(workspace);
 
-  const person = state.users.find(
-    (user) => user.personalEmail?.toLowerCase() === email
-  );
+  const person = state.users.find((user) => user.email.toLowerCase() === email);
 
   if (person?.status !== "invited") return null;
 
@@ -216,10 +238,7 @@ async function applyAction(action: Action, context: ApplyContext) {
 
     case "alias": {
       if (!context.aliasTargets) {
-        const state = await workspace.json(
-          "/api/admin/state",
-          workspaceStateSchema
-        );
+        const state = await loadWorkspaceState(workspace);
 
         context.aliasTargets = mailboxesByAddress(state.mailboxes);
       }
@@ -252,7 +271,10 @@ async function applyAction(action: Action, context: ApplyContext) {
     }
 
     case "team": {
-      const slices = memberSlices(teamMembers(action, userIds));
+      const slices = memberSlices(
+        teamMembers(action, userIds, context.teamPermissions)
+      );
+
       const [first = [], ...rest] = slices;
 
       let teamId: string;
@@ -278,10 +300,7 @@ async function applyAction(action: Action, context: ApplyContext) {
         }
 
         // Only our reproducible ID proves that a lost response created this team.
-        const state = await workspace.json(
-          "/api/admin/state",
-          workspaceStateSchema
-        );
+        const state = await loadWorkspaceState(workspace);
 
         if (!state.teams.some((team) => team.id === action.teamId)) throw error;
         teamId = action.teamId;
@@ -300,7 +319,7 @@ async function applyAction(action: Action, context: ApplyContext) {
       await addTeamMembers(
         workspace,
         action.teamId,
-        memberSlices(teamMembers(action, userIds))
+        memberSlices(teamMembers(action, userIds, context.teamPermissions))
       );
       break;
     }
@@ -339,11 +358,10 @@ async function applyPlan(
   const context: ApplyContext = {
     workspace,
     userIds: new Map(
-      state.users.flatMap((user) =>
-        user.personalEmail ? [[user.personalEmail.toLowerCase(), user.id]] : []
-      )
+      state.users.map((user) => [user.email.toLowerCase(), user.id])
     ),
     failedTeams: new Set(),
+    teamPermissions: state.teamPermissions,
     aliasTargets: mailboxesByAddress(state.mailboxes),
     invites,
   };
@@ -476,7 +494,7 @@ export async function peopleCommand(args: string[], deps: CliDeps) {
 
   const workspace = await connect(values, DIRECTORY_SCOPES, deps);
 
-  const state = await workspace.json("/api/admin/state", workspaceStateSchema);
+  const state = await loadWorkspaceState(workspace);
 
   return importDirectory(directory, workspace, state, values, log);
 }

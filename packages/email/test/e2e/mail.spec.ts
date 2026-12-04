@@ -269,8 +269,7 @@ test("renders only meaningful sanitized HTML without loading remote images", asy
       separateHtmlRequested = true;
     }
   });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  // Before the demo opens: the list may load a conversation right away.
   await page.route("**/api/mail/conversations/*", async (route) => {
     const response = await route.fetch();
 
@@ -289,6 +288,8 @@ test("renders only meaningful sanitized HTML without loading remote images", asy
 
     await route.fulfill({ response, json: body });
   });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
   await page.evaluate(() => {
     document.body.dataset.plainFallbackSeen = "no";
 
@@ -2799,8 +2800,7 @@ test("keeps the composer open until its attachment can be saved in Drafts", asyn
 test("prints the displayed rich text of a sent message with translation off", async ({
   page,
 }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Open seeded local demo" }).click();
+  // Before the demo opens: the list may load this conversation right away.
   await page.route(
     "**/api/mail/conversations/conv_demo_launch?*",
     async (route) => {
@@ -2820,6 +2820,8 @@ test("prints the displayed rich text of a sent message with translation off", as
       await route.fulfill({ response, json: body });
     }
   );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open seeded local demo" }).click();
   await page
     .getByRole("button", { name: "Open The craft behind fast software" })
     .click();

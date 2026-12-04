@@ -1,13 +1,20 @@
 import type { AdminUser } from "@open-workspace/core/ui";
-import { Button, responseJson, useConfirm } from "@open-workspace/core/ui";
+import {
+  AdminPanelBody,
+  AdminPanelHeader,
+  adminPanelClass,
+  Button,
+  responseJson,
+  useConfirm,
+} from "@open-workspace/core/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Trash2 } from "lucide-react";
+import { LoaderCircle, NotebookPen, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { notesApi } from "./api";
 
 /**
- * Notes' section in a person's card under Administration → People: how
+ * Notes' panel below a person's card under Administration → People: how
  * many notes they wrote, and deleting them. It saves on its own, through
  * routes guarded with "manage_people".
  */
@@ -43,9 +50,13 @@ export function PersonNotes({ user }: { user: AdminUser }) {
   const notes = written.data?.count ?? 0;
 
   return (
-    <section aria-label="Notes" className="space-y-2">
-      <p className="text-foreground/85 text-[0.8125rem] font-semibold">Notes</p>
-      <div className="bg-surface-sunken/50 ring-border flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 ring-1">
+    <section aria-label="Notes" className={adminPanelClass}>
+      <AdminPanelHeader
+        Icon={NotebookPen}
+        title="Notes"
+        description="What this person wrote."
+      />
+      <AdminPanelBody className="flex items-center justify-between gap-3">
         <p className="text-muted-foreground text-xs">
           {written.isPending
             ? "Counting notes…"
@@ -80,7 +91,7 @@ export function PersonNotes({ user }: { user: AdminUser }) {
             Delete their notes
           </Button>
         ) : null}
-      </div>
+      </AdminPanelBody>
       {dialog}
     </section>
   );

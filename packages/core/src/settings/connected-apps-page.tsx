@@ -267,7 +267,7 @@ export function ConnectedAppsSettings() {
             </ul>
           ) : (
             <AdminListEmpty Icon={Plug} title="No apps connected">
-              When you let an AI agent, an editor or a mail app use your
+              When you let an AI agent, an editor or another app use your
               account, it shows up here, and you can disconnect it at any time.
               <Link
                 to="/settings/mcp"

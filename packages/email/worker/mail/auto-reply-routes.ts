@@ -1,12 +1,10 @@
 import {
   apiError,
   createDb,
-  mailboxAddressSql,
   oauthScope,
   zValidator,
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { and, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -17,6 +15,8 @@ import {
   MAIL_READ_SCOPE,
   MAIL_SEND_SCOPE,
 } from "../../shared/permissions";
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 import type { AutoReplyMessage, AutoReplySettings } from "../mailbox/schema";
 import {

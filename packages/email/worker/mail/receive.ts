@@ -1,4 +1,4 @@
-import { normalizeMailboxAddress } from "@open-workspace/core/module";
+import { normalizeAddress } from "@open-workspace/core/module";
 
 import { mailboxStub } from "../mailbox";
 import { receiveArchived } from "./archive";
@@ -98,7 +98,7 @@ async function deliverInto(input: {
  */
 export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
   const receivedAt = Date.now();
-  const recipient = normalizeMailboxAddress(message.to);
+  const recipient = normalizeAddress(message.to);
   const route = await resolveInboundRoute(env.DB, recipient);
 
   if (!route) {

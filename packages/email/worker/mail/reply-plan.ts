@@ -1,7 +1,4 @@
-import {
-  normalizeEmail,
-  normalizeMailboxAddress,
-} from "@open-workspace/core/module";
+import { normalizeEmail, normalizeAddress } from "@open-workspace/core/module";
 
 import type { ReplyAction, ReplyPlan } from "../../shared/mail";
 import type { MailAddress } from "../mailbox/model";
@@ -23,7 +20,7 @@ function ownMailboxAddress(
   own: ReadonlySet<string>,
   deliveredTo: string | null = null
 ) {
-  const normalized = normalizeMailboxAddress(address);
+  const normalized = normalizeAddress(address);
 
   if (own.has(normalized) || normalized === deliveredTo) return normalized;
   const at = normalized.lastIndexOf("@");
@@ -91,15 +88,13 @@ export function buildReplyPlan(
   ownAddresses: readonly string[],
   email: ReplySource
 ) {
-  const own = new Set(
-    ownAddresses.map((address) => normalizeMailboxAddress(address))
-  );
+  const own = new Set(ownAddresses.map((address) => normalizeAddress(address)));
 
   // A catch-all owns the exact delivery address for this reply. A list's
   // envelope can instead be the address everyone should reply to.
   const deliveredTo =
     email.direction === "incoming" && !email.listId && email.envelopeTo
-      ? normalizeMailboxAddress(email.envelopeTo)
+      ? normalizeAddress(email.envelopeTo)
       : null;
 
   const isOwn = (address: string) =>
@@ -236,7 +231,7 @@ export function replyAlias<Alias extends { address: string }>(
 
   const own = new Set(
     [mailboxAddress, ...aliases.map((alias) => alias.address)].map(
-      normalizeMailboxAddress
+      normalizeAddress
     )
   );
 

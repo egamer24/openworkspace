@@ -48,7 +48,7 @@
 });
 <span class="k">const</span> workspace = <span class="k">yield*</span> <span class="f">OpenWorkspace</span>({
   hostname: <span class="s">"mail.acme.com"</span>,
-  mailDomains: [<span class="s">"acme.com"</span>],
+  domains: [<span class="s">"acme.com"</span>],
   apps: [access, wiki],
   webhooks: [onboarding],
   modules: [<span class="f">Email</span>()],

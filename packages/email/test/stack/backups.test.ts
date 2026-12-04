@@ -175,7 +175,7 @@ beforeAll(async () => {
       name: "Kiln",
       slug: "kiln",
       description: null,
-      members: [{ userId: adaId, canSend: true }],
+      members: [{ userId: adaId, permissions: ["send_mail"] }],
     })
   );
 
@@ -555,7 +555,8 @@ describe("backups", () => {
     };
 
     const log = await restore("state");
-    expect(log).toContain("people 1, teams 1, addresses 4");
+    // The person's primary address comes back with them, not among these.
+    expect(log).toContain("people 1, teams 1, addresses 3");
     expect(log).toContain(
       'OIDC app "Reports" is disabled. Rotate its client secret'
     );

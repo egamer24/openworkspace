@@ -15,7 +15,7 @@ export const DEMO_DOMAIN = "demo.example";
 
 /**
  * The seed files with `{{domain}}` replaced by the stack's primary mail
- * domain (the first in `mailDomains`), written under the package's
+ * domain (the first in `domains`), written under the package's
  * `.alchemy/seed`, so the SQL never restates it and every seeded address is
  * on a configured domain.
  */
@@ -61,14 +61,14 @@ export function devWorkspaceStack(props: {
     { providers: providers(), state: Alchemy.localState() },
     Effect.gen(function* () {
       const mockAuth = process.env.ALLOW_MOCK_AUTH === "true";
-      const mailDomains: [string, ...string[]] = [DEMO_DOMAIN];
+      const domains: [string, ...string[]] = [DEMO_DOMAIN];
       const port = Number(process.env.PORT ?? props.port);
 
       return yield* OpenWorkspace({
         // The seed's addresses are on the first. Modules skip their
         // Cloudflare-only setup for it under `alchemy dev` (Email Routing
         // and Sending in `Email()`).
-        mailDomains,
+        domains,
         // Under `alchemy dev` the app's origin is http://localhost:<port>:
         // what OIDC and SAML sign for and where passkeys work (a browser
         // takes localhost as a secure context). No custom domain is made.
@@ -80,7 +80,7 @@ export function devWorkspaceStack(props: {
         pushContact: "mailto:admin@demo.example",
         mockAuth,
         // Seed files only for the mock-auth demo; OpenWorkspace skips an absent seed.
-        seed: mockAuth ? renderSeeds(props.seed, mailDomains[0]) : undefined,
+        seed: mockAuth ? renderSeeds(props.seed, domains[0]) : undefined,
         dev: {
           host: "127.0.0.1",
           port,

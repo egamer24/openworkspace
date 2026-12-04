@@ -46,18 +46,36 @@ export const directorySchema = z.object({
 
 export type Directory = z.infer<typeof directorySchema>;
 
-/** What the workspace already has (GET /api/admin/state, trimmed). */
-export const workspaceStateSchema = z.object({
-  /** `mailDomains` from alchemy.run.ts, primary first: where new addresses may go. */
-  mailDomains: z.array(z.string()),
+/** What the workspace has about people and teams (GET /api/admin/state, trimmed). */
+export const adminStateSchema = z.object({
+  /** `domains` from alchemy.run.ts, primary first: where new addresses may go. */
+  domains: z.array(z.string()),
   users: z.array(
     z.object({
       id: z.string(),
       name: z.string(),
-      personalEmail: z.string().nullable(),
+      /** What they sign in as: their primary address. */
+      email: z.string(),
       status: z.string(),
     })
   ),
+  teamPermissions: z.array(z.object({ id: z.string() })),
+  teams: z.array(
+    z.object({
+      id: z.string(),
+      slug: z.string(),
+      name: z.string(),
+      /** A team for everyone keeps no members. */
+      everyone: z.boolean(),
+      members: z.array(
+        z.object({ userId: z.string(), permissions: z.array(z.string()) })
+      ),
+    })
+  ),
+});
+
+/** The mail module's addresses (GET /api/admin/mailboxes, trimmed). */
+export const adminMailboxesSchema = z.object({
   mailboxes: z.array(
     z.object({
       id: z.string(),
@@ -66,19 +84,43 @@ export const workspaceStateSchema = z.object({
       teamId: z.string().nullable(),
     })
   ),
-  teams: z.array(
-    z.object({
-      id: z.string(),
-      slug: z.string(),
-      name: z.string(),
-      /** A team for everyone keeps no members. */
-      everyone: z.boolean(),
-      members: z.array(z.object({ userId: z.string(), canSend: z.boolean() })),
-    })
-  ),
 });
 
-export type WorkspaceState = z.infer<typeof workspaceStateSchema>;
+/** Mail's team permission: a member may send from the team's addresses. */
+export const SEND_MAIL = "send_mail";
+
+/** What the workspace already has, as the plan reads it. */
+export type WorkspaceState = Omit<
+  z.infer<typeof adminStateSchema>,
+  "teams" | "teamPermissions"
+> &
+  z.infer<typeof adminMailboxesSchema> & {
+    /** Every team permission there is: what a member who may send holds. */
+    teamPermissions: string[];
+    teams: (Omit<
+      z.infer<typeof adminStateSchema>["teams"][number],
+      "members"
+    > & { members: { userId: string; canSend: boolean }[] })[];
+  };
+
+/** The workspace's state, from its people and teams and its addresses. */
+export function workspaceState(
+  admin: z.infer<typeof adminStateSchema>,
+  addresses: z.infer<typeof adminMailboxesSchema>
+) {
+  return {
+    ...admin,
+    ...addresses,
+    teamPermissions: admin.teamPermissions.map((permission) => permission.id),
+    teams: admin.teams.map((team) => ({
+      ...team,
+      members: team.members.map((member) => ({
+        userId: member.userId,
+        canSend: member.permissions.includes(SEND_MAIL),
+      })),
+    })),
+  } satisfies WorkspaceState;
+}
 
 export type PlanOptions = {
   includeSuspended: boolean;
@@ -265,13 +307,10 @@ export function planDirectory(
   state: WorkspaceState,
   options: PlanOptions
 ) {
-  const domains = new Set(state.mailDomains.map((domain) => normalize(domain)));
+  const domains = new Set(state.domains.map((domain) => normalize(domain)));
 
   const owners = new Map(
-    state.users.map((user) => [
-      user.id,
-      normalize(user.personalEmail ?? user.id),
-    ])
+    state.users.map((user) => [user.id, normalize(user.email)])
   );
 
   const teamNames = new Map(state.teams.map((team) => [team.id, team.name]));
@@ -291,27 +330,19 @@ export function planDirectory(
     return team ? `team ${team}` : owner;
   }
 
-  const knownPeople = new Set(
-    state.users.flatMap((user) =>
-      user.personalEmail ? [normalize(user.personalEmail)] : []
-    )
-  );
+  const knownPeople = new Set(state.users.map((user) => normalize(user.email)));
 
   /** People here a team may take: not a disabled account. */
   const joinable = new Set(
     state.users.flatMap((user) =>
-      user.personalEmail && joinableStatuses.has(user.status)
-        ? [normalize(user.personalEmail)]
-        : []
+      joinableStatuses.has(user.status) ? [normalize(user.email)] : []
     )
   );
 
   const existingSlugs = new Set(state.teams.map((team) => team.slug));
 
   const userIdOf = new Map(
-    state.users.flatMap((user) =>
-      user.personalEmail ? [[normalize(user.personalEmail), user.id]] : []
-    )
+    state.users.map((user) => [normalize(user.email), user.id])
   );
 
   const aliases: Extract<Action, { kind: "alias" }>[] = [];
@@ -350,7 +381,7 @@ export function planDirectory(
     if (!inWorkspace(email)) {
       plan.skipped.push({
         what: email,
-        reason: `${domainOf(email)} is not one of the workspace's mail domains`,
+        reason: `${domainOf(email)} is not one of the workspace's domains`,
       });
       continue;
     }
@@ -547,7 +578,7 @@ export function planDirectory(
       if (!inWorkspace(address)) {
         plan.skipped.push({
           what: address,
-          reason: `${domainOf(address)} is not one of the workspace's mail domains`,
+          reason: `${domainOf(address)} is not one of the workspace's domains`,
         });
       } else if (addressOwners.has(address)) {
         plan.existing.push(address);

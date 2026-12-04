@@ -339,7 +339,7 @@ function privilegedClientLocked(
     c,
     403,
     "FORBIDDEN",
-    "Only administrators can change where an app with mail or administration access sends people, or its secret"
+    "Only administrators can change where an app with workspace or administration access sends people, or its secret"
   );
 }
 
@@ -374,7 +374,7 @@ function privilegedClientRefusal(
       c,
       403,
       "FORBIDDEN",
-      "Only administrators can let an app ask for mail or administration access"
+      "Only administrators can let an app ask for workspace or administration access"
     );
   }
 

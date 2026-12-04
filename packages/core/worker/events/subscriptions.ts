@@ -22,7 +22,6 @@ import {
   eventEndpointVerifications,
   eventJournal,
   eventSubscriptions,
-  mailboxAccess,
 } from "../db/schema";
 import { nonEmptyBatch } from "../lib/batch";
 import { hashToken, randomToken } from "../lib/crypto";
@@ -30,6 +29,7 @@ import type { JsonObject } from "../lib/json";
 import { assertPublicUrl } from "../lib/public-url";
 import { sendInBatches } from "../lib/queue";
 import { readBounded } from "../lib/stream";
+import type { InstalledResource } from "../modules";
 import { standardWebhookSignature } from "../webhooks/signature";
 import {
   eventReader,
@@ -923,30 +923,40 @@ function liveSubscriptions(eventType?: string) {
   );
 }
 
+/** Subscriptions whose person can open `id` and that name it or none of `resource`'s. */
+function resourceSubscribers(resource: InstalledResource, id: string) {
+  const { access } = resource;
+  const path = `$.${resource.argument.name}`;
+
+  return [
+    sql`exists (select 1 from ${access.from} where ${access.userId} = ${eventSubscriptions.userId} and ${access.resourceId} = ${id})`,
+    sql`(json_type(${eventSubscriptions.arguments}, ${path}) is not 'array' or exists (select 1 from json_each(${eventSubscriptions.arguments}, ${path}) where value = ${id}))`,
+  ];
+}
+
 /**
  * Queues a pass over the journal for the live subscriptions an event just
- * journaled may go to: of its type, and for a mailbox event, held by
- * someone who can open the mailbox and naming it or no mailbox. Access is
- * checked again in the pass.
+ * journaled may go to: of its type, and for an event about a resource (a
+ * mailbox), held by someone who can open it and naming it or none. Access
+ * is checked again in the pass.
  */
 export async function pumpSubscriptions(
   env: Env,
-  event: { eventType: string; mailboxId: string | null }
+  event: {
+    eventType: string;
+    resource: { resource: InstalledResource; id: string } | null;
+  }
 ) {
   const db = createDb(env.DB);
 
-  const forMailbox =
-    event.mailboxId === null
-      ? []
-      : [
-          sql`exists (select 1 from ${mailboxAccess} where ${mailboxAccess.userId} = ${eventSubscriptions.userId} and ${mailboxAccess.mailboxId} = ${event.mailboxId})`,
-          sql`(json_type(${eventSubscriptions.arguments}, '$.mailboxes') is not 'array' or exists (select 1 from json_each(${eventSubscriptions.arguments}, '$.mailboxes') where value = ${event.mailboxId}))`,
-        ];
+  const forResource = event.resource
+    ? resourceSubscribers(event.resource.resource, event.resource.id)
+    : [];
 
   const subscriptions = await db
     .select({ id: eventSubscriptions.id })
     .from(eventSubscriptions)
-    .where(and(liveSubscriptions(event.eventType), ...forMailbox));
+    .where(and(liveSubscriptions(event.eventType), ...forResource));
 
   await queuePumps(
     env,

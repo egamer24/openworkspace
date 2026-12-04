@@ -1,20 +1,22 @@
-import {
-  createDb,
-  mailboxAddressSql,
-  mcpEvent,
-} from "@open-workspace/core/module";
+import { createDb, mcpEvent } from "@open-workspace/core/module";
 import type { McpEventDefinition } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
+import { PEOPLE_READ_SCOPE } from "@open-workspace/core/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { MAIL_READ_SCOPE } from "../../shared/permissions";
 import { EMAIL_RECEIVED_EVENT, EMAIL_SENT_EVENT } from "../../shared/webhooks";
-import type { EmailWebhookEvent } from "../../shared/webhooks";
+import type {
+  EmailWebhookEvent,
+  MailboxWebhookEvent,
+} from "../../shared/webhooks";
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 
 const emailSource = z.object({
-  mailboxId: z.string(),
+  /** The mailbox: core's `resourceId`, since the events are about one. */
+  resourceId: z.string(),
   messageId: z.string(),
 });
 
@@ -64,7 +66,7 @@ const receivedArguments = z.object({
 /** The message a mail event is about, with its mailbox's address; null when it is gone. */
 async function eventMessage(
   env: Env,
-  { mailboxId, messageId }: z.infer<typeof emailSource>
+  { resourceId: mailboxId, messageId }: z.infer<typeof emailSource>
 ) {
   const [[mailbox], message] = await Promise.all([
     createDb(env.DB)
@@ -103,7 +105,41 @@ function fromMatches(address: string, from: string) {
 }
 
 /** The mail events MCP clients may subscribe to: who may is whoever can open the mailbox. */
-export const emailMcpEvents: Record<EmailWebhookEvent, McpEventDefinition> = {
+/** An address as the `mailbox.*` events give it to MCP clients. */
+const mailboxPayload = z.object({
+  mailbox: z.object({
+    id: z.string(),
+    address: z.string(),
+    displayName: z.string(),
+    kind: z.enum(["personal", "shared"]),
+  }),
+});
+
+/** A `mailbox.*` event's payload, from the address its webhook payload carries. */
+const mailboxEvent = (description: string) =>
+  mcpEvent({
+    description,
+    scope: PEOPLE_READ_SCOPE,
+    permissions: ["manage_people", "manage_teams"],
+    arguments: z.object({}),
+    payload: mailboxPayload,
+    data: (_env, source) =>
+      Promise.resolve(
+        source.kind === "data"
+          ? (mailboxPayload.safeParse(source.data).data ?? null)
+          : null
+      ),
+  });
+
+export const emailMcpEvents: Record<
+  EmailWebhookEvent | MailboxWebhookEvent,
+  McpEventDefinition
+> = {
+  "mailbox.created": mailboxEvent("A personal or shared address was created."),
+  "mailbox.updated": mailboxEvent(
+    "An address's display name or shared membership changed."
+  ),
+  "mailbox.deleted": mailboxEvent("An address was deleted for good."),
   [EMAIL_RECEIVED_EVENT]: mcpEvent({
     description:
       "A message arrived in a mailbox, after spam screening and rules. Carries the sender and subject; read the message with get_conversation.",

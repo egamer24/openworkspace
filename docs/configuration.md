@@ -16,7 +16,7 @@ export default Alchemy.Stack(
   { providers: providers(), state: Cloudflare.state() },
   OpenWorkspace({
     hostname: "mail.example.com",
-    mailDomains: ["example.com", "example.org"],
+    domains: ["example.com", "example.org"],
     ai: {
       providers: {
         cloudflare: { type: "cloudflare" },
@@ -44,19 +44,19 @@ export default Alchemy.Stack(
 
 ## Props
 
-| Prop          | What it sets                                                                                                                                                     |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hostname`    | Required. Where the app is served, such as `mail.example.com`. It must be in a zone of your Cloudflare account. Passkeys and single sign-on apps are tied to it. |
-| `mailDomains` | Required. Your mail domains, primary first. Every address in the workspace must be on one of them. See [Mail domains](deploy.md#mail-domains).                   |
-| `ai`          | AI providers and the features that use them. See [AI](#ai).                                                                                                      |
-| `backups`     | Daily snapshots of the workspace to a bucket of their own. See [Backups](#backups).                                                                              |
-| `modules`     | The apps in the workspace, such as `Email()`.                                                                                                                    |
-| `apps`        | Single sign-on apps declared in code. See [Single sign-on](sso.md#declare-apps-in-code).                                                                         |
-| `webhooks`    | Webhook endpoints declared in code. See [Webhooks](webhooks.md#declare-endpoints-in-code).                                                                       |
-| `pushContact` | The `mailto:` or `https:` contact push services see for the workspace's notifications, instead of the app's URL.                                                 |
-| `env`         | Extra Worker bindings or variables.                                                                                                                              |
-| `mockAuth`    | Local development and tests only: a demo sign-in that works only on `localhost`.                                                                                 |
-| `seed`, `dev` | Local development only: SQL files to load into the database, and the host and port for `alchemy dev`.                                                            |
+| Prop          | What it sets                                                                                                                                                            |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hostname`    | Required. Where the app is served, such as `mail.example.com`. It must be in a zone of your Cloudflare account. Passkeys and single sign-on apps are tied to it.        |
+| `domains`     | Required. Your domains, primary first. Everyone signs in with an address on one, and every mail address must be on one too. See [Mail domains](deploy.md#mail-domains). |
+| `ai`          | AI providers and the features that use them. See [AI](#ai).                                                                                                             |
+| `backups`     | Daily snapshots of the workspace to a bucket of their own. See [Backups](#backups).                                                                                     |
+| `modules`     | The apps in the workspace, such as `Email()`.                                                                                                                           |
+| `apps`        | Single sign-on apps declared in code. See [Single sign-on](sso.md#declare-apps-in-code).                                                                                |
+| `webhooks`    | Webhook endpoints declared in code. See [Webhooks](webhooks.md#declare-endpoints-in-code).                                                                              |
+| `pushContact` | The `mailto:` or `https:` contact push services see for the workspace's notifications, instead of the app's URL.                                                        |
+| `env`         | Extra Worker bindings or variables.                                                                                                                                     |
+| `mockAuth`    | Local development and tests only: a demo sign-in that works only on `localhost`.                                                                                        |
+| `seed`, `dev` | Local development only: SQL files to load into the database, and the host and port for `alchemy dev`.                                                                   |
 
 `Email()` takes two options:
 
@@ -70,7 +70,7 @@ export default Alchemy.Stack(
 
 ### Removing a mail domain
 
-If you take a domain out of `mailDomains` while addresses still use it, the
+If you take a domain out of `domains` while addresses still use it, the
 domain stops receiving mail and no new addresses can be created on it.
 Administration shows a notice.
 
@@ -79,7 +79,7 @@ To retire a domain cleanly:
 1. Give each person and team on it an address on another domain. Make it the
    person's primary address.
 2. Delete the old addresses.
-3. Remove the domain from `mailDomains` and deploy.
+3. Remove the domain from `domains` and deploy.
 
 ## Backups
 
@@ -243,7 +243,9 @@ provider.
 | `openai`, `anthropic`, `google` | `apiKeyEnv` (required), `baseURL` and `headers` (optional)                                                   | The vendor's own ids (`gpt-5.5`, `claude-haiku-5-5`)                                                                       |
 | `openai-compatible`             | `baseURL` (required), `apiKeyEnv` and `headers` (optional). For OpenRouter, vLLM, Ollama and similar.        | Whatever the endpoint accepts                                                                                              |
 
-A feature you leave out, or set to `enabled: false`, is off.
+The features are the modules'; a name no installed module offers fails the
+deploy. A feature you leave out, or set to `enabled: false`, is off. Mail
+offers these:
 
 | Feature          | What it does                                          |
 | ---------------- | ----------------------------------------------------- |

@@ -18,7 +18,7 @@ export type CreateOptions = {
   /** Alchemy profile to sign in with; defaults to $ALCHEMY_PROFILE, else "default". */
   profile?: string;
   /** Mail domains, primary first. */
-  mailDomains?: string[];
+  domains?: string[];
   hostname?: string;
   ai?: AiChoice;
   deploy: boolean;
@@ -38,7 +38,7 @@ Options:
   --account <id or name>   Cloudflare account to deploy to
   --profile <name>         Alchemy profile to sign in with
                            (default: $ALCHEMY_PROFILE, else "default")
-  --mail-domains <list>    Mail domains, primary first, comma-separated:
+  --domains <list>         The workspace's domains, primary first, comma-separated:
                            zones in the account
   --hostname <host>        Where the app is served (default: workspace.<primary>)
   --ai <provider>          cloudflare (default), openai, anthropic or none;
@@ -55,7 +55,7 @@ an earlier run), or CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.`;
 const options = {
   account: { type: "string" },
   profile: { type: "string" },
-  "mail-domains": { type: "string" },
+  domains: { type: "string" },
   hostname: { type: "string" },
   ai: { type: "string" },
   "no-deploy": { type: "boolean" },
@@ -92,20 +92,18 @@ export function parseCreateArgs(args: readonly string[]) {
     return { error: `--ai must be one of ${AI_CHOICES.join(", ")}` };
   }
 
-  const mailDomains =
-    values["mail-domains"] === undefined
-      ? undefined
-      : parseDomainList(values["mail-domains"]);
+  const domains =
+    values.domains === undefined ? undefined : parseDomainList(values.domains);
 
-  if (mailDomains?.length === 0) {
-    return { error: "--mail-domains needs at least one domain" };
+  if (domains?.length === 0) {
+    return { error: "--domains needs at least one domain" };
   }
 
   const createOptions: CreateOptions = {
     name: positionals[0],
     account: values.account,
     profile: values.profile,
-    mailDomains,
+    domains,
     hostname: values.hostname?.trim().toLowerCase(),
     ai,
     deploy: !values["no-deploy"],

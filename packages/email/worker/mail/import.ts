@@ -1,9 +1,9 @@
 /** Storing existing messages in a mailbox: the import routes, JMAP Email/import and backup restores all go through here. */
 import { createDb } from "@open-workspace/core/module";
-import { mailboxAccess } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 
 import type { ImportPlacement } from "../../shared/mail-import";
+import { mailboxAccess } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 import type {
   ImportMessageInput,

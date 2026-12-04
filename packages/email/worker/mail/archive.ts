@@ -2,13 +2,12 @@ import {
   inJsonList,
   createDb,
   insertRowSlices,
-  mailboxAddressSql,
 } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { and, asc, desc, eq, inArray, like, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { mailArchiveEntries } from "../db/schema";
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailArchiveEntries, mailboxes } from "../db/schema";
 import {
   ARCHIVE_STAGING_PREFIX,
   archiveObjectKey,

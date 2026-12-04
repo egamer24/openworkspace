@@ -1,25 +1,26 @@
-import {
-  createDb,
-  mailboxAddressSql,
-  mailboxKind,
-  mailboxKindOrderSql,
-  timed,
-} from "@open-workspace/core/module";
+import { createDb, timed } from "@open-workspace/core/module";
 import type {
   SessionCompanion,
   AppEnv,
   Database,
 } from "@open-workspace/core/module";
-import {
-  mailboxAccess,
-  mailboxes,
-  sessions,
-} from "@open-workspace/core/schema";
+import { sessions } from "@open-workspace/core/schema";
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { z } from "zod";
 
-import { mailboxCounts, mailboxReadCounts, signatures } from "../db/schema";
+import {
+  mailboxAddressSql,
+  mailboxKind,
+  mailboxKindOrderSql,
+} from "../db/mailboxes";
+import {
+  mailboxAccess,
+  mailboxCounts,
+  mailboxes,
+  mailboxReadCounts,
+  signatures,
+} from "../db/schema";
 
 const accessColumns = {
   id: mailboxes.id,

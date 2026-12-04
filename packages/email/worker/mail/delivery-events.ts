@@ -1,11 +1,8 @@
-import {
-  createDb,
-  mailboxAddressPredicate,
-  normalizeMailboxAddress,
-} from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
+import { createDb, normalizeAddress } from "@open-workspace/core/module";
 import { z } from "zod";
 
+import { mailboxAddressPredicate } from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 import { deliveryStatuses } from "../mailbox/model";
 
@@ -63,7 +60,7 @@ function deliveryDetail(event: DeliveryEvent) {
 
 function recipientStatus(event: DeliveryEvent) {
   return {
-    recipient: normalizeMailboxAddress(event.payload.recipient),
+    recipient: normalizeAddress(event.payload.recipient),
     status: event.payload.delivery.status,
     eventId: event.payload.eventId,
     eventAt: new Date(event.metadata.eventTimestamp).getTime(),
@@ -73,7 +70,7 @@ function recipientStatus(event: DeliveryEvent) {
 }
 
 async function processDeliveryEvent(env: Env, event: DeliveryEvent) {
-  const sender = normalizeMailboxAddress(event.payload.sender);
+  const sender = normalizeAddress(event.payload.sender);
 
   const [mailbox] = await createDb(env.DB)
     .select({ id: mailboxes.id, aliasOf: mailboxes.aliasOf })

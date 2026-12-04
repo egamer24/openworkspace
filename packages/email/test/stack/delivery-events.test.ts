@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
 import { createDb } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
 import { eq } from "drizzle-orm";
 
 import { emailQueueRoles } from "../../shared/module.ts";
+import { mailboxes } from "../../worker/db/schema";
 import type { JsonValue } from "./json.ts";
 import {
   env,

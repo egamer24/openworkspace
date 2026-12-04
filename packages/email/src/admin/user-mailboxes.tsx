@@ -1,19 +1,22 @@
+import {
+  AdminPanelBody,
+  AdminPanelHeader,
+  adminPanelClass,
+  Badge,
+  Button,
+  responseJson,
+} from "@open-workspace/core/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Mail, Pencil, Plus, Star } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
-import { api, responseJson } from "../lib/api";
+import { mailApi } from "../lib/mail-api";
 import { AddressEditor } from "./address-editor";
-import {
-  adminPanelClass,
-  AdminPanelBody,
-  AdminPanelHeader,
-} from "./admin-panel";
+import { adminMailboxesQuery } from "./address-types";
+import type { AdminMailbox, AdminUser } from "./address-types";
 import { DeliveryIcon, deliveryBadge, deliveryLabel } from "./team-delivery";
-import type { AdminMailbox, AdminUser } from "./types";
+import { UnlistedDomainsNotice } from "./unlisted-domains-notice";
 
 /**
  * A person's own addresses: mailboxes, aliases of them, and forwards. The
@@ -23,11 +26,14 @@ export function UserMailboxes({
   user,
   mailboxes,
   domains,
+  unlistedDomains,
 }: {
   user: AdminUser;
   mailboxes: AdminMailbox[];
   /** Mail domains new addresses may use, primary first. */
   domains: readonly string[];
+  /** Domains of addresses that `domains` no longer lists. */
+  unlistedDomains: readonly string[];
 }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<string>();
@@ -35,12 +41,18 @@ export function UserMailboxes({
   const makePrimary = useMutation({
     mutationFn: async (id: string) =>
       responseJson(
-        await api.api.admin.mailboxes[":id"].primary.$post({ param: { id } })
+        await mailApi.api.admin.mailboxes[":id"].primary.$post({
+          param: { id },
+        })
       ),
     onSuccess: async () => {
       toast.success("Primary mailbox updated");
       await Promise.all([
+        // Their primary address is the one they sign in with.
         queryClient.invalidateQueries({ queryKey: ["admin-state"] }),
+        queryClient.invalidateQueries({
+          queryKey: adminMailboxesQuery.queryKey,
+        }),
         queryClient.invalidateQueries({ queryKey: ["mailboxes"] }),
       ]);
     },
@@ -54,7 +66,7 @@ export function UserMailboxes({
       <AdminPanelHeader
         Icon={Mail}
         title="Mailboxes"
-        description="Addresses this person owns: mailboxes, aliases and forwards. Team mailing lists deliver to the primary one."
+        description="Mailboxes, aliases and forwards they own. The primary one is their sign-in."
       >
         {editing === "new" ? null : (
           <Button
@@ -69,6 +81,7 @@ export function UserMailboxes({
         )}
       </AdminPanelHeader>
       <AdminPanelBody className="space-y-4">
+        <UnlistedDomainsNotice domains={unlistedDomains} />
         <div className="divide-border/60 bg-surface-sunken/50 ring-border divide-y overflow-hidden rounded-xl ring-1">
           {mailboxes.map((mailbox) =>
             editing === mailbox.id ? (

@@ -4,7 +4,11 @@ import { parseCliArgs } from "../args.ts";
 import { commonOptions, connect, UsageError } from "../cli.ts";
 import type { CliDeps } from "../cli.ts";
 import { importDirectory } from "../directory/command.ts";
-import { workspaceStateSchema } from "../directory/plan.ts";
+import {
+  adminMailboxesSchema,
+  adminStateSchema,
+  workspaceState,
+} from "../directory/plan.ts";
 import { DIRECTORY_SCOPES } from "../protocol.ts";
 import { appStateSchema, importApps, metadataApp, planApps } from "./apps.ts";
 import { readDirectoryCsv } from "./csv.ts";
@@ -146,12 +150,17 @@ export async function idpCommand(args: string[], deps: CliDeps) {
 
   const workspace = await connect(values, scopes, deps);
 
-  const state = await workspace.json(
-    "/api/admin/state",
-    workspaceStateSchema.extend(appStateSchema.shape)
-  );
+  // One read of the state serves both the apps and the directory.
+  const [admin, addresses] = await Promise.all([
+    workspace.json(
+      "/api/admin/state",
+      adminStateSchema.extend(appStateSchema.shape)
+    ),
+    workspace.json("/api/admin/mailboxes", adminMailboxesSchema),
+  ]);
 
-  const planned = await planApps(workspace, result.apps, state, log);
+  const planned = await planApps(workspace, result.apps, admin, log);
+  const state = workspaceState(admin, addresses);
 
   const failed = await importDirectory(
     result.directory,

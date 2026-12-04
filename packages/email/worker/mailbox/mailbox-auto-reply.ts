@@ -1,13 +1,13 @@
 /** The mailbox's auto-reply: its settings, and answering incoming mail. */
 import {
   createDb,
-  mailboxAddressSql,
-  mailDomainAllowed,
-  normalizeMailboxAddress,
+  domainAllowed,
+  normalizeAddress,
 } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { and, eq, gt, inArray, lt, sql } from "drizzle-orm";
 
+import { mailboxAddressSql } from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import { sendArchived } from "../mail/archive";
 import {
   AUTO_REPLY_HOURLY_CAP,
@@ -156,7 +156,7 @@ export async function maybeAutoReply(
 
   if (!mailbox) return;
 
-  const mailboxAddress = normalizeMailboxAddress(mailbox.address);
+  const mailboxAddress = normalizeAddress(mailbox.address);
 
   if (
     messageSkipReason({
@@ -208,7 +208,7 @@ export async function maybeAutoReply(
   // domain: a colleague's signed message resent with another envelope
   // sender (a replay) would otherwise hand it to whoever resent it.
   const inside = Boolean(
-    author && mailDomainAllowed(author) && relaxedAligned(author, recipient)
+    author && domainAllowed(author) && relaxedAligned(author, recipient)
   );
 
   const message = inside ? settings.inside : settings.outside;
@@ -295,7 +295,7 @@ export async function maybeAutoReply(
       { id: `ar_${crypto.randomUUID()}`, mailboxId },
       buildAutoReply({
         from: {
-          address: normalizeMailboxAddress(from.address),
+          address: normalizeAddress(from.address),
           name: from.displayName,
         },
         recipient,

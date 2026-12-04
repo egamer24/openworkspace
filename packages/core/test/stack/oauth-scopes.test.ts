@@ -157,7 +157,7 @@ describe("an app's OAuth token", () => {
 
   it("acts on another administrator only with admin.access", async () => {
     await env.DB.prepare(
-      "INSERT INTO users (id, name, role, status) VALUES ('usr_other_admin', 'Other admin', 'admin', 'active')"
+      "INSERT INTO users (email, id, name, role, status) VALUES ('usr_other_admin@example.test', 'usr_other_admin', 'Other admin', 'admin', 'active')"
     ).run();
 
     const [people, access] = await Promise.all(

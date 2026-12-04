@@ -1,4 +1,4 @@
-import { configuredMailDomains, createDb } from "@open-workspace/core/module";
+import { workspaceDomains, createDb } from "@open-workspace/core/module";
 import { and, countDistinct, desc, eq, ne, or, sql } from "drizzle-orm";
 
 import { blockPatternsFor } from "../../shared/mail-feedback";
@@ -81,7 +81,7 @@ export function cachedWorkspaceBlockPatterns(binding: D1Database) {
 export function blocksOwnMailDomain(pattern: string) {
   const domain = pattern.slice(pattern.lastIndexOf("@") + 1);
 
-  return configuredMailDomains().some(
+  return workspaceDomains().some(
     (name) =>
       domain === name ||
       domain.endsWith(`.${name}`) ||

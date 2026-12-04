@@ -18,8 +18,6 @@ export type {
   SectionScreen,
   SharedContent,
   ShareTarget,
-  TeamAddress,
-  UserAddress,
 } from "./modules";
 
 export { moduleExtensions } from "./modules";
@@ -101,11 +99,14 @@ export { AppearanceMenuRow } from "./components/appearance-menu-row";
 
 export { useWorkspaceBrand, WorkspaceLogo } from "./components/workspace-logo";
 
+// An address field on the workspace's domains, as invitations take one.
+export {
+  DomainAddressInput,
+  useDomainAddress,
+  type DomainAddress,
+} from "./components/domain-address-input";
+
 // The session and hooks.
-export { useAddressSection } from "./admin/address-sections";
-
-export type { AddressSection } from "./admin/address-sections";
-
 export { useAuth } from "./auth/auth-context";
 
 export { useNotificationClicks } from "./pwa/register-service-worker";

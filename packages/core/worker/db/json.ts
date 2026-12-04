@@ -45,8 +45,8 @@ const coreWebhookSourceSchema = z.object({
 });
 
 /**
- * A source a module queued: its kind, the mailbox for a mailbox event
- * (`WebhookEventDeclaration.mailboxes`), and whatever else its builder reads.
+ * A source a module queued: its kind, the resource the event is about
+ * (`WebhookEventDeclaration.resource`), and whatever else its builder reads.
  */
 const moduleWebhookSourceSchema = z
   .object({
@@ -54,7 +54,7 @@ const moduleWebhookSourceSchema = z
       .string()
       .min(1)
       .refine((kind) => kind !== "data"),
-    mailboxId: z.string().min(1).optional(),
+    resourceId: z.string().min(1).optional(),
   })
   .catchall(jsonValueSchema);
 

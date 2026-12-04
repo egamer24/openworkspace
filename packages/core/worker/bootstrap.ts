@@ -6,7 +6,7 @@ import { mockAuthAllowed } from "./auth/mock";
 import { sessionUserDetails } from "./auth/permissions";
 import { lookupSession } from "./auth/session";
 import type { SessionCompanion } from "./auth/session";
-import { configuredMailDomains } from "./config/mail-domains";
+import { workspaceDomains } from "./config/domains";
 import { createDb } from "./db/client";
 import { users } from "./db/schema";
 import type { AppEnv } from "./env";
@@ -117,7 +117,7 @@ export const bootstrapRoutes = new Hono<AppEnv>().get(
       ok: true as const,
       needsBootstrap: !hasUsers,
       /** Before setup, the mail domains the first administrator's address may use, primary first. */
-      setupMailDomains: hasUsers ? [] : configuredMailDomains(),
+      setupDomains: hasUsers ? [] : workspaceDomains(),
       authenticated: Boolean(session),
       sessionVersion: session?.authTime.getTime() ?? null,
       user: session ? sessionUserDetails(session.user) : null,

@@ -18,6 +18,24 @@ export function violatesConstraintOn(
   return false;
 }
 
+/** Whether a failed D1 statement (or its batch) broke a foreign key: a row still references what it deletes. */
+export function violatesForeignKey(cause: unknown) {
+  for (let current = cause; current instanceof Error; current = current.cause) {
+    if (current.message.includes("FOREIGN KEY constraint failed")) return true;
+  }
+
+  return false;
+}
+
+/** Whether a failed D1 statement (or its batch) broke any unique constraint. */
+export function violatesUniqueConstraint(cause: unknown) {
+  for (let current = cause; current instanceof Error; current = current.cause) {
+    if (current.message.includes("UNIQUE constraint failed")) return true;
+  }
+
+  return false;
+}
+
 /**
  * The one way a write's conflict becomes a 409: runs `write`, and when it
  * breaks a unique constraint `taken` names (a column, or a unique index's

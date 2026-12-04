@@ -34,26 +34,32 @@ import {
 } from "./admin-panel";
 import { TeamSections } from "./module-sections";
 import { toSlug } from "./slug";
-import { TeamAddresses } from "./team-addresses";
-import { memberCountLabel, teamMemberCount } from "./team-delivery";
 import { TeamMemberAccess } from "./team-member-access";
 import { memberChangeRequest } from "./team-member-change";
-import type { AdminMailbox, AdminTeam, AdminUser } from "./types";
+import type { AdminTeam, AdminTeamPermission, AdminUser } from "./types";
+
+/** People on a team; an "everyone" team counts the active workspace. */
+function teamMemberCount(team: AdminTeam, users: AdminUser[]) {
+  return team.everyone
+    ? users.filter((user) => user.status === "active").length
+    : team.members.length;
+}
+
+function memberCountLabel(count: number) {
+  return count === 1 ? "1 member" : `${count} members`;
+}
 
 export function TeamsManager({
   teams,
   users,
-  mailboxes,
-  domains,
+  teamPermissions,
   loading = false,
   selectedId,
   onSelect,
 }: {
   teams: AdminTeam[];
   users: AdminUser[];
-  mailboxes: AdminMailbox[];
-  /** Mail domains new addresses may use, primary first. */
-  domains: readonly string[];
+  teamPermissions: AdminTeamPermission[];
   loading?: boolean;
   selectedId?: string;
   onSelect: (id?: string) => void;
@@ -66,10 +72,7 @@ export function TeamsManager({
       : teams.find((team) => team.id === selectedId);
 
   async function refresh() {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["admin-state"] }),
-      queryClient.invalidateQueries({ queryKey: ["mailboxes"] }),
-    ]);
+    await queryClient.invalidateQueries({ queryKey: ["admin-state"] });
   }
 
   const skeleton = useDelayedPending(loading);
@@ -98,46 +101,36 @@ export function TeamsManager({
           </Button>
         </div>
         <div className={adminListClass}>
-          {teams.map((team) => {
-            const teamMailboxes = mailboxes.filter(
-              (mailbox) => mailbox.teamId === team.id
-            );
-
-            return (
-              <button
-                key={team.id}
-                type="button"
-                className="hover:bg-accent/45 flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors"
-                onClick={() => onSelect(team.id)}
-              >
-                <span className="bg-primary/12 text-primary grid size-9 shrink-0 place-items-center rounded-lg">
-                  <UsersRound className="size-4" />
+          {teams.map((team) => (
+            <button
+              key={team.id}
+              type="button"
+              className="hover:bg-accent/45 flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors"
+              onClick={() => onSelect(team.id)}
+            >
+              <span className="bg-primary/12 text-primary grid size-9 shrink-0 place-items-center rounded-lg">
+                <UsersRound className="size-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold">
+                  {team.name}
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-semibold">
-                    {team.name}
-                  </span>
-                  <span className="text-muted-foreground block truncate text-xs">
-                    {teamMailboxes.length
-                      ? teamMailboxes
-                          .map((mailbox) => mailbox.address)
-                          .join(", ")
-                      : team.description || "No team mailbox"}
-                  </span>
+                <span className="text-muted-foreground block truncate text-xs">
+                  {team.description || `@${team.slug}`}
                 </span>
-                <span className="text-muted-foreground text-xs tabular-nums">
-                  {team.everyone
-                    ? "Everyone"
-                    : memberCountLabel(teamMemberCount(team, users))}
-                </span>
-                <ChevronRight className="text-muted-foreground size-4 shrink-0" />
-              </button>
-            );
-          })}
+              </span>
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {team.everyone
+                  ? "Everyone"
+                  : memberCountLabel(teamMemberCount(team, users))}
+              </span>
+              <ChevronRight className="text-muted-foreground size-4 shrink-0" />
+            </button>
+          ))}
           {teams.length === 0 ? (
             <AdminListEmpty Icon={UsersRound} title="No teams yet">
-              Teams group people. Give a team an address as a shared inbox, or
-              as a mailing list that reaches everyone on it.
+              Teams group people, for apps and for what the modules give a team,
+              such as a shared inbox.
             </AdminListEmpty>
           ) : null}
         </div>
@@ -154,17 +147,12 @@ export function TeamsManager({
   }
 
   return (
-    <div className="max-w-3xl">
+    <div className="max-w-3xl space-y-6">
       <TeamEditor
         key={selected?.id ?? "new"}
         team={selected}
         users={users}
-        mailboxes={
-          selected
-            ? mailboxes.filter((mailbox) => mailbox.teamId === selected.id)
-            : []
-        }
-        domains={domains}
+        teamPermissions={teamPermissions}
         onSaved={refresh}
         onCreated={onSelect}
         onDeleted={async () => {
@@ -172,6 +160,7 @@ export function TeamsManager({
           onSelect();
         }}
       />
+      {selected ? <TeamSections key={selected.id} team={selected} /> : null}
     </div>
   );
 }
@@ -189,7 +178,9 @@ const teamFormSchema = z.object({
     ),
   description: z.string().trim().max(240),
   everyone: z.boolean(),
-  members: z.array(z.object({ userId: z.string(), canSend: z.boolean() })),
+  members: z.array(
+    z.object({ userId: z.string(), permissions: z.array(z.string()) })
+  ),
 });
 
 function teamForm(team?: AdminTeam) {
@@ -205,17 +196,14 @@ function teamForm(team?: AdminTeam) {
 function TeamEditor({
   team,
   users,
-  mailboxes,
-  domains,
+  teamPermissions,
   onSaved,
   onCreated,
   onDeleted,
 }: {
   team?: AdminTeam;
   users: AdminUser[];
-  mailboxes: AdminMailbox[];
-  /** Mail domains new addresses may use, primary first. */
-  domains: readonly string[];
+  teamPermissions: AdminTeamPermission[];
   onSaved: () => Promise<void>;
   onCreated: (id: string) => void;
   onDeleted: () => Promise<void>;
@@ -339,7 +327,6 @@ function TeamEditor({
   );
 
   const { confirm, dialog: confirmDialog } = useConfirm();
-  const deleteHintId = useId();
   const formId = useId();
 
   return (
@@ -408,13 +395,6 @@ function TeamEditor({
             <FieldError errors={[errors.description]} />
           </div>
 
-          {!team && (
-            <p className="text-muted-foreground text-xs">
-              Create the team, then give it addresses: shared inboxes or mailing
-              lists.
-            </p>
-          )}
-
           <fieldset>
             <legend className="text-foreground/85 mb-2.5 text-[0.8125rem] font-semibold">
               Members
@@ -426,7 +406,7 @@ function TeamEditor({
                 </span>
                 <span className="text-muted-foreground block text-xs">
                   People join when they are activated and leave when they are
-                  disabled. All of them can send.
+                  disabled.
                 </span>
               </span>
               <Switch
@@ -441,6 +421,7 @@ function TeamEditor({
                 render={({ field }) => (
                   <TeamMemberAccess
                     users={users}
+                    permissions={teamPermissions}
                     value={field.value}
                     onChange={field.onChange}
                   />
@@ -450,20 +431,13 @@ function TeamEditor({
           </fieldset>
         </AdminPanelBody>
       </form>
-      {team && (
-        <AdminPanelBody className="space-y-5 pt-0">
-          <TeamAddresses team={team} mailboxes={mailboxes} domains={domains} />
-          <TeamSections team={team} />
-        </AdminPanelBody>
-      )}
       <AdminPanelFooter className={team ? "justify-between" : undefined}>
         {team && (
           <div className="flex min-w-0 items-center gap-3">
             <Button
               type="button"
               variant="destructive"
-              disabled={remove.isPending || mailboxes.length > 0}
-              aria-describedby={mailboxes.length > 0 ? deleteHintId : undefined}
+              disabled={remove.isPending}
               onClick={async () => {
                 const confirmed = await confirm({
                   title: `Delete ${team.name}?`,
@@ -478,11 +452,6 @@ function TeamEditor({
             >
               <Trash2 /> Delete
             </Button>
-            {mailboxes.length > 0 ? (
-              <p id={deleteHintId} className="text-muted-foreground text-xs">
-                Delete the team's addresses first.
-              </p>
-            ) : null}
           </div>
         )}
         <Button

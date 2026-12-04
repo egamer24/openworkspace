@@ -106,7 +106,7 @@ async function receive(input: {
     occurredAt: Date.now(),
     source: {
       kind: EMAIL_WEBHOOK_SOURCE,
-      mailboxId: input.mailboxId,
+      resourceId: input.mailboxId,
       messageId: input.id,
     },
   };
@@ -238,7 +238,7 @@ describe("email.received for MCP clients", () => {
     const start = required((await poll({ cursor: null })).result, "a poll");
 
     await env.DB.prepare(
-      "INSERT INTO event_journal (event_id, event_type, mailbox_id, data, occurred_at) VALUES ('evt_events_old_shape', ?, ?, '{\"before\":true}', ?)"
+      "INSERT INTO event_journal (event_id, event_type, resource_id, data, occurred_at) VALUES ('evt_events_old_shape', ?, ?, '{\"before\":true}', ?)"
     )
       .bind(EMAIL_RECEIVED_EVENT, ownMailbox, Date.now())
       .run();

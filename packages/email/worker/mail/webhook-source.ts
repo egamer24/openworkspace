@@ -1,13 +1,10 @@
-import {
-  createDb,
-  mailboxAddressSql,
-  mailboxKind,
-} from "@open-workspace/core/module";
+import { createDb } from "@open-workspace/core/module";
 import type { WorkspaceModule } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
+import { mailboxAddressSql, mailboxKind } from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 import type { Email } from "../mailbox/schema";
 import { headerAuthentication } from "./header-metadata";
@@ -59,7 +56,8 @@ export type MailEventData = {
 
 /** What outbound-service queues as an `EMAIL_WEBHOOK_SOURCE` source. */
 const EmailWebhookSource = z.object({
-  mailboxId: z.string(),
+  /** The mailbox: core's `resourceId`, since the events are about one. */
+  resourceId: z.string(),
   messageId: z.string(),
 });
 
@@ -86,12 +84,12 @@ export const emailWebhookData: WebhookSourceBuilder = async (env, queued) => {
         ownerUserId: mailboxes.ownerUserId,
       })
       .from(mailboxes)
-      .where(eq(mailboxes.id, source.mailboxId))
+      .where(eq(mailboxes.id, source.resourceId))
       .limit(1)
       .then(([row]) =>
         row ? { ...row, kind: mailboxKind(row.ownerUserId) } : null
       ),
-    mailboxStub(env, source.mailboxId).getEmail(source.messageId),
+    mailboxStub(env, source.resourceId).getEmail(source.messageId),
   ]);
 
   if (!mailbox || !email) throw new Error("Webhook email no longer exists");

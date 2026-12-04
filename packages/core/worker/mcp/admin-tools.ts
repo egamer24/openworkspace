@@ -3,11 +3,9 @@ import { z } from "zod";
 import { ACCESS_SCOPE, PEOPLE_READ_SCOPE } from "../../shared/oidc";
 import {
   createInvitationSchema,
-  createMailboxSchema,
   createOidcClientSchema,
   teamInputSchema,
   teamUpdateSchema,
-  updateMailboxSchema,
   updateOidcClientSchema,
   updateUserSchema,
 } from "../admin/schemas";
@@ -50,16 +48,23 @@ const administrationOutput = toolOutput({
   scopes: z
     .array(z.string())
     .describe("The scopes this app was granted that you may use now"),
-  mailDomains: z.array(z.string()),
+  domains: z.array(z.string()),
+  teamPermissions: z
+    .array(z.looseObject({ id: z.string(), description: z.string() }))
+    .describe("What a team's members can be given, each per member"),
   users: z.array(withId({ name: z.string(), role: z.string() })),
-  mailboxes: z.array(
-    withId({ address: z.string(), kind: z.enum(["personal", "shared"]) })
-  ),
   teams: z.array(
     withId({
       name: z.string(),
       members: z.array(
-        z.looseObject({ userId: z.string(), canSend: z.boolean() })
+        z.looseObject({
+          userId: z.string(),
+          permissions: z
+            .array(z.string())
+            .describe(
+              "What the member may do with the team's things, e.g. send_mail"
+            ),
+        })
       ),
     })
   ),
@@ -70,17 +75,25 @@ const administrationOutput = toolOutput({
 const webhookListOutput = toolOutput({
   webhooks: z.array(
     webhookOutput.extend({
-      mailboxes: z.array(
-        withId({ address: z.string().nullable(), available: z.boolean() })
+      resources: z.array(
+        withId({ label: z.string().nullable(), available: z.boolean() })
       ),
     })
   ),
   deliveries: z.array(
     withId({ webhookId: z.string(), eventType: z.string(), status: z.string() })
   ),
-  mailboxes: z
-    .array(withId({ address: z.string() }))
-    .describe("The mailboxes you may choose for mail events"),
+  resources: z
+    .array(
+      z.looseObject({
+        kind: z.string(),
+        label: z.string(),
+        items: z.array(withId({ label: z.string() })),
+      })
+    )
+    .describe(
+      "What you may choose for events about each kind of thing, e.g. mailboxes for email.received"
+    ),
 });
 
 const adminWrite = {
@@ -105,7 +118,7 @@ export function registerAdminTools(
       outputSchema: administrationOutput,
       title: "Get account administration",
       description:
-        "List what you may administer: mail domains, people with what they may manage, teams and their members, mailboxes with who can open them, and SSO applications with the teams that may use them. Sections you have no permission for come back empty.",
+        "List what you may administer: the workspace's domains, people with what they may manage, teams and their members, and SSO applications with the teams that may use them. Sections you have no permission for come back empty. Modules list their own, such as addresses (list_addresses).",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -126,7 +139,7 @@ export function registerAdminTools(
       outputSchema: webhookListOutput,
       title: "List account webhooks",
       description:
-        "List webhook endpoints with their 50 most recent deliveries, and the mailboxes you may choose for mail events. Each endpoint lists its mailboxes; one marked unavailable no longer gets mail because whoever saved the endpoint can't open it.",
+        "List webhook endpoints with their 50 most recent deliveries, and what you may choose for events about a mailbox or another resource. Each endpoint lists its resources; one marked unavailable no longer gets events because whoever saved the endpoint can't open it.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -143,7 +156,7 @@ export function registerAdminTools(
       outputSchema: webhookSecretOutput,
       title: "Create account webhook",
       description:
-        "Create an endpoint. Mailbox events (such as email.received from the mail module) carry full messages and need mailboxIds: mailboxes you can open, whose mail is sent only while you can open them. The signing secret is returned once.",
+        "Create an endpoint. Events about a resource (such as email.received, about a mailbox) need resourceIds: ones you can open (list_webhooks lists them), whose events are sent only while you can open them. The signing secret is returned once.",
       inputSchema: webhookEndpointInputSchema,
       annotations: { ...adminWrite, openWorldHint: true },
     },
@@ -162,7 +175,7 @@ export function registerAdminTools(
       outputSchema: toolOutput({ webhook: webhookOutput }),
       title: "Update account webhook",
       description:
-        "Replace an endpoint's settings. You become the person its mailboxes' mail follows, so mailboxIds must all be mailboxes you can open.",
+        "Replace an endpoint's settings. You become the person its resources' events follow, so resourceIds must all be ones you can open.",
       inputSchema: z.object({
         webhookId: entityIdSchema,
         ...webhookEndpointInputSchema.shape,
@@ -248,7 +261,7 @@ export function registerAdminTools(
       outputSchema: accessLinkOutput,
       title: "Invite user",
       description:
-        "Create a member account, personal mailbox, and one-time invitation link.",
+        "Create a member account (with what the modules set up for them, such as a personal mailbox) and a one-time invitation link.",
       inputSchema: createInvitationSchema,
       annotations: adminWrite,
     },
@@ -257,85 +270,6 @@ export function registerAdminTools(
         api.json("/admin/invitations", {
           method: "POST",
           json: input,
-        })
-      )
-  );
-
-  tool({ anyOf: ["admin.people", "admin.teams"] })(
-    "create_mailbox",
-    {
-      outputSchema: toolOutput({ mailboxId: z.string() }),
-      title: "Create mailbox",
-      description:
-        "Create a person's address, or a team address. Delivery inbox gives it its own mailbox (for a team, a shared inbox the team opens together); list copies mail into each team member's own mailbox (team addresses only, with listPosting limiting who may write to it); alias delivers into aliasOf, another mailbox of the same person or team; forward sends mail on to forwardTo, up to five outside addresses, each of which must confirm the email Cloudflare sends it first. catchAll makes an inbox get mail for unknown addresses on its domain (one per domain).",
-      inputSchema: createMailboxSchema,
-      annotations: adminWrite,
-    },
-    (input) =>
-      runTool(() =>
-        api.json("/admin/mailboxes", {
-          method: "POST",
-          json: input,
-        })
-      )
-  );
-
-  tool("admin.people")(
-    "set_primary_mailbox",
-    {
-      outputSchema: done,
-      title: "Set primary personal mailbox",
-      inputSchema: z.object({ mailboxId: entityIdSchema }),
-      annotations: { ...adminWrite, idempotentHint: true },
-    },
-    ({ mailboxId }) =>
-      runTool(() =>
-        api.json(`/admin/mailboxes/${encodeURIComponent(mailboxId)}/primary`, {
-          method: "POST",
-        })
-      )
-  );
-
-  tool({ anyOf: ["admin.people", "admin.teams"] })(
-    "update_shared_mailbox",
-    {
-      outputSchema: done,
-      title: "Update mailbox address",
-      description:
-        "Change a team address or a person's address: its display name, its team (team addresses only; its aliases move with it), its delivery (inbox, list, alias with aliasOf, or forward with forwardTo, as in create_mailbox), whether it is its domain's catch-all, and who may write to a mailing list. A primary address stays an inbox.",
-      inputSchema: z.object({
-        mailboxId: entityIdSchema,
-        ...updateMailboxSchema.shape,
-      }),
-      annotations: { ...adminWrite, idempotentHint: true },
-    },
-    ({ mailboxId, ...input }) =>
-      runTool(() =>
-        api.json(`/admin/mailboxes/${encodeURIComponent(mailboxId)}`, {
-          method: "PATCH",
-          json: input,
-        })
-      )
-  );
-
-  tool({ anyOf: ["admin.people", "admin.teams"] })(
-    "delete_mailbox",
-    {
-      outputSchema: toolOutput({ mailboxId: z.string() }),
-      title: "Delete mailbox",
-      description:
-        "Permanently delete a shared or secondary personal mailbox and its data. A primary personal mailbox must be replaced first.",
-      inputSchema: z.object({ mailboxId: entityIdSchema }),
-      annotations: {
-        ...adminWrite,
-        destructiveHint: true,
-        idempotentHint: true,
-      },
-    },
-    ({ mailboxId }) =>
-      runTool(() =>
-        api.json(`/admin/mailboxes/${encodeURIComponent(mailboxId)}`, {
-          method: "DELETE",
         })
       )
   );
@@ -476,7 +410,7 @@ export function registerAdminTools(
       outputSchema: toolOutput({ teamId: z.string() }),
       title: "Create team",
       description:
-        "Create a team. Its members share its inboxes and receive its mailing lists; its handle is released to SSO applications in the groups claim. Set everyone to include every active person automatically.",
+        "Create a team. Its members share what it holds, such as mailboxes; its handle is released to SSO applications in the groups claim. Set everyone to include every active person automatically.",
       inputSchema: teamInputSchema,
       annotations: adminWrite,
     },
@@ -495,7 +429,7 @@ export function registerAdminTools(
       outputSchema: done,
       title: "Update team",
       description:
-        "Change a team's details (only the fields given), and add or remove members: members.added adds people or changes their send rights, members.removed takes people off (both ignored when everyone is set). Members gain or lose access to the team's mailboxes and SSO applications immediately.",
+        "Change a team's details (only the fields given), and add or remove members: members.added adds people or changes their team permissions (each permission in get_administration's teamPermissions; every one when left out), members.removed takes people off (both ignored when everyone is set). Members gain or lose access to what the team holds, such as its mailboxes, and its SSO applications immediately.",
       inputSchema: z.object({
         teamId: entityIdSchema,
         ...teamUpdateSchema.shape,
@@ -516,7 +450,8 @@ export function registerAdminTools(
     {
       outputSchema: done,
       title: "Delete team",
-      description: "Delete a team that has no mailboxes left.",
+      description:
+        "Delete a team that holds nothing any more, such as mailboxes: move or delete those first.",
       inputSchema: z.object({ teamId: entityIdSchema }),
       annotations: {
         ...adminWrite,

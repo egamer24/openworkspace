@@ -10,10 +10,10 @@ import {
   isPublicPushEndpoint,
 } from "@open-workspace/core/module";
 import type { VapidConfiguration } from "@open-workspace/core/module";
-import { mailboxAccess, mailboxes, users } from "@open-workspace/core/schema";
+import { users } from "@open-workspace/core/schema";
 import { and, eq, gt, isNotNull, lte } from "drizzle-orm";
 
-import { jmapPushSubscriptions } from "../db/schema";
+import { jmapPushSubscriptions, mailboxAccess, mailboxes } from "../db/schema";
 import { stateChange, wantsMailChanges } from "./push-types";
 import type { JmapStateMessage, StateChange } from "./push-types";
 

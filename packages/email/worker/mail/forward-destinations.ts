@@ -1,15 +1,11 @@
-import {
-  apiError,
-  mayManageAddress,
-  createDb,
-  requireAuth,
-} from "@open-workspace/core/module";
+import { apiError, createDb, requireAuth } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
 
+import { mayManageAddress } from "../admin/mailbox-routes";
+import { mailboxes } from "../db/schema";
 import { createDestinations, destinationStatuses } from "./email-routing";
 
 async function forwardAddress(db: D1Database, mailboxId: string) {

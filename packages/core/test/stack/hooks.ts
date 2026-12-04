@@ -4,10 +4,6 @@ import { z } from "zod";
 
 import { poll } from "../../testing/poll.ts";
 import type { HookContext, TestHook } from "../../testing/test-hooks.ts";
-import {
-  createMailboxAddress,
-  deleteMailboxAddress,
-} from "../../worker/admin/mailbox-routes.ts";
 import { revokeUserAccess } from "../../worker/auth/revocation.ts";
 import {
   consumeChallenge,
@@ -17,7 +13,7 @@ import {
 import { startBackupRun } from "../../worker/backups/job.ts";
 import { createDb } from "../../worker/db/client.ts";
 import type { Database } from "../../worker/db/client.ts";
-import { mailboxes, scimConnections, users } from "../../worker/db/schema.ts";
+import { scimConnections, settings, users } from "../../worker/db/schema.ts";
 import { consumeMcpEvents } from "../../worker/events/queue.ts";
 import type { JsonObject } from "../../worker/lib/json.ts";
 import { installModules, workspaceModules } from "../../worker/modules.ts";
@@ -89,7 +85,13 @@ const identity = {
  * batch: the person's row inserted again, against its primary key.
  */
 function failingStatements(db: Database, userId: string) {
-  return [db.insert(users).values({ id: userId, name: "Duplicate" })];
+  return [
+    db.insert(users).values({
+      id: userId,
+      name: "Duplicate",
+      email: "duplicate@example.test",
+    }),
+  ];
 }
 
 /**
@@ -203,226 +205,105 @@ const sso = {
   },
 } satisfies Record<string, TestHook>;
 
-/** A queued webhook event, as far as these tests read it. */
-const recordedJob = z.object({
-  eventType: z.string(),
-  source: z.object({
-    data: z
-      .object({ mailbox: z.object({ id: z.string() }).optional() })
-      .optional(),
-  }),
-});
-
-/**
- * Runs `run` with a WEBHOOKS queue that records what it is sent; the
- * result, and the events queued. The deferred tasks (`waitUntil`) call
- * `send` before their first await, so the events are in by then.
- */
-async function withRecordedWebhooks<T>(
-  env: Env,
-  run: (env: Env) => Promise<T>
-) {
-  const events: { eventType: string; mailboxId: string }[] = [];
-
-  const noBacklog = { backlogCount: 0, backlogBytes: 0 };
-
-  const record = (job: z.infer<typeof recordedJob>) => {
-    events.push({
-      eventType: job.eventType,
-      mailboxId: job.source.data?.mailbox?.id ?? "",
-    });
-  };
-
-  const webhooks: Env["WEBHOOKS"] = {
-    metrics: () => Promise.resolve(noBacklog),
-    send: (body) => {
-      record(recordedJob.parse(body));
-
-      return Promise.resolve({ metadata: { metrics: noBacklog } });
-    },
-    sendBatch: (messages) => {
-      for (const message of messages) record(recordedJob.parse(message.body));
-
-      return Promise.resolve({ metadata: { metrics: noBacklog } });
-    },
-  };
-
-  const result = await run({ ...env, WEBHOOKS: webhooks });
-
-  return { result, events };
-}
-
-/**
- * A small module such as a throwaway-address one: it creates aliases of a
- * mailbox for a person, and deletes them once that person may no longer
- * send from it. Its own table is this map, alias id to creator.
- */
-const moduleAliases = new Map<string, string>();
-
-/** The aliases the module deleted on an access change, in order. */
-const lostAliases: string[] = [];
-
-let installedBeforeAliases: ReturnType<typeof workspaceModules> | undefined;
-
-async function mayStillSend(env: Env, aliasId: string, userId: string) {
-  const row = await env.DB.prepare(
-    `SELECT 1 FROM mailboxes AS alias
-     INNER JOIN mailbox_access ON mailbox_access.mailbox_id = alias.alias_of
-     INNER JOIN users ON users.id = mailbox_access.user_id
-     WHERE alias.id = ? AND mailbox_access.user_id = ?
-       AND mailbox_access.can_send = 1 AND users.status = 'active'`
-  )
-    .bind(aliasId, userId)
-    .first();
-
-  return Boolean(row);
-}
-
-const aliasModule = {
-  /** Installs the alias module; false removes it and forgets its aliases. */
-  "modules.aliasModule": (_, on: boolean) => {
-    installedBeforeAliases ??= workspaceModules();
-    moduleAliases.clear();
-    lostAliases.length = 0;
-
-    installModules(
-      on
-        ? [
-            ...installedBeforeAliases,
-            {
-              name: "aliases",
-              hooks: {
-                mailboxAccessChanged: async (env) => {
-                  const db = createDb(env.DB);
-
-                  for (const [aliasId, userId] of moduleAliases) {
-                    // oxlint-disable-next-line eslint/no-await-in-loop -- a test module with a handful of aliases
-                    if (await mayStillSend(env, aliasId, userId)) continue;
-
-                    // oxlint-disable-next-line eslint/no-await-in-loop -- as above
-                    await deleteMailboxAddress(env, db, aliasId);
-                    moduleAliases.delete(aliasId);
-                    lostAliases.push(aliasId);
-                  }
-                },
-                mailboxDeleted: (_env, id) => {
-                  moduleAliases.delete(id);
-
-                  return Promise.resolve();
-                },
-              },
-            },
-          ]
-        : installedBeforeAliases
-    );
-  },
-  /**
-   * Creates `address` as an alias of `aliasOf` for `userId`, through the
-   * module API: the alias has its target's owner or team. The created id
-   * or refusal, and the webhook events queued.
-   */
-  "modules.createAlias": (
-    { env },
-    aliasOf: string,
-    address: string,
-    userId: string
-  ) =>
-    withRecordedWebhooks(env, async (recording) => {
-      const db = createDb(env.DB);
-
-      const [target] = await db
-        .select({
-          ownerUserId: mailboxes.ownerUserId,
-          teamId: mailboxes.teamId,
-        })
-        .from(mailboxes)
-        .where(eq(mailboxes.id, aliasOf))
-        .limit(1);
-
-      const created = await createMailboxAddress(
-        recording,
-        db,
-        {
-          address,
-          displayName: "Throwaway",
-          ownerUserId: target?.ownerUserId ?? null,
-          teamId: target?.teamId ?? null,
-          delivery: "alias",
-          aliasOf,
-        },
-        userId
-      );
-
-      if ("mailboxId" in created) moduleAliases.set(created.mailboxId, userId);
-
-      return created;
-    }),
-  /** The aliases the module deleted since the last read. */
-  "modules.lostAliases": () => lostAliases.splice(0),
-} satisfies Record<string, TestHook>;
-
-/** What modules' address hooks were called with, in order. */
-const addressHookCalls: string[] = [];
+/** What the recorder module's hooks were called with, in order. */
+const hookCalls: string[] = [];
 
 let installedBeforeRecording: ReturnType<typeof workspaceModules> | undefined;
 
-/** A module whose address and erasure hooks fail, installed before the recorder. */
+/** A module whose after-the-fact hooks fail, installed before the recorder. */
 const failingHooks = {
   name: "failing",
   hooks: {
-    mailboxSaved: () => Promise.reject(new Error("The module failed")),
-    mailboxDeleted: () => Promise.reject(new Error("The module failed")),
+    personCreated: () => Promise.reject(new Error("The module failed")),
+    teamsChanged: () => Promise.reject(new Error("The module failed")),
     personErased: () => Promise.reject(new Error("The module failed")),
   },
 } satisfies WorkspaceModule;
 
-/** Mailbox hooks a module sees, and deletions with their webhook events. */
-const addressHooks = {
+/**
+ * A module that keeps a row per person it was told about (in `settings`,
+ * core's own table, keyed `created:<id>` and `renamed:<id>`), records its
+ * other hooks, and lets team members `post` and `edit`.
+ */
+function recorderModule(failCreating: boolean) {
+  return {
+    name: "recorder",
+    teamPermissions: [
+      { id: "post", label: "Can post", description: "Post for the team." },
+      { id: "edit", label: "Can edit", description: "Edit the team's." },
+    ],
+    hooks: {
+      personCreating: (db, person) => [
+        failCreating
+          ? // Their own row again: the batch fails on its unique id.
+            db
+              .insert(users)
+              .values({ id: person.id, name: person.name, email: person.email })
+          : db.insert(settings).values({
+              key: `created:${person.id}`,
+              value: person.email,
+              updatedAt: person.now,
+            }),
+      ],
+      personCreated: (_env, userId) => {
+        hookCalls.push(`created ${userId}`);
+
+        return Promise.resolve();
+      },
+      personRenamed: (db, person) => [
+        db
+          .insert(settings)
+          .values({
+            key: `renamed:${person.id}`,
+            value: person.name,
+            updatedAt: person.now,
+          })
+          .onConflictDoUpdate({
+            target: settings.key,
+            set: { value: person.name },
+          }),
+      ],
+      teamsChanged: (_env, teamIds) => {
+        hookCalls.push(`teams ${[...teamIds].toSorted().join(",")}`);
+
+        return Promise.resolve();
+      },
+      personErased: (_env, userId, actorId) => {
+        hookCalls.push(`erased ${userId} by ${actorId}`);
+
+        return Promise.resolve();
+      },
+    },
+  } satisfies WorkspaceModule;
+}
+
+/** The hooks core calls on people and teams, as a module sees them. */
+const peopleHooks = {
   /**
-   * Installs a module that records `mailboxSaved`/`mailboxDeleted`/
-   * `personErased`, after one whose hooks fail with `failingFirst`; false
-   * removes them.
+   * Installs the recorder, after a module whose hooks fail with
+   * `failingFirst`; with `failCreating`, its `personCreating` statement
+   * fails. False removes them.
    */
-  "modules.recordAddressHooks": (_, on: boolean, failingFirst = false) => {
+  "modules.recordPeopleHooks": (
+    _,
+    on: boolean,
+    options: { failingFirst?: boolean; failCreating?: boolean } = {}
+  ) => {
     installedBeforeRecording ??= workspaceModules();
-    addressHookCalls.length = 0;
+    hookCalls.length = 0;
 
     installModules(
       on
         ? [
             ...installedBeforeRecording,
-            ...(failingFirst ? [failingHooks] : []),
-            {
-              name: "recorder",
-              hooks: {
-                mailboxSaved: (_env, id) => {
-                  addressHookCalls.push(`saved ${id}`);
-
-                  return Promise.resolve();
-                },
-                mailboxDeleted: (_env, id) => {
-                  addressHookCalls.push(`deleted ${id}`);
-
-                  return Promise.resolve();
-                },
-                personErased: (_env, userId) => {
-                  addressHookCalls.push(`erased ${userId}`);
-
-                  return Promise.resolve();
-                },
-              },
-            },
+            ...(options.failingFirst ? [failingHooks] : []),
+            recorderModule(options.failCreating ?? false),
           ]
         : installedBeforeRecording
     );
   },
   /** The recorded calls since the last read. */
-  "modules.addressHookCalls": () => addressHookCalls.splice(0),
-  /** Deletes an address as the admin API does; the webhook events it queued. */
-  "modules.deleteAddress": ({ env }, mailboxId: string) =>
-    withRecordedWebhooks(env, (recording) =>
-      deleteMailboxAddress(recording, createDb(env.DB), mailboxId)
-    ),
+  "modules.hookCalls": () => hookCalls.splice(0),
 } satisfies Record<string, TestHook>;
 
 /** The events the listener module handled, and how many more to fail. */
@@ -694,8 +575,7 @@ export const coreHooks = {
   ...identity,
   ...revocation,
   ...sso,
-  ...addressHooks,
-  ...aliasModule,
+  ...peopleHooks,
   ...filesModuleHooks,
   /** Records a failed delivery attempt as the queue does; whether it settled. */
   "webhooks.recordFailure": ({ env }, deliveryId: string, attempt: number) =>

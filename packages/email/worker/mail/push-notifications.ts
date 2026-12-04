@@ -2,8 +2,6 @@ import {
   zValidator,
   requireSessionAuth,
   createDb,
-  mailboxAddressSql,
-  mailboxKindOrderSql,
   apiError,
   sendInBatches,
   sendPush,
@@ -14,21 +12,19 @@ import type {
   Database,
   AppEnv,
 } from "@open-workspace/core/module";
-import {
-  mailboxAccess,
-  mailboxes,
-  users,
-  webPushSubscriptions,
-} from "@open-workspace/core/schema";
+import { users, webPushSubscriptions } from "@open-workspace/core/schema";
 import { and, desc, eq, exists, isNull, or } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 
 import type { MailboxPushJob } from "../../shared/mail";
 import { mailPath } from "../../shared/mail-path";
+import { mailboxAddressSql, mailboxKindOrderSql } from "../db/mailboxes";
 import {
-  mailboxNotificationPreferences,
   jmapPushSubscriptions,
+  mailboxAccess,
+  mailboxes,
+  mailboxNotificationPreferences,
 } from "../db/schema";
 import { deliverJmapStateChange } from "../jmap/push";
 import { mailboxStub } from "../mailbox";

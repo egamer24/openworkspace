@@ -9,8 +9,40 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 ### Changed
 
+- A team member's "send" switch is a team permission now, so other modules
+  can add their own per-member switches.
+- A person's address is their sign-in, kept with them; making another of
+  their mailboxes primary changes what they sign in with.
+- The administration tools for addresses moved to the mail module, with
+  `list_addresses` to see them all; `get_administration` no longer lists
+  mailboxes.
 - The MCP tool `get_administration` also answers with the scopes the app was
   granted, so an agent no longer takes administrator-only scopes for missing.
+- AI features belong to the modules that offer them; `ai.features` naming
+  one no installed module offers fails the deploy instead of doing nothing.
+  The Worker binds Workers AI only with a `cloudflare` provider.
+
+### Upgrade notes
+
+- `mailDomains` in alchemy.run.ts is now `domains`, and `--mail-domains` is
+  `--domains`: they are the workspace's domains, which everyone signs in
+  with. Rename it before you deploy this version.
+- Core no longer knows about mailboxes: addresses, delivery and who may
+  send from a team's addresses belong to the mail module. For module
+  authors, the `mailboxSaved`, `mailboxDeleted` and `mailboxAccessChanged`
+  hooks, `createMailboxAddress` and the `teamAddress`/`userAddress` sections
+  are gone; there are new hooks for people and teams (`personCreating`,
+  `personCreated`, `personRenamed`, `teamsChanged`), team permissions, and
+  resources that events are about (see Modules).
+- Backups made before this version can't be restored by it.
+- Mail webhook deliveries still queued or retrying when you deploy this
+  version are marked failed; later events are delivered as usual.
+- API renames, for scripts and agents that call the admin API: a webhook's
+  `mailboxIds` is `resourceIds` (and its list's `mailboxes` is `resources`);
+  a team member's `canSend` is `permissions` (`["send_mail"]`); in
+  `/api/admin/state`, `mailDomains` is `domains`, a person's
+  `personalEmail` is `email`, and `mailboxes` and `unlistedMailDomains` are
+  gone (addresses are at `/api/admin/mailboxes`).
 
 ## 0.6.6 — 2026-12-03
 

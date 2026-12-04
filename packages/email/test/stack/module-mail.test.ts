@@ -1,15 +1,11 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 
 import { createDb } from "@open-workspace/core/module";
-import {
-  mailboxes,
-  teamMembers,
-  teams,
-  users,
-} from "@open-workspace/core/schema";
+import { teamMembers, teams, users } from "@open-workspace/core/schema";
 import { required } from "@open-workspace/core/shared";
 import { eq } from "drizzle-orm";
 
+import { mailboxes } from "../../worker/db/schema";
 import { bootstrapAdmin, firstMailboxId } from "./mail-flow-helpers.ts";
 import { runAlarmUntil } from "./mailbox-helpers.ts";
 import { env, hooks, mailbox, useFreshWorkspace } from "./workspace.ts";
@@ -112,6 +108,7 @@ describe("a module sending mail", () => {
         {
           id: "usr_module_reader",
           name: "Reader",
+          email: "module-reader@example.test",
           role: "member",
           status: "active",
           createdAt: now,
@@ -120,6 +117,7 @@ describe("a module sending mail", () => {
         {
           id: "usr_module_gone",
           name: "Gone",
+          email: "module-gone@example.test",
           role: "member",
           status: "disabled",
           createdAt: now,
@@ -138,13 +136,13 @@ describe("a module sending mail", () => {
         {
           teamId: "team_module_readers",
           userId: "usr_module_reader",
-          canSend: false,
+          permissions: [],
           createdAt: now,
         },
         {
           teamId: "team_module_readers",
           userId: "usr_module_gone",
-          canSend: true,
+          permissions: ["send_mail"],
           createdAt: now,
         },
       ]),

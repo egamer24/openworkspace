@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 
 import { hasWorkspacePermission } from "../../shared/workspace";
 import type { Database } from "../db/client";
-import { mailboxAccess, oidcGrants, users } from "../db/schema";
+import { oidcGrants, users } from "../db/schema";
 import { jsonObjectSchema } from "../lib/json";
 import type { JsonObject } from "../lib/json";
 import { OidcError } from "../oidc/errors";
@@ -19,8 +19,9 @@ export type EventPrincipal = { userId: string; clientId: string };
  * What `principal` may read of `event` now, or null when nothing: their
  * account is active, the app still allowed for them and granted the
  * event's scope (and, for a request, its token too), they hold one of the
- * event's permissions, and for a mailbox event, the mailboxes they can
- * open. Checked at subscribe time and again before events go out.
+ * event's permissions, and for an event about a resource (a mailbox), the
+ * ones they can open. Checked at subscribe time and again before events go
+ * out.
  */
 export async function eventReader(
   db: Database,
@@ -74,21 +75,23 @@ export async function eventReader(
     throw error;
   }
 
-  if (!event.mailboxEvent) return { mailboxes: null };
+  if (!event.resource) return { resources: null };
+
+  const { access } = event.resource;
 
   const rows = await db
-    .select({ mailboxId: mailboxAccess.mailboxId })
-    .from(mailboxAccess)
-    .where(eq(mailboxAccess.userId, principal.userId));
+    .select({ id: access.resourceId })
+    .from(access.from)
+    .where(eq(access.userId, principal.userId));
 
-  return { mailboxes: new Set(rows.map((row) => row.mailboxId)) };
+  return { resources: new Set(rows.map((row) => String(row.id))) };
 }
 
 export type EventReader = NonNullable<Awaited<ReturnType<typeof eventReader>>>;
 
 /**
  * A subscription's arguments as the event's schema reads them: defaults
- * filled in, unknown keys dropped, mailboxes sorted once each. Arguments
+ * filled in, unknown keys dropped, resource ids sorted once each. Arguments
  * that mean the same thing are then the same subscription key. Refused as
  * `InvalidParams` when they don't fit the schema.
  */
@@ -104,11 +107,13 @@ export function normalizedArguments(
     });
   }
 
-  const { mailboxes } = parsed.data;
+  const name = event.resource?.argument.name;
+  const ids = name === undefined ? undefined : parsed.data[name];
 
-  const normalized = Array.isArray(mailboxes)
-    ? { ...parsed.data, mailboxes: [...new Set(mailboxes.map(String))].sort() }
-    : parsed.data;
+  const normalized =
+    name !== undefined && Array.isArray(ids)
+      ? { ...parsed.data, [name]: [...new Set(ids.map(String))].sort() }
+      : parsed.data;
 
   // Optional arguments left out stay out of the key.
   return jsonObjectSchema.parse(
@@ -120,7 +125,7 @@ export function normalizedArguments(
 
 /**
  * A subscription's arguments, normalized (`normalizedArguments`), with
- * mailboxes the person can't open refused as `Forbidden`.
+ * resources the person can't open refused as `Forbidden`.
  */
 export function subscriptionArguments(
   event: OfferedEvent,
@@ -128,14 +133,15 @@ export function subscriptionArguments(
   input: JsonObject | undefined
 ) {
   const args = normalizedArguments(event, input);
-  const { mailboxes } = args;
+  const ids = event.resource && args[event.resource.argument.name];
 
   if (
-    Array.isArray(mailboxes) &&
-    mailboxes.some((id) => !reader.mailboxes?.has(String(id)))
+    event.resource &&
+    Array.isArray(ids) &&
+    ids.some((id) => !reader.resources?.has(String(id)))
   ) {
     throw new EventError("Forbidden", {
-      reason: "Listen only to mailboxes you can open",
+      reason: `Listen only to ${event.resource.label.toLowerCase()} you can open`,
     });
   }
 
@@ -151,21 +157,23 @@ export function receives(
   // Arguments stored before the schema changed match nothing; a webhook
   // subscription with them is ended before it gets here.
   const parsed = event.subscriptionArguments.safeParse(args);
-  const mailboxes = parsed.success ? parsed.data.mailboxes : undefined;
 
-  const chosen = Array.isArray(mailboxes)
-    ? new Set(mailboxes.map(String))
-    : null;
+  const ids =
+    parsed.success && event.resource
+      ? parsed.data[event.resource.argument.name]
+      : undefined;
+
+  const chosen = Array.isArray(ids) ? new Set(ids.map(String)) : null;
 
   return (row: JournalRow) => {
     if (!parsed.success) return false;
 
-    if (reader.mailboxes) {
-      if (row.mailboxId === null || !reader.mailboxes.has(row.mailboxId)) {
+    if (reader.resources) {
+      if (row.resourceId === null || !reader.resources.has(row.resourceId)) {
         return false;
       }
 
-      if (chosen && !chosen.has(row.mailboxId)) return false;
+      if (chosen && !chosen.has(row.resourceId)) return false;
     }
 
     return event.matches(row.data, args);

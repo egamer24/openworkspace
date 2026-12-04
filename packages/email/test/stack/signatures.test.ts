@@ -215,7 +215,7 @@ describe("signatures", () => {
           name: "Support",
           slug: "support",
           description: null,
-          members: [{ userId: admin.id, canSend: true }],
+          members: [{ userId: admin.id, permissions: ["send_mail"] }],
         },
       }),
       z.looseObject({ teamId: z.string() })

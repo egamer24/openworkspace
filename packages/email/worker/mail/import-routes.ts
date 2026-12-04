@@ -3,14 +3,10 @@ import {
   requireAuth,
   requestPermissions,
   createDb,
-  mailboxAddressSql,
-  mailboxKind,
-  mailboxKindOrderSql,
   apiError,
   zValidator,
 } from "@open-workspace/core/module";
 import type { Database, AppEnv } from "@open-workspace/core/module";
-import { mailboxes } from "@open-workspace/core/schema";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -27,6 +23,12 @@ import {
   IMPORT_MAIL_SCOPE,
   MAIL_ORGANIZE_SCOPE,
 } from "../../shared/permissions";
+import {
+  mailboxAddressSql,
+  mailboxKind,
+  mailboxKindOrderSql,
+} from "../db/mailboxes";
+import { mailboxes } from "../db/schema";
 import { mailboxStub } from "../mailbox";
 import { importRawMessage } from "./import";
 

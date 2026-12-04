@@ -1,7 +1,7 @@
 import { workspaceDomainRefusal } from "../../shared/workspace-domains";
 
 /**
- * What an address field on the workspace's mail domains holds: the local part the
+ * What an address field on the workspace's domains holds: the local part the
  * person typed, the domain picked beside it, and, after a full address on an
  * unlisted domain was pasted or typed, that domain.
  */
@@ -65,7 +65,7 @@ export function resolveDomainAddress(
     error:
       state.rejectedDomain === null
         ? null
-        : `${state.rejectedDomain} isn't a workspace mail domain. ${workspaceDomainRefusal(domains)}.`,
+        : `${state.rejectedDomain} isn't a workspace domain. ${workspaceDomainRefusal(domains)}.`,
     /** Blocks the form while the text names another domain, even mid-typing. */
     validity: unlisted ? workspaceDomainRefusal(domains) : "",
   };
