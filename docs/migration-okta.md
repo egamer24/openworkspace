@@ -18,8 +18,8 @@ What carries over:
 
 - Active users, groups and memberships.
 - OIDC apps, with their client type, redirect URIs and post-logout redirect
-  URIs. Browser apps get origins from their redirect URIs. The dry run lists
-  them.
+  URIs; browser apps get origins from their redirect URIs, which the dry run
+  lists.
 - SAML apps with one audience and one ACS URL. Okta doesn't return the
   endpoints of some catalog apps. For those, see
   [SAML apps](migration-other.md#saml-apps).

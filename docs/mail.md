@@ -24,8 +24,8 @@ Under **Teams** you create team addresses. Each is either:
 - a **mailing list**, which copies each message to every member's primary
   mailbox.
 
-The Everyone team includes everyone, at `all@`. Teams also decide who can use
-each [single sign-on app](sso.md).
+The Everyone team includes everyone, at `all@`. You use teams to choose who
+can use each [single sign-on app](sso.md).
 
 Bounces, delays and spam complaints show on the sent message.
 
@@ -35,8 +35,8 @@ Set yours under **Settings → Signature**; it goes on mail from your own
 addresses. A shared inbox can have one signature for everyone, set in its
 address's editor under **Teams**, where `{name}` becomes the sender's name.
 
-Signatures can hold images and can be left off new messages, or off replies and
-forwards. You can edit the signature in each message.
+Signatures can hold images and be left off new messages, or off replies and
+forwards. You can edit it in each message.
 
 ### Aliases, forwards and catch-all
 
@@ -66,8 +66,8 @@ inbox's folders, [AI sorting](#ai-sorting) and [rules](#rules) are changed only
 by people who manage teams. Members can still move conversations into its
 folders.
 
-Spam deletes conversations 30 days after they arrive. Trash keeps them until
-emptied. Both can be changed ([Configuration](configuration.md#props)). Members
+Conversations in Spam are deleted 30 days after arriving. Trash keeps them
+until emptied. Both can be changed ([Configuration](configuration.md#props)). Members
 with send access can **Empty** either folder for everyone in the mailbox.
 
 ## Sender warnings
@@ -177,14 +177,14 @@ Set yours under **Settings → Auto-reply**; while it runs, a banner in Mail
 turns it off. A shared inbox's is set in its address's editor under **Teams**,
 and anyone's under **People**.
 
-There are two optional messages: one for people at the workspace's mail
-domains, and one for everyone else (or only people the mailbox has written
+It has two optional messages, one for people at the workspace's mail domains
+and one for everyone else (or only people the mailbox has written
 to). No signature is added. Each sender gets at most one reply every four
 days, unless you change that. Replies aren't kept in Sent.
 
-Mail to an alias or plus address gets a reply. These don't: mail the catch-all
-took, mailing lists, bounces, other auto-replies, calendar mail, and mail in
-Spam or Trash.
+Mail to an alias or plus address gets a reply. Mail the catch-all took,
+mailing lists, bounces, other auto-replies, calendar mail, and mail in Spam or
+Trash don't.
 
 ## Administration
 

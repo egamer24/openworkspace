@@ -25,11 +25,11 @@ instructions. Sign in as an administrator who can read the directory.
 
 What carries over:
 
-- Members, their aliases, groups and memberships. Guests are skipped.
+- Members, their aliases, groups and memberships; guests are skipped.
 - Microsoft 365 groups keep whether they accept mail from outside. Other
   mail-enabled groups accept mail only from the workspace. Exchange moderation
   and per-sender restrictions don't carry over.
-- OIDC app registrations. Single-page apps keep the browser origins of their
+- OIDC app registrations, with the browser origins of single-page apps'
   redirect URLs. Apps that are both public and confidential are skipped.
 - SAML enterprise apps with one identifier and one reply URL. For other SAML
   apps, see [SAML apps](migration-other.md#saml-apps).

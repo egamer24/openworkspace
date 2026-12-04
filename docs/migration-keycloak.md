@@ -18,7 +18,7 @@ bunx @open-workspace/create import idp keycloak --file /tmp/acme-realm.json \
 What carries over:
 
 - Users, groups and memberships.
-- OIDC and SAML clients with concrete endpoints. Keycloak's built-in clients
+- OIDC and SAML clients with concrete endpoints; Keycloak's built-in clients
   and wildcard redirect URIs are skipped.
 - OIDC browser origins from `webOrigins`. A `+` entry adds the origins of the
   redirect URIs. The dry run flags wildcards.

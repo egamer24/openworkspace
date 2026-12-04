@@ -102,7 +102,7 @@ const notes: ClientModule = {
 export default notes;
 ```
 
-The rest of `WorkspaceModuleInfra`:
+Other `WorkspaceModuleInfra` fields:
 
 | Field            | What it does                                                                                                                        |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -155,7 +155,7 @@ reference core's tables, such as `users.id`, imported from
 with `drizzle-kit generate`, and query with `createDb(c.env.DB)`.
 
 Each module's migrations run after core's and are tracked separately, so they
-never conflict with core's or another module's.
+never conflict with others.
 
 - Prefix table names with the module's name (Notes uses `notes` and
   `note_preferences`). All modules share one namespace.
@@ -266,8 +266,8 @@ resources: {
 },
 ```
 
-- `access` is a table or view of who can open which; `list` feeds the webhook
-  editor.
+- `access` is a table or view of who can open which. The webhook editor
+  lists what `list` returns.
 - Core adds the argument (`mailboxes`) to MCP subscriptions and delivers only
   to people who can open the resource.
 - A webhook gets the event only for the resources it names, and only while
@@ -342,8 +342,7 @@ const { messageId } = await sendMail(env, {
 ## Push notifications
 
 People turn notifications on per browser under **Settings → Notifications**.
-That one subscription serves every module. A module only decides who hears
-about what:
+That one subscription serves every module. A module decides whom to notify:
 
 ```ts
 import { sendPush } from "@open-workspace/core/module";
@@ -443,7 +442,7 @@ backup: {
 | `putObject({ body, size, sha256 }, { extension, contentType })` | Stores a file once and resolves to its name, `<sha256>.<extension>`. Put that name in a line as `object`. |
 | `error(message)`                                                | Shown under **Administration → Backups**.                                                                 |
 
-Exporting:
+### Export
 
 - Keep a batch to a few hundred subrequests. A repeated batch must write the
   same lines again.
@@ -464,7 +463,7 @@ const object = await snapshot.putObject(
 snapshot.writeLines("files", [{ id: row.id, object }]);
 ```
 
-Restoring:
+### Restore
 
 - `import backup` restores core's data, then passes each of the module's
   lines to `restore`. A restore can run again after a failure, so add what's
@@ -472,13 +471,13 @@ Restoring:
 - A line runs only if the administrator's sign-in holds the scopes
   `restoreScopes` returns; otherwise it's reported as skipped and sent again
   on the next run. Return the scopes of the routes that write the same data.
-  A scope that depends on the object's content is `restore`'s to check, with
+  Check a scope that depends on the object's content in `restore`, with
   `holdsScope(c, scope)`.
 - A line that names an object gets it as `object`: `{ body, size, sha256 }`,
   with `body` streamed from the request. If the bytes don't match the name,
-  the stream fails before its last byte. So write it where reading to the
-  end decides, such as R2's `put(key, object.body)`, and commit nothing
-  before it has ended. Read small objects with
+  the stream fails before its last byte. Store it with a call that
+  fails when the stream does, such as R2's `put(key, object.body)`, and
+  commit nothing before the stream ends. Read small objects with
   `new Response(object.body).text()`.
 - Each object goes in one request, so it can be as large as Cloudflare
   allows for the plan: 100 MB on Free and Pro, 200 MB on Business, 500 MB on
@@ -491,8 +490,8 @@ goes in core's part of the snapshot instead, through `backup.workspace`:
 - `restore(c, data, context)` runs within core's restore, after people and
   teams and before SSO apps and webhooks. `context` maps each backed-up
   person to who they are here (`personId`). It returns `{ restored,
-  resourceIds }`: how many of each it added, and each backed-up resource's id
-  here, so a webhook that named it still does.
+  resourceIds }`: how many of each it added, and each backed-up resource's
+  new id, which core uses to restore webhooks that named it.
 
 ## Screens
 
@@ -503,8 +502,8 @@ The client entry exports a `ClientModule`. Load every screen with `lazy()`.
   the account menu.
 - Use the theme's color tokens (`bg-surface`, `text-muted-foreground`, …) so
   light and dark mode both work.
-- Keep the screens in the client entry's folder. Tailwind only scans that
-  folder.
+- Keep the screens in the client entry's folder. Tailwind scans only
+  that one.
 - In `package.json`, list React, React Router, TanStack Query and sonner at
   core's versions, if the module imports them.
 - `background` is a component mounted while someone is signed in, e.g. for a
@@ -553,8 +552,8 @@ shareTargets: [
 
 - `shared` has `title`, `text`, `url` (each may be missing) and `files`.
 - With files shared, a target is offered if each file matches one of its
-  `files` patterns (`"image/*"`, `"application/pdf"`, `"*/*"`). Without
-  files, if it accepts `text`.
+  `files` patterns (`"image/*"`, `"application/pdf"`, `"*/*"`). Otherwise
+  it is offered if it accepts `text`.
 - If `open` doesn't navigate, the app opens home. If it rejects, the error
   shows and the person can pick again.
 - In Playwright, `shareToApp(page, shared)` from

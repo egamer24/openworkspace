@@ -51,8 +51,8 @@ bun run test:e2e       # Playwright for core and email, then the Notes example
 
 Lint and format use [Ultracite](https://www.ultracite.ai)'s oxlint and oxfmt
 presets plus the vendored [anti-slop](../tools/oxlint/anti-slop/SOURCE.md)
-rules. `oxlint.config.ts` says why each disabled rule is off. To disable a rule
-on one line, write `// oxlint-disable-next-line rule -- reason`.
+rules. Each rule turned off in `oxlint.config.ts` has a stated reason. To
+disable a rule on one line, write `// oxlint-disable-next-line rule -- reason`.
 
 CI runs lint, the format check, typecheck and unit tests on pull requests and
 pushes to `master`. Run the stack and e2e tests locally.
@@ -69,8 +69,8 @@ Tests live in the package they test:
 - `test/e2e` runs Playwright (desktop and mobile) against the package's dev
   stack.
 
-Module authors can use the test helpers too: `packages/core/testing` is
-published.
+Module authors can use the published test helpers in
+`packages/core/testing`.
 
 Dev, stack and e2e runs each use their own stage (`dev_$USER`, `test_$USER`,
 `e2e_$USER`), so they can run at the same time.

@@ -98,8 +98,8 @@ of its own. It includes:
   notifications);
 - other modules' data.
 
-Not included: passkeys, sessions, tokens, client secrets, signing secrets, and
-apps and webhooks declared in code.
+Backups leave out passkeys, sessions, tokens, client secrets, signing secrets,
+and apps and webhooks declared in code.
 
 The first snapshot of a large workspace takes a while. After that, each takes
 minutes. One snapshot is kept for each of the last `keepDays` days and
@@ -174,7 +174,7 @@ Cloudflare also keeps 30 days of the database's history
 ## Mail archive
 
 Some businesses must keep their mail unchanged for years (in Germany, for
-example, § 257 HGB, § 147 AO and the GoBD). Backups can't do that: they can be
+example, § 257 HGB, § 147 AO and the GoBD). Backups can be
 deleted, and they miss mail deleted on the day it arrived. Use the mail archive:
 
 ```ts
@@ -208,7 +208,7 @@ headers, Message-ID and send time. Cloudflare's own headers and DKIM signature
 aren't in it. Describe it that way in your GoBD procedure documentation
 (Verfahrensdokumentation).
 
-### What the lock does and doesn't guarantee
+### The bucket lock
 
 - It blocks deleting and overwriting from the workspace, the Cloudflare
   dashboard and the S3 API.
@@ -218,8 +218,8 @@ aren't in it. Describe it that way in your GoBD procedure documentation
   [audit log](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
   records such changes. Keep the people who can make them few.
 - Removing `archive` stops archiving new mail. The bucket and its lock stay.
-- Don't lock "forever": the GDPR wants personal data deleted once it's no
-  longer needed. German periods run from the end of the calendar year, but the
+- Lock mail only for the period the law requires. Under the GDPR, personal
+  data must be deleted once it's no longer needed. German periods run from the end of the calendar year, but the
   lock counts from the day each message is saved. So add a year (`years: 11`
   for 10 years).
 - When the lock ends, a message stays until someone deletes it.
@@ -235,8 +235,8 @@ choose. Under `ai.features`, turn features on and point each at a provider.
 | `openai`, `anthropic`, `google` | `apiKeyEnv` (required), `baseURL` and `headers` (optional)                                                   | The vendor's own ids (`gpt-5.5`, `claude-haiku-5-5`)                                                                       |
 | `openai-compatible`             | `baseURL` (required), `apiKeyEnv` and `headers` (optional). For OpenRouter, vLLM, Ollama and similar.        | Whatever the endpoint accepts                                                                                              |
 
-A feature you leave out, or set to `enabled: false`, is off. A feature name no
-installed module offers fails the deploy. Mail offers these:
+A feature you leave out, or set to `enabled: false`, is off. If no installed
+module offers a feature, the deploy fails. Mail offers these:
 
 | Feature          | What it does                                          |
 | ---------------- | ----------------------------------------------------- |

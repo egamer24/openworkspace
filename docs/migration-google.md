@@ -90,7 +90,7 @@ A Google Workspace administrator may have turned Takeout off.
 | `--dry-run`                | Shows what would go where, without importing                 |
 | `--skip spam,trash`        | Leaves those messages out                                    |
 | `--archived-labels folder` | Keeps labelled, archived incoming mail in its label's folder |
-| `--folder-priority "A,B"`  | Which labels win when a thread has several                   |
+| `--folder-priority "A,B"`  | Label order for threads with several labels                  |
 | `--map jobs.csv`           | Imports many files at once, with rows of `mbox path,target`  |
 
 ## Mail over IMAP

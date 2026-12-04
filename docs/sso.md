@@ -27,7 +27,7 @@ person are revoked.
 
 ## OpenID Connect
 
-The discovery URL gives the app everything it needs:
+Apps get everything they need from the discovery URL:
 
 ```text
 https://mail.example.com/.well-known/openid-configuration
@@ -42,8 +42,7 @@ https://mail.example.com/.well-known/openid-configuration
 
 - If an app asks for a scope you didn't allow, it gets the others, not an
   error.
-- If an app with a client secret can't send PKCE, turn off **Require PKCE**
-  for it.
+- If an app with a client secret can't send PKCE, turn off **Require PKCE**.
 - To tell the app when a person is disabled or loses access, set its
   **Sign-out notification URL** under Advanced settings
   ([Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0.html)).
@@ -66,14 +65,14 @@ metadata URL, SSO URL, entity ID, and signing certificate (as text, `.pem` or
 - People can start from the app or from the workspace. Each app has a sign-in
   link; **Test sign-in** uses it.
 - The app gets `email` and `name`, plus `groups` if you gave teams values.
-  Advanced settings switch to Microsoft-style claim names and add first and
-  last names.
+  Advanced settings can switch to Microsoft-style claim names and add first
+  and last names.
 - Encrypted assertions and Single Logout aren't supported. Use SCIM to remove
   people from the app.
 
 ## SCIM provisioning
 
-SCIM keeps the app's accounts in step with the workspace:
+With SCIM, the workspace keeps the app's accounts in step:
 
 - People with access get an account before they first sign in. Name and
   address changes are copied over.

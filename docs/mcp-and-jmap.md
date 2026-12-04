@@ -69,7 +69,7 @@ apps**, with who connected it and its scopes. From there they can:
 An app gets only the scopes it asks for and you approve, and only as far as
 your role allows. On the consent screen you can uncheck any scope; `admin.*`
 scopes start unchecked. Most apps ask for every scope, so you choose there.
-Next time, the screen starts from your earlier answers.
+Next time, it shows your earlier answers.
 
 | Scope                                                                                                       | Lets the app                                                                                   |
 | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -84,8 +84,8 @@ Next time, the screen starts from your earlier answers.
 - An app that asks for nothing specific gets `mail.read` and `offline_access`.
 - Apps may also ask for `openid`, `profile` and `email` to learn whose
   workspace they reached.
-- Scopes your role doesn't cover are shown as unavailable and left out, not
-  refused.
+- Scopes your role doesn't cover are shown as unavailable and left out. The
+  app gets the rest.
 - Modules can add scopes of their own.
 
 ## Events
@@ -100,7 +100,7 @@ extension. The client must support protocol revision 2026-07-28.
 | `user.joined`, `user.updated`, `user.deleted`           | `people.read`, if you manage people          |
 | `mailbox.created`, `mailbox.updated`, `mailbox.deleted` | `people.read`, if you manage people or teams |
 
-An event says only what happened, such as a message's sender and subject. The
+An event holds only the basics, such as a message's sender and subject. The
 agent reads the rest with tools.
 
 - `email.received` skips Spam unless the subscription sets `includeSpam`. You
