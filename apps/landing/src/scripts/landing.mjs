@@ -231,7 +231,7 @@ onPage((signal) => {
   setupTerminal(signal);
 
   for (const group of document.querySelectorAll(".install-method")) {
-    group.hidden = false;
+    delete group.dataset.pending;
   }
 });
 

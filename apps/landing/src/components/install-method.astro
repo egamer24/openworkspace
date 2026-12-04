@@ -13,7 +13,7 @@ const { id } = Astro.props;
   class="install-method"
   role="group"
   aria-label="Installation method"
-  hidden
+  data-pending
 >
   {Object.entries(commands).map(([method, command]) => <label>
     <input
@@ -28,9 +28,14 @@ const { id } = Astro.props;
 </div>
 
 <style>
-  .install-method:not([hidden]) {
+  .install-method {
     display: inline-flex;
     gap: 0.25rem;
+  }
+  /* It only works with the page's script, which shows it. Until then it
+     keeps its place, so the text above doesn't move when it appears. */
+  .install-method[data-pending] {
+    visibility: hidden;
   }
   label {
     position: relative;
