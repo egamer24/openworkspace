@@ -1110,11 +1110,6 @@ figcaption {
   fill: currentColor;
   flex: none;
 }
-.logos-note {
-  margin-top: 1rem;
-  color: var(--muted-ink);
-  font-size: 0.8125rem;
-}
 @keyframes marquee {
   to {
     transform: translateX(-50%);
