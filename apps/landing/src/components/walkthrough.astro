@@ -36,21 +36,15 @@
     </li>
     <li>
       <p>
-        Declare the workspace with its apps and a webhook that tells your
-        onboarding service when someone joins.
+        Declare the workspace with its domain, the apps people sign in to, and
+        mail.
       </p>
       <pre
         tabindex="0"
-      ><code is:raw><span class="k">const</span> onboarding = <span class="k">yield*</span> <span class="f">Webhook</span>(<span class="s">"Onboarding"</span>, {
-  name: <span class="s">"Onboarding"</span>,
-  url: <span class="s">"https://hooks.acme.com/onboarding"</span>,
-  events: [<span class="s">"user.joined"</span>, <span class="s">"user.updated"</span>],
-});
-<span class="k">const</span> workspace = <span class="k">yield*</span> <span class="f">OpenWorkspace</span>({
+      ><code is:raw><span class="k">const</span> workspace = <span class="k">yield*</span> <span class="f">OpenWorkspace</span>({
   hostname: <span class="s">"mail.acme.com"</span>,
   domains: [<span class="s">"acme.com"</span>],
   apps: [access, wiki],
-  webhooks: [onboarding],
   modules: [<span class="f">Email</span>()],
 });</code></pre>
     </li>
