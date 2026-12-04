@@ -256,6 +256,39 @@ async function warning(page: Page, subject: string, file: string) {
   await webp(await note.screenshot(), file, undefined, undefined, 90);
 }
 
+/**
+ * The AI check of the demo's callback phishing: a genuine, authenticated
+ * invoice that only the model, reading its text, flags.
+ */
+async function aiCheck(page: Page, file: string) {
+  await visit(page, "/mail/mbx_demo_personal/spam");
+  await openConversation(page, "Invoice INV-58213");
+  // No rule flags it, so the header has no security line: the message's menu.
+  await page
+    .getByRole("article")
+    .getByRole("button", { name: "More actions" })
+    .first()
+    .click();
+  await page.getByRole("menuitem", { name: "Show original" }).click();
+
+  // The verdict's card, without the sheet around it, like the warnings.
+  const check = page
+    .locator("section", {
+      has: page.getByRole("heading", { name: "AI check", exact: true }),
+    })
+    .locator("div.rounded-lg")
+    .first();
+
+  await check.waitFor();
+  await settle(page);
+  // The width the landing page shows it at.
+  await check.evaluate((element: HTMLElement) => {
+    element.style.width = "454px";
+  });
+  await webp(await check.screenshot(), file, undefined, undefined, 90);
+  await page.keyboard.press("Escape");
+}
+
 /** og.png: the name, the tagline and the shared inbox, for link previews. */
 async function socialCard(shot: Buffer) {
   const dataUrl = async (file: string, type: string) =>
@@ -382,11 +415,7 @@ for (const scheme of schemes) {
     "Action required",
     `${images}/warning-lookalike-${scheme}.webp`
   );
-  await warning(
-    page,
-    "Quick favour",
-    `${images}/warning-impersonation-${scheme}.webp`
-  );
+  await aiCheck(page, `${images}/ai-check-${scheme}.webp`);
   await page.context().close();
 }
 

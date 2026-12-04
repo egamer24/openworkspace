@@ -1026,6 +1026,58 @@ function demoInputs(mailboxId: string) {
           },
         },
       },
+      // A genuine, fully authenticated invoice from a service Sam already uses,
+      // whose note was written by whoever sent the invoice: callback phishing
+      // that only reading the text gives away.
+      {
+        id: "msg_demo_21",
+        conversationId: "conv_demo_callback",
+        messageId: "<inv-58213@paylane.example>",
+        from: { address: "invoices@paylane.example", name: "Paylane" },
+        to: [sam],
+        subject: "Invoice INV-58213 from Helix IT Services",
+        preview:
+          "Helix IT Services sent you an invoice for $899.00. Note: your card was charged for a SecureShield renewal.",
+        body: "Helix IT Services sent you an invoice for $899.00.\n\nNote from Helix IT Services:\nYour card was charged $899.00 for a SecureShield Total renewal. If you did not authorize this, call our billing desk at +1 (888) 555-0142 within 24 hours to cancel and get a full refund.\n\nView invoice: https://paylane.example/i/58213\n\nPaylane · Payments for small businesses",
+        ageMs: 2_700_000,
+        checks: {
+          direct: true,
+          mailer: "Paylane Notify",
+          intel: {
+            ptr: "out-7.mail.paylane.example",
+            asn: 64_507,
+            asName: "Paylane Inc.",
+            prefix: "203.0.113.64/26",
+            country: "US",
+          },
+          authentication: {
+            ip: "203.0.113.71",
+            helo: "out-7.mail.paylane.example",
+            mailFrom: "bounces+58213@mail.paylane.example",
+            spf: "pass",
+            spfHelo: "pass",
+            dkim: [
+              {
+                domain: "paylane.example",
+                selector: "pl2026",
+                result: "pass",
+                signs: ["from", "to", "subject", "date", "message-id"],
+              },
+            ],
+            dmarc: "pass",
+            policy: "reject",
+            spamScore: 0,
+          },
+          ai: {
+            spam: true,
+            spamConfidence: 0.97,
+            folderId: null,
+            folderConfidence: 0,
+            reason:
+              "A genuine Paylane invoice (SPF, DKIM and DMARC pass), but its note was written by whoever sent the invoice: it claims a $899 charge you didn't make and asks you to call a phone number to cancel. This is callback phishing.",
+          },
+        },
+      },
     ];
 
     return personalInputs;
@@ -1238,6 +1290,7 @@ export function demoMailboxSenders(mailboxId: string, now = Date.now()) {
       known("priya@northwind.example", 14, 11, 500),
       known("billing@orbitalcloud.example", 9, 0, 280),
       known("accounts@northwind-supplies.example", 4, 2, 150),
+      known("invoices@paylane.example", 7, 0, 240),
       // Blocked before the demo starts: future mail from the domain goes to Spam.
       {
         address: "@prize-center.example",
@@ -1324,6 +1377,7 @@ export function demoMailboxConversationState(mailboxId: string) {
       { id: "conv_demo_bank_details", ...inbox },
       { id: "conv_demo_hiring", ...inbox },
       { id: "conv_demo_receipt", ...inbox },
+      { id: "conv_demo_callback", mailboxState: "spam" as const },
       { id: "conv_demo_maya", folderId: "Product" },
       { id: "conv_demo_vertex", folderId: "Pitch Decks" },
       { id: "conv_demo_invoice", mailboxState: "archive" as const },
