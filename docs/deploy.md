@@ -1,14 +1,14 @@
 # Deploy
 
-OpenWorkspace runs in your own Cloudflare account. One command sets up a
+OpenWorkspace runs in your own Cloudflare account. One command creates a
 project and deploys it.
 
 ## What you need
 
-- Bun, or a macOS or Linux shell to install it at the prompt
+- Bun, or a macOS or Linux shell to install it
 - A Cloudflare account on the Workers Paid plan
-- Each mail domain added to that account as a zone. The hostname the app is
-  served on must be in one of those zones too.
+- Each mail domain added to that account as a zone. The app's hostname must be
+  in one of those zones too.
 
 ## Create and deploy
 
@@ -19,32 +19,29 @@ have it.
 curl -fsSL https://openworkspace.dev/install.sh | sh
 ```
 
-With Bun installed, you can start the same wizard directly:
+If you have Bun, you can run the same wizard directly:
 
 ```sh
 bun create @open-workspace
 ```
 
-The command asks you a few things, then deploys:
+The wizard asks for:
 
-1. A project name. It creates the folder (for example `acme-workspace/`) and
-   installs dependencies.
-2. A Cloudflare sign-in. If you're already signed in through Alchemy, it reuses
-   that login. Otherwise a browser opens: choose **OAuth** and **All Scopes**,
-   then approve.
-3. Which Cloudflare account to use, if your login reaches more than one.
-4. Your mail domains, picked from the account's zones. If you pick several, you
-   also choose the primary one.
-5. The hostname for the app. It defaults to `workspace.<primary domain>`.
-6. An AI provider: Cloudflare AI Gateway, OpenAI, Anthropic, or none. For
-   OpenAI or Anthropic it asks for an API key, unless `OPENAI_API_KEY` or
+1. A project name. It creates the folder (for example `acme-workspace/`).
+2. A Cloudflare sign-in. If a browser opens, choose **OAuth** and **All
+   Scopes**, then approve. An existing Alchemy login is reused.
+3. The Cloudflare account, if you have more than one.
+4. Your mail domains. If you pick several, you also choose the primary one.
+5. The app's hostname. The default is `workspace.<primary domain>`.
+6. An AI provider: Cloudflare AI Gateway, OpenAI, Anthropic, or none. OpenAI
+   and Anthropic need an API key, unless `OPENAI_API_KEY` or
    `ANTHROPIC_API_KEY` is already set.
 
-It then writes the project, makes a first git commit, and offers to deploy.
-After deployment it prints the workspace URL and, for the migration source you
-choose, the import commands with your details filled in.
+Then it writes the project, makes a first git commit, and offers to deploy.
+When done, it prints the workspace URL and the import commands for your
+migration source.
 
-The project has three files you'll work with:
+You'll work with three files:
 
 | File             | What it's for                                                                 |
 | ---------------- | ----------------------------------------------------------------------------- |
@@ -52,9 +49,9 @@ The project has three files you'll work with:
 | `.env`           | API keys for outside services, uploaded as secrets on deploy. Git ignores it. |
 | `package.json`   | The `deploy`, `plan`, `dev`, `destroy` and `logs` scripts.                    |
 
-Always use these scripts. They deploy the `production` stage, so every
-machine and CI update the same workspace. A bare `alchemy deploy` creates a
-second, empty workspace on the same domains.
+Always use these scripts, on every machine and in CI: they deploy the
+`production` stage. A bare `alchemy deploy` creates a second, empty workspace on
+the same domains.
 
 If you skip the deploy, or it fails, the project stays. Fix the problem and run:
 
@@ -63,27 +60,26 @@ cd acme-workspace
 bun run deploy
 ```
 
-To sign in with an API token instead of a browser login, set
-`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment.
+To use an API token instead of a browser login, set `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`.
 
 ## Sign in for the first time
 
-Open `https://<hostname>`. On a new workspace, the first screen asks for your
-name and a personal address on one of your mail domains, and registers a
-passkey. You become the administrator. From there you can invite everyone else
-(see [Mail](mail.md)).
+Open `https://<hostname>`. Enter your name and a personal address on one of
+your mail domains, and register a passkey. You become the administrator. Then
+invite everyone else (see [Mail](mail.md)).
 
 ## Mail domains
 
-Each deploy connects your mail domains to Cloudflare Email Routing and Email
-Sending. Cloudflare adds the MX, SPF, DKIM and DMARC records for you.
+Each deploy sets up mail for your domains in Cloudflare, including the MX, SPF,
+DKIM and DMARC records.
 
-If a mail domain still has another provider's MX records, the wizard lists
-them. You can deploy later, remove them yourself, or let the CLI remove them
-after you confirm. Removing them stops delivery to the old provider. `--yes`
-and `--no-deploy` leave them in place.
+If a domain still has another provider's MX records, the wizard lists them. You
+can remove them yourself, let the wizard remove them, or deploy later.
+Removing them stops delivery to the old provider. `--yes` and `--no-deploy`
+leave them in place.
 
-Keep access to the old provider if you're bringing existing mail over. See
+If you're bringing existing mail over, keep access to the old provider. See
 [Migration](migration.md#cutover-steps).
 
 Only addresses you create in the workspace receive mail. Mail to any other
@@ -91,49 +87,46 @@ address on your domains is rejected.
 
 ## After the first deploy
 
-These two steps are optional:
+Both steps are optional:
 
 - With the Cloudflare AI provider, add credits in the Cloudflare dashboard
   under **AI → AI Gateway → Credits Available → Manage**. AI features stop
   working when credits run out, including in local development. See
   [AI](configuration.md#ai).
 - For Spamhaus blocklist checks on incoming mail, get a Data Query Service key
-  from Spamhaus and add it to `.env` as `SPAMHAUS_DQS_KEY`, then deploy again.
+  from Spamhaus. Add it to `.env` as `SPAMHAUS_DQS_KEY` and deploy again.
 
-Push notifications need no setup. People turn them on under
-**Settings → Notifications**.
+Push notifications need no setup. People turn them on under **Settings →
+Notifications**.
 
-Profile photos and the logo are resized with Cloudflare Images. The free
-5,000 resizes a month are plenty; past them, the original image is shown until
-the month ends.
+Profile photos and the logo are resized by Cloudflare Images. The free 5,000
+resizes a month are plenty. Past them, the original image is shown until the
+month ends.
 
 ## Update
 
-In the project, run:
+Read the release's upgrade notes first. **Administration** shows them when an
+update is available. Then, in the project, run:
 
 ```sh
 bun run update
 ```
 
-It moves `@open-workspace/core` and `email` to the latest release, with the
-Alchemy and Effect versions that release needs, installs them and deploys.
-Read the release's upgrade notes first; **Administration** shows them when an
-update is available. Add `--no-deploy` to deploy later yourself. If the
-install or the deploy fails, fix the cause and run it again: it installs and
-deploys the same release.
+It installs the latest release and deploys it. Add `--no-deploy` to deploy
+later yourself. If it fails, fix the cause and run it again.
 
-A project created before 0.5.2 has no `update` script yet. Run
-`bunx @open-workspace/create@latest update` once; it adds the script.
+A project created before 0.5.2 has no `update` script. Run
+`bunx @open-workspace/create@latest update` once to add it.
 
 ## Keep the Alchemy state
 
 Alchemy's state holds the workspace's signing keys. If you lose it, the next
-deploy creates new keys: SAML apps need the new certificate, and people have to
-turn push notifications on again.
+deploy creates new keys. SAML apps then need the new certificate, and people
+have to turn push notifications on again.
 
 ## Scripted runs
 
-With `--yes`, or without a terminal, the command asks nothing. It uses the
+With `--yes`, or without a terminal, the wizard asks nothing. It uses the
 defaults below and stops when a choice has no default.
 
 ```sh

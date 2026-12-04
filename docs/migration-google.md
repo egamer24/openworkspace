@@ -1,8 +1,7 @@
 # Migrate from Google Workspace
 
-Bring over people and groups with `import people`, apps that use Google for
-SAML sign-in with `import idp saml`, and mail from Takeout or over IMAP. See
-[Migration](migration.md) for the cutover steps.
+Import people, groups, SAML apps and mail. See [Migration](migration.md) for
+the cutover steps.
 
 ## People and teams
 
@@ -11,8 +10,8 @@ bunx @open-workspace/create import people --google-credentials key.json --admin 
   --workspace https://workspace.acme.com --dry-run
 ```
 
-The command reads your Google directory with credentials from your own Google
-Cloud project, either a service account or an OAuth client.
+The command needs credentials from your own Google Cloud project: a service
+account or an OAuth client.
 
 ### A service account
 
@@ -22,8 +21,8 @@ This needs no browser.
    project and enable the **Admin SDK API**. For `--group-settings`, also
    enable the **Groups Settings API**.
 2. Under **IAM & Admin → Service accounts**, create an account and add a JSON
-   key under **Keys**. Newer Google organizations block key creation by
-   default; allow it for this project.
+   key under **Keys**. If your organization blocks key creation, allow it for
+   this project.
 3. In the [Admin console](https://admin.google.com), open **Security → Access
    and data control → API controls → Domain-wide delegation → Add new**. Enter
    the service account's client ID and these scopes:
@@ -40,48 +39,35 @@ You sign in as a Google Workspace administrator.
 2. Set up the **OAuth consent screen** as **Internal**.
 3. Create **Credentials → OAuth client ID → Desktop app** and download the
    JSON.
-4. Run the command with `--google-credentials client.json`. A browser opens
-   for the Google sign-in.
+4. Run the command with `--google-credentials client.json` and sign in to
+   Google in the browser.
 
-If you manage several Google Workspace customers, pick one with
+If you manage several Google Workspace customers, choose one with
 `--customer <id>`.
 
 ### What carries over
 
-- Each active user is invited with the same address. Their aliases on your mail
-  domains deliver to their mailbox. Suspended and archived users are skipped
+- Each active user is invited with the same address, and their aliases on
+  your mail domains deliver to them. Suspended and archived users are skipped
   unless you pass `--include-suspended`.
 - Each group becomes a team. Its first address on a workspace domain becomes a
-  mailing list, or a shared inbox with `--groups inbox`; its other addresses
+  mailing list, or a shared inbox with `--groups inbox`. Its other addresses
   deliver there too.
 - With `--group-settings`, collaborative inboxes become shared inboxes, and a
-  group no one may send as gets a read-only one. Groups that need moderation,
-  or whose posting rules can't be matched, become teams without the address;
-  the dry run lists them.
+  group no one may send as gets a read-only one. Groups that need
+  moderation, or whose posting rules can't be matched, become teams without the
+  address. The
+  dry run lists them.
 - An alias or handle that's already taken is reported and skipped.
 - Google administrators are listed for you to promote by hand.
 
-Changes made in Google after the import don't carry over.
-
 ## SAML apps
 
-For each app that signs in with Google over SAML, get the app's **service
-provider metadata XML** (not Google's IdP metadata) and run:
-
-```sh
-bunx @open-workspace/create import idp saml --file portal-sp.xml \
-  --workspace https://workspace.acme.com --dry-run
-```
-
-It takes the entity ID, ACS URL, NameID format, and the signing certificate
-when there is one. Check its warnings before you enable the app.
+Import each app that signs in with Google over SAML as in
+[SAML apps](migration-other.md#saml-apps). Use the app's **service provider
+metadata XML**, not Google's IdP metadata.
 
 ## Mail from Takeout
-
-```sh
-bunx @open-workspace/create import mbox ~/Downloads/Takeout/Mail \
-  --workspace https://workspace.acme.com --into ada@acme.com
-```
 
 1. Go to [takeout.google.com](https://takeout.google.com) and choose
    **Deselect all**.
@@ -89,9 +75,15 @@ bunx @open-workspace/create import mbox ~/Downloads/Takeout/Mail \
 3. Choose **Next step**, then **Export once**, with the largest file size.
 4. Wait for Google's email with the download link (hours to days) and unpack
    the archive.
+5. Run the import. Pass one `.mbox` file, or the `Takeout` folder for all of
+   them:
 
-Pass the `.mbox` file, or the `Takeout` folder for all of them. A Google
-Workspace administrator may have turned Takeout off.
+```sh
+bunx @open-workspace/create import mbox ~/Downloads/Takeout/Mail \
+  --workspace https://workspace.acme.com --into ada@acme.com
+```
+
+A Google Workspace administrator may have turned Takeout off.
 
 | Option                     | What it does                                                 |
 | -------------------------- | ------------------------------------------------------------ |
@@ -103,7 +95,7 @@ Workspace administrator may have turned Takeout off.
 
 ## Mail over IMAP
 
-Gmail doesn't accept your normal password over IMAP, so create an app password:
+Gmail doesn't accept your normal password over IMAP. Create an app password:
 
 1. Turn on 2-Step Verification at
    [myaccount.google.com/security](https://myaccount.google.com/security).
@@ -112,6 +104,7 @@ Gmail doesn't accept your normal password over IMAP, so create an app password:
 3. In Gmail, open **Settings → See all settings → Forwarding and POP/IMAP**
    and check that IMAP is on. Under **Labels**, keep **Show in IMAP** on for
    **All Mail**.
+4. Run the import:
 
 ```sh
 GMAIL_APP_PASSWORD=… bunx @open-workspace/create import imap \
@@ -119,15 +112,16 @@ GMAIL_APP_PASSWORD=… bunx @open-workspace/create import imap \
   --workspace https://workspace.acme.com --into ada@acme.com
 ```
 
-If app passwords are off for your account, use `--access-token` or Takeout.
-Spam and Trash aren't imported over IMAP. Gmail sends about 2.5 GB a day, so
-for a larger mailbox run the command again the next day.
+- If app passwords are off for your account, use `--access-token` or Takeout.
+- Spam and Trash aren't imported over IMAP.
+- Gmail sends about 2.5 GB a day. For a larger mailbox, run the command again
+  the next day.
 
 ## Labels and threads
 
-A Gmail message can have many labels. In the workspace a conversation is in one
-place: Inbox, Archive, Spam or Trash, and in the Inbox it can be in one custom
-folder.
+A Gmail message can have many labels. A workspace conversation is in one
+place: Inbox, Archive, Spam or Trash, plus at most one custom folder in the
+Inbox.
 
 | Gmail                          | In the workspace                          |
 | ------------------------------ | ----------------------------------------- |
@@ -141,10 +135,8 @@ folder.
 | Drafts, Chats                  | Skipped                                   |
 | Starred, Important, Categories | Dropped                                   |
 
-A thread with several labels goes to the first one in `--folder-priority`,
-otherwise to the label most of its messages have. A mailbox can have up to 100
-custom folders.
-
-Mail that a filter labelled and kept out of the Inbox goes to Archive, without
-the label. With `--archived-labels folder` it goes to the label's folder
-instead.
+- A thread with several labels goes to the first one in `--folder-priority`.
+  Otherwise it goes to the label most of its messages have.
+- A mailbox can have up to 100 custom folders.
+- Mail a filter labelled and kept out of the Inbox goes to Archive, or to the
+  label's folder with `--archived-labels folder`.

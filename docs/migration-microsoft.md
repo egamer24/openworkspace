@@ -1,19 +1,18 @@
 # Migrate from Microsoft 365
 
-Bring over people, groups and apps from Entra ID, and mail over IMAP. See
+Import people, groups and apps from Entra ID, and mail over IMAP. See
 [Migration](migration.md) for the cutover steps.
 
 ## People, teams and apps
 
-In the Entra admin center:
-
-1. Register a single-tenant app and turn on **Allow public client flows** under
-   **Authentication**.
-2. Grant admin consent for the delegated Microsoft Graph permissions
+1. In the Entra admin center, register a single-tenant app. Under
+   **Authentication**, turn on **Allow public client flows**.
+2. Grant admin consent for these delegated Microsoft Graph permissions:
    `User.Read.All`, `GroupMember.Read.All`, `Member.Read.Hidden` and
    `Application.Read.All`.
-3. Copy the directory (tenant) ID and application (client) ID from the
-   registration's **Overview**.
+3. On the registration's **Overview**, copy the directory (tenant) ID and the
+   application (client) ID.
+4. Run the import:
 
 ```sh
 bunx @open-workspace/create import idp entra --tenant "$TENANT_ID" --client-id "$CLIENT_ID" \
@@ -30,16 +29,14 @@ What carries over:
 - Microsoft 365 groups keep whether they accept mail from outside. Other
   mail-enabled groups accept mail only from the workspace. Exchange moderation
   and per-sender restrictions don't carry over.
-- The tenant's OIDC app registrations, with the browser origins of their
-  single-page app redirect URLs. Apps that are both public and confidential
-  are skipped.
-- SAML enterprise apps with one identifier and reply URL. For the others,
-  import the app's metadata with `import idp saml` (see
-  [Other sources](migration-other.md#saml-apps)).
+- OIDC app registrations. Single-page apps keep the browser origins of their
+  redirect URLs. Apps that are both public and confidential are skipped.
+- SAML enterprise apps with one identifier and one reply URL. For other SAML
+  apps, see [SAML apps](migration-other.md#saml-apps).
 
 ## Mail
 
-Microsoft 365 needs an OAuth access token over IMAP, which you get yourself:
+Microsoft 365 needs an OAuth access token over IMAP, which you get yourself.
 
 ```sh
 bunx @open-workspace/create import imap \
@@ -47,5 +44,5 @@ bunx @open-workspace/create import imap \
   --workspace https://workspace.acme.com --into ada@acme.com
 ```
 
-See [Mail over IMAP](migration-other.md#imap) for how folders map and how to
-import many accounts.
+See [IMAP](migration-other.md#imap) for how folders map and how to import many
+accounts.

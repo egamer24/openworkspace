@@ -18,8 +18,8 @@ This page is for people working on the OpenWorkspace repository itself.
 ## Run locally
 
 You need [Bun](https://bun.sh) at the version in `package.json`'s
-`packageManager`, and Docker for the Office preview container, the stack tests,
-and the e2e suites.
+`packageManager`. You also need Docker for the Office preview, the stack tests
+and the e2e tests.
 
 ```sh
 bun install
@@ -29,16 +29,15 @@ bun run dev
 This serves core and `Email()` at [http://localhost:5173](http://localhost:5173).
 Choose **Open seeded local demo** to sign in without a passkey. The demo has an
 administrator, a member, an invited person, teams, and sample mail on
-`demo.example`. Mail you send locally is written to `.alchemy/local/email`.
+`demo.example`. Mail you send is written to `.alchemy/local/email`.
 
-To try the invitation and recovery screens, open
-`/invite/demo-invitation-token` (signed out) or
-`/recover/demo-recovery-token`.
-
-`bun run dev` in `packages/core` serves core alone, without modules, on port 5175.
-
-Locally, image resizing is emulated with Sharp. It fits non-square images
-inside the square instead of cropping them as production does.
+- To see the invitation and recovery screens, open
+  `/invite/demo-invitation-token` (signed out) or
+  `/recover/demo-recovery-token`.
+- To serve core alone, without modules, run `bun run dev` in `packages/core`.
+  It uses port 5175.
+- Image resizing uses Sharp locally. It fits non-square images inside the
+  square instead of cropping them as production does.
 
 ## Checks
 
@@ -52,46 +51,46 @@ bun run test:e2e       # Playwright for core and email, then the Notes example
 
 Lint and format use [Ultracite](https://www.ultracite.ai)'s oxlint and oxfmt
 presets plus the vendored [anti-slop](../tools/oxlint/anti-slop/SOURCE.md)
-rules. Every rule that's turned off says why in `oxlint.config.ts`. To disable a
-rule on one line, write `// oxlint-disable-next-line rule -- reason`.
+rules. `oxlint.config.ts` says why each disabled rule is off. To disable a rule
+on one line, write `// oxlint-disable-next-line rule -- reason`.
 
 CI runs lint, the format check, typecheck and unit tests on pull requests and
-pushes to `master`. Run the stack and e2e suites locally.
+pushes to `master`. Run the stack and e2e tests locally.
 
 ## Tests
 
 Tests live in the package they test:
 
 - `test/unit` runs with plain `bun test` and needs no Worker.
-- `test/stack` deploys a real stack in Alchemy's local runtime and drives it
+- `test/stack` deploys a real stack in Alchemy's local runtime and calls it
   over HTTP. A test Worker adds routes under `/api/__test` to reach the
-  database, storage, queues, inbound mail, and the cron. Each file starts from
+  database, storage, queues, inbound mail and the cron. Each file starts from
   an empty workspace.
 - `test/e2e` runs Playwright (desktop and mobile) against the package's dev
   stack.
 
-The test helpers in `packages/core/testing` are published, so module authors
-can use them too.
+Module authors can use the test helpers too: `packages/core/testing` is
+published.
 
-Each run uses its own stage (`test_$USER`, `e2e_$USER`, `dev_$USER`), so dev,
-stack and e2e runs can happen at the same time.
+Dev, stack and e2e runs each use their own stage (`dev_$USER`, `test_$USER`,
+`e2e_$USER`), so they can run at the same time.
 
 `bun run test:example` packs core, copies the Notes example out of the
 repository, installs it, adds a module with the scaffold, and runs its tests.
-Add `--keep` to look at the project afterwards.
+Add `--keep` to keep the project afterwards.
 
 ## Schema changes
 
 Run `bun run db:generate` in the package that owns the table. In
 `packages/email` this generates both the D1 migrations and the mailbox's own
-database migrations. SQL that Drizzle can't express goes in a custom migration
+database migrations. Put SQL that Drizzle can't express in a custom migration
 (`drizzle-kit generate --custom`). There are no database triggers.
 
 ## Docs and website
 
 `apps/landing` builds `/docs/<name>` from this folder. Link between docs with
-relative paths, such as `[Webhooks](webhooks.md#verify-deliveries)`. A new doc
-also needs an entry in `apps/landing/src/docs.ts`.
+relative paths, such as `[Webhooks](webhooks.md#verify-deliveries)`. Add each
+new doc to `apps/landing/src/docs.ts`.
 
 ```sh
 bun run dev:site       # http://localhost:4321
@@ -100,12 +99,12 @@ bun run preview:site
 ```
 
 Pushes to `master` that change the site or `docs/` deploy it
-(`.github/workflows/landing.yml`); `bun run deploy` in `apps/landing` deploys
-it by hand.
+(`.github/workflows/landing.yml`). To deploy by hand, run `bun run deploy` in
+`apps/landing`.
 
-The app's screenshots on the site, its link preview (`og.png`) and the
-README's picture are taken from the local demo. After a change to what they
-show, retake them all with `bun run dev` running:
+The site's screenshots, its link preview (`og.png`) and the README's picture
+come from the local demo. If you change what they show, retake them all while
+`bun run dev` is running:
 
 ```sh
 bun run --cwd apps/landing screenshots
@@ -113,13 +112,15 @@ bun run --cwd apps/landing screenshots
 
 ## Release
 
-Collect admin-facing changes under `## Unreleased` in the root
-`CHANGELOG.md`. Before tagging, move those entries under a heading such as
-`## 1.2.3 — 2026-11-21`. Use `### Added`, `### Changed` and `### Fixed` as
-needed. Put any manual steps under `### Upgrade notes`.
+1. Collect admin-facing changes under `## Unreleased` in the root
+   `CHANGELOG.md`.
+2. Before tagging, move them under a version heading such as
+   `## 1.2.3 — 2026-11-21`. Use `### Added`, `### Changed` and `### Fixed` as
+   needed, and put manual steps under `### Upgrade notes`.
+3. Push the matching tag, such as `v1.2.3`.
 
-Push the matching tag (for example, `v1.2.3`). The workflow verifies the
-package versions and changelog section, publishes core, email and create to npm
-with trusted publishing, then creates a GitHub Release with that section as its
-notes. A retry skips packages and releases already published. Administration
-reads stable GitHub Releases to show what changed since the installed version.
+The workflow checks the package versions and the changelog section, publishes
+core, email and create to npm with trusted publishing, and creates a GitHub
+Release with that section as its notes. A retry skips anything already
+published. Administration reads stable GitHub Releases to show what changed
+since the installed version.

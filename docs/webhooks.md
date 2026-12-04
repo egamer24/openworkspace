@@ -1,23 +1,23 @@
 # Webhooks
 
-Webhooks send an HTTP request to your endpoint when something happens in the
-workspace, such as a person joining or an email arriving.
+A webhook sends an HTTP request to your endpoint when something happens, such
+as a person joining or an email arriving.
 
 ## Add an endpoint
 
-1. Open **Administration → Webhooks**. You need to be an administrator, or have
+1. Open **Administration → Webhooks**. You need to be an administrator or have
    the "Manage webhooks" permission.
 2. Enter the endpoint's URL and choose its events.
-3. For email events, select personal or shared inboxes you can access. For mail
-   routed through an alias, select the inbox that receives the message.
-4. Save, and copy the signing secret. It's shown only now, or when you rotate
+3. For email events, select the inboxes to cover, from those you can access.
+   For mail sent to an alias, select the inbox it delivers to.
+4. Save, and copy the signing secret. It's shown only now and when you rotate
    it.
 
-If the person who saved an endpoint loses access to one of its mailboxes, that
-mailbox's mail is skipped until someone with access to all of them chooses
-**Resume delivery with my access**.
-
 Failed deliveries are retried up to five times.
+
+If the person who saved an endpoint loses access to one of its mailboxes, that
+mailbox's mail is skipped. Someone with access to all of them can choose
+**Resume delivery with my access**.
 
 ## Events
 
@@ -32,13 +32,13 @@ Failed deliveries are retried up to five times.
 | `email.received`  | Mail arrives in a covered mailbox                        |
 | `email.sent`      | Mail is sent from a covered mailbox                      |
 
-Email events include the message body and a list of attachments, without
-their contents. Modules can add their own events.
+Email events include the message body and a list of attachments, but not the
+attachment contents. Modules can add their own events.
 
 ## Verify deliveries
 
-Deliveries follow [Standard Webhooks](https://www.standardwebhooks.com/), so
-you can verify them with any of its libraries:
+Deliveries follow [Standard Webhooks](https://www.standardwebhooks.com/). Verify
+them with any of its libraries:
 
 ```ts
 import { Webhook } from "standardwebhooks";
@@ -55,8 +55,8 @@ webhook-timestamp: 1787580000
 webhook-signature: v1,<base64 HMAC-SHA256 of "id.timestamp.body">
 ```
 
-The `webhook-id` stays the same on retries, so use it to skip duplicates. The
-event type is in the payload's `type` field.
+`webhook-id` stays the same on retries; use it to skip duplicates. The event
+type is in the payload's `type` field.
 
 ## Declare endpoints in code
 
@@ -82,5 +82,5 @@ Effect.gen(function* () {
 });
 ```
 
-Endpoints declared in code cover every mailbox, and are read-only in the admin
+Endpoints declared in code cover every mailbox and are read-only in the admin
 UI.

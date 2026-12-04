@@ -1,14 +1,11 @@
 # Modules
 
-A module adds an app to the workspace. It can bring its own database tables,
-API routes, MCP tools, permissions and OAuth scopes, webhook events, and
-screens: an app in the switcher, Settings sections, and Administration
-sections. Mail ([`@open-workspace/email`](../packages/email/README.md)) is a
-module.
+A module adds an app to the workspace: its own tables, API routes, MCP tools,
+permissions and OAuth scopes, webhook events, and screens. Mail
+([`@open-workspace/email`](../packages/email/README.md)) is a module.
 
 You write a module inside your deployment project and list it in
-`alchemy.run.ts`. Each deploy builds the listed modules and applies their
-migrations, so you don't register or publish anything.
+`alchemy.run.ts`. Each deploy builds it and applies its migrations.
 
 ```ts
 // alchemy.run.ts
@@ -35,9 +32,9 @@ bunx @open-workspace/create module time-off
 ```
 
 This writes `modules/time-off/` with a table, an API route with read and write
-scopes, an MCP tool, a webhook event, and an app at `/time-off`. It also adds
-the dependencies and a `db:generate:time-off` script to `package.json`, and
-lists `TimeOff()` in `alchemy.run.ts`, or prints the lines to add.
+scopes, an MCP tool, a webhook event, and an app at `/time-off`. It adds the
+dependencies and a `db:generate:time-off` script to `package.json`, and lists
+`TimeOff()` in `alchemy.run.ts` (or prints the lines to add).
 
 Then:
 
@@ -50,15 +47,16 @@ from Notes when you need them.
 
 ## How a module is built
 
-A module has three parts. Code they share (ids, scopes, permissions, webhook
-events) goes in the module's `shared/` folder and imports only
-`@open-workspace/core/shared`.
+A module has three parts:
 
 | Part    | Type                   | Runs           | What it declares                                                                                       |
 | ------- | ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------ |
 | Alchemy | `WorkspaceModuleInfra` | On deploy      | The module's `name`, its entry files and migrations, and the Cloudflare resources it binds             |
 | Server  | `WorkspaceModule`      | In the Worker  | Routes, permissions, OAuth scopes, MCP tools, webhook events, and event, queue, mail and cron handlers |
 | Client  | `ClientModule`         | In the browser | The app in the switcher, its screens, and Settings and Administration sections                         |
+
+Code the parts share (ids, scopes, permissions, webhook events) goes in the
+module's `shared/` folder and imports only `@open-workspace/core/shared`.
 
 ```ts
 // modules/notes/alchemy.ts
@@ -72,19 +70,51 @@ export function Notes() {
 }
 ```
 
+```ts
+// modules/notes/worker/module.ts; index.ts (server.entry) exports it as default
+export function notes() {
+  return {
+    name: NOTES_MODULE,
+    accountApi: notesAccountApi,
+    permissions: notesPermissions,
+    oauthScopes: notesOauthScopes,
+    webhookEvents: notesWebhookEvents,
+    mcpTools: () => import("./mcp").then((tools) => tools.registerNotesTools),
+  } satisfies WorkspaceModule;
+}
+```
+
+```ts
+// modules/notes/src/client.tsx
+const notes: ClientModule = {
+  name: NOTES_MODULE,
+  app: { label: "Notes", Icon: NotebookPen, path: NOTES_PATH },
+  routes: [
+    {
+      path: NOTES_PATH,
+      Component: lazy(() =>
+        import("./notes-page").then((m) => ({ default: m.NotesPage }))
+      ),
+    },
+  ],
+  webhookEvents: notesWebhookEvents,
+};
+export default notes;
+```
+
 The rest of `WorkspaceModuleInfra`:
 
-| Field            | What it does                                                                                                                                                                 |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server.classes` | Durable Object and Container classes `server.entry` exports, so bindings can name them as `className`.                                                                       |
-| `env`            | Worker bindings: R2 buckets, Durable Objects, queues, plain values. An Effect when they come from resources; a function `({ origin }) => …` when they need the app's origin. |
-| `secrets`        | Names of optional secrets, bound when set in the environment or `.env` at deploy.                                                                                            |
-| `aiFeatures`     | AI features the module offers, `{ name: description }`. `ai.features` in alchemy.run.ts turns them on; the Worker gets one with `aiModel(env, name)`.                        |
-| `consumers`      | Queues the Worker consumes: `{ id, role, queue, settings }`. A batch goes to the server's `queues[role]`.                                                                    |
-| `crons`          | Cron schedules of the module's own (see [Cron](#cron)).                                                                                                                      |
-| `routes`         | Path prefixes outside `/api` the module's `routes` serve, e.g. `["/jmap"]`. Without it, the app's static files answer them.                                                  |
-| `client.assets`  | Folders copied into the app as they are: `{ from, to }`.                                                                                                                     |
-| `afterWorker`    | Runs once the Worker exists, with its name and the workspace's `domains`, e.g. to route mail to it.                                                                          |
+| Field            | What it does                                                                                                                        |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `server.classes` | Durable Object and Container classes `server.entry` exports, so bindings can name them as `className`.                              |
+| `env`            | Worker bindings: R2 buckets, Durable Objects, queues, plain values. An Effect for resources; `({ origin }) => …` to use the origin. |
+| `secrets`        | Names of optional secrets, bound when set in the environment or `.env` at deploy.                                                   |
+| `aiFeatures`     | `{ name: description }`. `ai.features` in alchemy.run.ts turns them on; the Worker gets one with `aiModel(env, name)`.              |
+| `consumers`      | Queues the Worker consumes: `{ id, role, queue, settings }`. A batch goes to the server's `queues[role]`.                           |
+| `crons`          | The module's own cron schedules (see [Cron](#cron)).                                                                                |
+| `routes`         | Path prefixes outside `/api` the server's `routes` serve, e.g. `["/jmap"]`. Without it, the app's static files answer them.         |
+| `client.assets`  | Folders copied into the app as they are: `{ from, to }`.                                                                            |
+| `afterWorker`    | Runs once the Worker exists, with its name and the workspace's `domains`, e.g. to route mail to it.                                 |
 
 Type the bindings by extending the global `Env`:
 
@@ -100,8 +130,8 @@ export {};
 
 ## Public API
 
-Import core and mail only through these entry points; anything else can change in any
-release. The doc comments in each entry file are the reference.
+Import core and mail only through these entry points. Anything else can change
+in any release. The doc comments in each entry file are the reference.
 
 | Entry                                                                       | Where it runs | What's in it                                                                                                     |
 | --------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -119,29 +149,25 @@ release. The doc comments in each entry file are the reference.
 
 ## Tables and migrations
 
-Your tables live in the workspace's D1 database, next to core's, and can
-reference core's tables such as `users.id` (import them from
-`@open-workspace/core/schema`). Declare them with Drizzle and
-generate migrations with `drizzle-kit generate`. Read and write with
-`createDb(c.env.DB)`.
+Your tables live in the workspace's D1 database, next to core's. They can
+reference core's tables, such as `users.id`, imported from
+`@open-workspace/core/schema`. Declare them with Drizzle, generate migrations
+with `drizzle-kit generate`, and query with `createDb(c.env.DB)`.
 
-Each module's migrations are a history of their own, recorded in
-`__alchemy_migrations_<name>` and applied after core's, so a module added
-later or a new core migration never conflicts with them.
+Each module's migrations run after core's and are tracked separately, so they
+never conflict with core's or another module's.
 
-Once you've deployed, keep these stable:
-
-- The module's `name`. Renaming it makes every migration run again.
-- Migration files. Add new ones; never edit, rename or delete a deployed one.
-
-Prefix table names with the module's name (Notes uses `notes` and
-`note_preferences`), because all modules share one namespace.
+- Prefix table names with the module's name (Notes uses `notes` and
+  `note_preferences`). All modules share one namespace.
+- Never change the module's `name` once deployed. Renaming it runs every
+  migration again.
+- Never edit, rename or delete a deployed migration. Add new ones.
 
 ## Routes, scopes and permissions
 
-Routes are Hono apps mounted under `/api`. Put `requireAuth` in front, and give
-each route the OAuth scope a token needs with `oauthScope(...)`. A route
-without a scope refuses tokens. Browser sessions don't use scopes.
+`accountApi` is a Hono app mounted under `/api`. Put `requireAuth` in front,
+and give each route the OAuth scope a token needs with `oauthScope(...)`. A
+route without a scope refuses tokens. Browser sessions don't use scopes.
 
 ```ts
 const ownNotes = new Hono<AppEnv>()
@@ -150,50 +176,42 @@ const ownNotes = new Hono<AppEnv>()
   .post("/", oauthScope(NOTES_WRITE_SCOPE), zValidator("json", noteInputSchema), async (c) => { … });
 ```
 
-- Scopes are named `area.name`, in lowercase letters and underscores. Mark the
-  everyday ones `byDefault`.
-- Permissions are what an administrator can grant a member. Guard their
-  routes with `requirePermission(id)`, under `/api/admin/<section>`.
-- Team permissions (`teamPermissions`) are what a team's members may do with
-  what the team holds, set per member in the team editor: mail's `send_mail`
-  lets a member send from the team's addresses. A new member gets every one;
-  everyone on a team for everyone holds them all (`teamMembership.permissions`
-  is then null). Ids are unique across the workspace.
-- Register MCP tools through `tool(scope)`, and implement them by calling your
-  own routes through `api`, so a token only sees what its scopes allow.
-- Declare webhook events once in `shared/`, on both the server and client
-  parts, and send them with `queueWebhookEvent`.
-- Paths outside `/api` go in the server's `routes`, mounted at the Worker
-  root, and their prefixes in `WorkspaceModuleInfra.routes`.
+| Field             | What it is                                                                                                                                                                                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `oauthScopes`     | `{ group, title, scopes: [{ id, label, byDefault? }] }`. Ids are `area.name`, lowercase letters and underscores. Mark the everyday ones `byDefault`.                                                                                                              |
+| `permissions`     | What an administrator can grant a member: `{ id, label, description, scope }`. Guard their routes with `requirePermission(id)`, under `/api/admin/<section>`.                                                                                                     |
+| `teamPermissions` | `{ id, label, description }`: what a team's members may do with what the team holds, set per member in the team editor (mail's `send_mail`). A new member gets all of them. On a team for everyone, members hold them all (`teamMembership.permissions` is null). |
+| `mcpTools`        | A loader for the MCP tools. Register each through `tool(scope)`, and implement it by calling your own routes through `api`, so a token only sees what its scopes allow.                                                                                           |
+| `webhookEvents`   | `{ [event]: { label, description } }`. Declare them once in `shared/` and set them on both the server and client parts. Send them with `queueWebhookEvent`.                                                                                                       |
+| `routes`          | Routes outside `/api`, mounted at the Worker root. List their prefixes in `WorkspaceModuleInfra.routes` too.                                                                                                                                                      |
 
-## Hooks and events
+Permission, team permission and scope ids are unique across the workspace.
 
-### Hooks
+## Hooks
 
-Core calls a module's `hooks` when people or teams change. Each runs for
-every module, even when another module's fails.
+Core calls a module's `hooks` when people or teams change. Each runs for every
+module, even when another module's fails.
 
-| Hook                                 | Runs                                                                                                  |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `personCreating(db, person)`         | When a person is added. Returns D1 statements core runs in the batch that adds them (mail's mailbox). |
-| `personCreated(env, userId)`         | After an invitation or a restore added someone. A failure is logged.                                  |
-| `personRenamed(db, person)`          | When an administrator renames someone. Returns D1 statements core runs with the rename.               |
-| `teamsChanged(env, teamIds)`         | After teams' members, their team permissions, or "everyone" changed. A failure is logged.             |
-| `personErased(env, userId, actorId)` | When an administrator deletes a disabled person, before core deletes anything of theirs.              |
-| `sessionsRevoked(db, userId)`        | When all of a person's sessions are revoked. Returns D1 statements core runs in its own batch.        |
+| Hook                                 | When it runs                                                                              |
+| ------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `personCreating(db, person)`         | A person is being added. Returns D1 statements core runs in the batch that adds them.     |
+| `personCreated(env, userId)`         | After an invitation or a restore added someone. A failure is logged.                      |
+| `personRenamed(db, person)`          | An administrator renames someone. Returns D1 statements core runs with the rename.        |
+| `teamsChanged(env, teamIds)`         | After teams' members, their team permissions, or "everyone" changed. A failure is logged. |
+| `personErased(env, userId, actorId)` | An administrator deletes a disabled person, before core deletes anything of theirs.       |
+| `sessionsRevoked(db, userId)`        | All of a person's sessions are revoked. Returns D1 statements core runs in its own batch. |
 
-- A person signs in as `users.email`, on one of the workspace's `domains`.
-  If a `personCreating` statement fails, as when the address is already
-  taken, the person isn't added.
-- An administrator deletes a disabled person under **Administration →
-  People**. In `personErased`, delete what the module keeps for them (rows,
-  R2 objects, Durable Object state), and give what they made for the
-  workspace to `actorId`. A failure stops the deletion and the
-  administrator can try again, so make it idempotent. A row of the module
-  that still references the person or a team (a foreign key) keeps it from
-  being deleted.
+- `personCreating` gets `{ id, name, email, createdByUserId, now }`. The
+  person signs in as `email`, on one of the workspace's `domains`. If one of
+  its statements fails (say, the address is taken), the person isn't added.
+  Mail creates the mailbox here.
+- In `personErased`, delete what the module keeps for the person (rows, R2
+  objects, Durable Object state), and give what they made for the workspace
+  to `actorId`. A failure stops the deletion and the administrator can retry,
+  so make it idempotent. A module row that still references the person or a
+  team through a foreign key blocks the deletion.
 
-### Events
+## Events
 
 `on` handles webhook events: core's, mail's or another module's.
 
@@ -211,34 +229,31 @@ on: {
   `data`.
 - A failed handler is retried with backoff, up to five attempts. It may also
   run twice for one event, so use `event.id` to do the work once.
-- The Worker refuses to start if a module handles an event no module sends.
+
+### MCP events
 
 `mcpEvents` offers the module's own events to MCP clients
-([Events](mcp-and-jmap.md#events)), each made with `mcpEvent`: the scope a
-client needs, the arguments a subscription may narrow it by, and the small
-payload it carries, built once from the event's webhook source.
+([Events](mcp-and-jmap.md#events)). Make each with `mcpEvent`:
 
 ```ts
 mcpEvents: {
   "invoice.paid": mcpEvent({
     description: "An invoice was paid.",
-    scope: "billing.read",
-    arguments: z.object({ customer: z.string().optional() }),
+    scope: "billing.read", // what a client needs to subscribe
+    arguments: z.object({ customer: z.string().optional() }), // what a subscription may narrow by
     payload: z.object({ invoiceId: z.string(), customer: z.string() }),
-    data: async (env, source) => invoiceSummary(env, source),
+    data: async (env, source) => invoiceSummary(env, source), // built once from the event's webhook source
     matches: (data, args) => !args.customer || data.customer === args.customer,
   }),
 },
 ```
 
-An event can be about something people open one by one, a resource: mail's
-`email.received` is about a mailbox. The module declares the kind in
-`resources`, with a view of who can open which and a list for the webhook
-editor, and the event names it (`resource: "mailbox"` on its declaration,
-`resourceId` on its source). Core then adds the resource's argument
-(`mailboxes`) to subscriptions and delivers only to people who can open it,
-and a webhook gets it only for the resources it names while whoever saved
-it may route them (administrators: any).
+### Resources
+
+Some events are about a resource people open one by one: mail's
+`email.received` is about a mailbox. Declare the kind in `resources`, and name
+it on the event: `resource: "mailbox"` on its declaration, `resourceId` on its
+source.
 
 ```ts
 resources: {
@@ -251,21 +266,27 @@ resources: {
 },
 ```
 
-### Cron
+- `access` is a table or view of who can open which; `list` feeds the webhook
+  editor.
+- Core adds the argument (`mailboxes`) to MCP subscriptions and delivers only
+  to people who can open the resource.
+- A webhook gets the event only for the resources it names, and only while
+  whoever saved it may still route them (administrators: any).
+
+## Cron
 
 `scheduled(controller, env, ctx)` runs on core's hourly cron (`17 * * * *`).
-For a schedule of its own, a module lists it in `WorkspaceModuleInfra`:
+For a schedule of its own, list it in `WorkspaceModuleInfra`:
 
 ```ts
 crons: ["0 3 * * *"], // five single-spaced fields
 ```
 
-`scheduled` then also runs for it, with `controller.cron` naming the one that
-fired. It never runs for another module's schedule. The Worker gets one Cron
-Trigger per distinct schedule, and a deploy asking for more than five in all
-fails (Cloudflare's limit on Workers Free).
+`scheduled` then also runs for it, with `controller.cron` naming the schedule
+that fired. It never runs for another module's schedule. All modules together
+may have at most five distinct schedules (Cloudflare's limit on Workers Free).
 
-### Checks
+## Checks
 
 The Worker refuses to start, or the deploy fails, if:
 
@@ -273,14 +294,14 @@ The Worker refuses to start, or the deploy fails, if:
   or binding, or a binding core uses;
 - two modules handle incoming mail (`email`);
 - a module handles an event no module sends;
-- a server factory returns a module of another name than its
+- a server factory returns a module with a different name than its
   `WorkspaceModuleInfra`;
 - a cron schedule is malformed, or there are more than five;
 - a protected resource is invalid (see [Protected resources](#protected-resources)).
 
-A Settings or Administration section, a `person` or `team` section, a
-`notifications` block or a share target whose id is taken is left out, with an
-error in the browser console.
+In the browser, a Settings or Administration section, `person` or `team`
+section, `notifications` block or share target whose id is taken is left out,
+with an error in the console.
 
 ## Sending mail
 
@@ -311,7 +332,7 @@ const { messageId } = await sendMail(env, {
 - The message is sent as if the person wrote it: stored in the mailbox's Sent,
   archived, and announced as `email.sent`.
 - It throws `MailSendError` with `code` `FORBIDDEN` when the person can't send
-  from the mailbox, or `INVALID` when the message is.
+  from the mailbox, or `INVALID` when the message is invalid.
 - `mailEventData(event)` gives an `email.received` or `email.sent` event's
   `{ mailbox, email }`.
 - `readReceivedMessage(env, { mailboxId, messageId })` gives a received
@@ -320,10 +341,9 @@ const { messageId } = await sendMail(env, {
 
 ## Push notifications
 
-Core keeps each person's devices: they turn notifications on for a browser
-under **Settings → Notifications**, and that one subscription serves every
-module (a browser has a single one for the app). A module only decides who
-hears about what:
+People turn notifications on per browser under **Settings → Notifications**.
+That one subscription serves every module. A module only decides who hears
+about what:
 
 ```ts
 import { sendPush } from "@open-workspace/core/module";
@@ -336,19 +356,19 @@ await sendPush(env, event.userId, {
 });
 ```
 
-`sendPush` queues one delivery per device of the person, if they're active,
-and resolves once queued. A delivery is retried while the push service is
-down and dropped after 15 minutes. To let people choose what notifies them
-(mail does it per mailbox), keep the preference in the module's own tables
-and Settings section, and check it before calling `sendPush`.
-
-A module with a push protocol of its own (mail's JMAP push) gets the VAPID
-keys from `vapidConfiguration(env)`, and checks a URL it is given with
-`isPublicPushEndpoint`.
+- `sendPush` queues one delivery per device of the person, if they're active,
+  and resolves once queued. A delivery is retried while the push service is
+  down and dropped after 15 minutes.
+- To let people choose what notifies them (mail does it per mailbox), keep
+  the preference in your own tables and Settings section, and check it before
+  calling `sendPush`.
+- A module with its own push protocol (mail's JMAP push) gets the VAPID keys
+  from `vapidConfiguration(env)`, and checks a URL it is given with
+  `isPublicPushEndpoint`.
 
 ## Protected resources
 
-A module that speaks a protocol of its own to apps (mail's JMAP; a calendar's
+A module that speaks its own protocol to apps (mail's JMAP; a calendar's
 CalDAV, say) declares it as an OAuth protected resource. Apps then get tokens
 issued for that endpoint alone ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)),
 and find where to sign in from its metadata
@@ -378,25 +398,21 @@ const davRoutes = new Hono<AppEnv>().use("/dav/*", async (c, next) => {
 - Core serves the metadata at `/.well-known/oauth-protected-resource/dav`, and
   accepts `https://<host>/dav` as a token's `resource`.
 - A token for it carries only the module's `oauthScopes` (and identity
-  scopes): others an app asks for are dropped before consent. It works on the
-  module's routes that check it with `resourceAccessToken`, and nowhere else:
-  not on `/api`, MCP or another module's resource. A token for any of those is
-  refused there.
-- `resourceChallenge` is the `WWW-Authenticate` for a 401: the metadata's
-  address and the scopes the resource takes, and `error="invalid_token"` when
-  the request sent a token.
+  scopes). It works only on routes that check it with `resourceAccessToken`.
+  Tokens for `/api`, MCP or another resource are refused there, and this one
+  is refused on them.
+- `resourceChallenge` is the `WWW-Authenticate` value for a 401.
 - An administrator's app that asks only for the module's scopes and names no
   resource gets a token for the module's first one (a mail app gets JMAP).
-- List the path in `WorkspaceModuleInfra.routes` too, so it runs on the
-  Worker. The Worker refuses to start if a path isn't lowercase segments,
-  overlaps core's (`/api`, `/mcp`, `/oauth`, `/.well-known`, …) or another
-  resource, has no route in the module's `routes`, or the module has no
-  `oauthScopes`.
+- List the path in `WorkspaceModuleInfra.routes` too. The Worker refuses to
+  start if a path isn't lowercase segments, overlaps core's (`/api`, `/mcp`,
+  `/oauth`, `/.well-known`, …) or another resource, has no route in the
+  module's `routes`, or the module has no `oauthScopes`.
 
 ## Backups
 
 With [backups](configuration.md#backups) on, the daily snapshot includes each
-module that sets `backup` on its `WorkspaceModule`, a batch at a time:
+module that sets `backup` on its `WorkspaceModule`, one batch at a time:
 
 ```ts
 backup: {
@@ -407,8 +423,7 @@ backup: {
     snapshot.writeLines("notes", page.map((note) => ({ id: note.id, title: note.title, body: note.body })));
     return page.length === 500 ? page.at(-1).id : null;
   },
-  // What the routes that write a line's data require: core skips the line
-  // for a sign-in without it.
+  // The scopes of the routes that write a line's data.
   restoreScopes: () => ["notes.write"],
   // One line back from `import backup`: add it unless it exists.
   async restore(c, { folder, line, object }) {
@@ -421,20 +436,24 @@ backup: {
 
 `snapshot` has:
 
-- `cursor`: what the last batch returned. Keep a batch small (a few hundred
-  subrequests). A repeated batch must write the same lines again.
-- `writeLines(folder, lines)`: writes JSON lines. Use a folder for each kind of
-  data that restores on its own.
-- `putObject({ body, size, sha256 }, { extension, contentType })`: stores an
-  object once and resolves to its name, `<sha256>.<extension>`. Refer to it in
-  a line as `object`. `body` is a stream (an R2 object's `body`) or bytes;
-  give the size and SHA-256 (hex) you recorded when you stored the file, and
-  core streams it into the backup bucket, so a file needn't fit the Worker's
-  memory. R2 checks the hash: a wrong one rejects, and nothing is stored. An
-  object already stored isn't read again. For bytes in memory without a
-  hash, `backupObject(bytes)` from `@open-workspace/core/module` computes it.
-  Objects no snapshot refers to are deleted.
-- `error(message)`: shown under **Administration → Backups**.
+| Field                                                           | What it does                                                                                              |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `cursor`                                                        | What the last batch returned.                                                                             |
+| `writeLines(folder, lines)`                                     | Writes JSON lines. Use a folder for each kind of data that restores on its own.                           |
+| `putObject({ body, size, sha256 }, { extension, contentType })` | Stores a file once and resolves to its name, `<sha256>.<extension>`. Put that name in a line as `object`. |
+| `error(message)`                                                | Shown under **Administration → Backups**.                                                                 |
+
+Exporting:
+
+- Keep a batch to a few hundred subrequests. A repeated batch must write the
+  same lines again.
+- For `putObject`, `body` is a stream (an R2 object's `body`) or bytes. Pass
+  the size and hex SHA-256 you recorded when you stored the file. Core
+  streams it, so it needn't fit in memory. A wrong hash rejects and stores
+  nothing. For bytes without a hash, use `backupObject(bytes)` from
+  `@open-workspace/core/module`.
+- An object already stored isn't read again. Objects no snapshot refers to
+  are deleted.
 
 ```ts
 const file = await env.FILES.get(row.r2Key);
@@ -445,76 +464,76 @@ const object = await snapshot.putObject(
 snapshot.writeLines("files", [{ id: row.id, object }]);
 ```
 
-What sets the module up again with people and teams, such as mail's
-addresses, goes in core's part of the snapshot instead: `backup.workspace`
-exports it as JSON, and its `restore` runs within core's, after people and
-teams and before SSO apps and webhooks, with who each backed-up person is
-here. It answers how many of each it added, and each backed-up resource's id
-here, so a webhook that named it comes back naming it.
+Restoring:
 
-`import backup` restores core's data, then passes each of the module's lines
-to `restore`. A line that names an object gets it as `object`: `{ body, size,
-sha256 }`, with `body` streamed from the request. Core checks the bytes
-against the name as they pass, and the stream fails before its last byte if
-they don't match, so write it where reading it to the end decides, such as
-R2's `put(key, object.body)`, and commit nothing before it has ended. Core
-then refuses the line. Read small objects with
-`new Response(object.body).text()`.
+- `import backup` restores core's data, then passes each of the module's
+  lines to `restore`. A restore can run again after a failure, so add what's
+  missing and leave what exists.
+- A line runs only if the administrator's sign-in holds the scopes
+  `restoreScopes` returns; otherwise it's reported as skipped and sent again
+  on the next run. Return the scopes of the routes that write the same data.
+  A scope that depends on the object's content is `restore`'s to check, with
+  `holdsScope(c, scope)`.
+- A line that names an object gets it as `object`: `{ body, size, sha256 }`,
+  with `body` streamed from the request. If the bytes don't match the name,
+  the stream fails before its last byte. So write it where reading to the
+  end decides, such as R2's `put(key, object.body)`, and commit nothing
+  before it has ended. Read small objects with
+  `new Response(object.body).text()`.
+- Each object goes in one request, so it can be as large as Cloudflare
+  allows for the plan: 100 MB on Free and Pro, 200 MB on Business, 500 MB on
+  Enterprise. A larger one is reported as failed.
 
-Each object goes in one request, so it can be as large as Cloudflare takes
-for the workspace's plan: 100 MB on Free and Pro, 200 MB on Business, 500 MB
-on Enterprise. A larger request is refused and the line reported as failed.
+Data that sets the module up with people and teams, such as mail's addresses,
+goes in core's part of the snapshot instead, through `backup.workspace`:
 
-A line runs only if the administrator's sign-in holds the scopes
-`restoreScopes` returns for the line; otherwise it's reported as skipped and
-sent again on the next run. Return the scopes of the routes that write the
-same data, so a restore can do no more than the module's API. A scope that
-depends on what the object holds is `restore`'s to check, with `holdsScope(c,
-scope)`. A restore can run again after a failure, so add what's missing and
-leave what exists.
+- `export(db)` returns it as JSON.
+- `restore(c, data, context)` runs within core's restore, after people and
+  teams and before SSO apps and webhooks. `context` maps each backed-up
+  person to who they are here (`personId`). It returns `{ restored,
+  resourceIds }`: how many of each it added, and each backed-up resource's id
+  here, so a webhook that named it still does.
 
 ## Screens
 
 The client entry exports a `ClientModule`. Load every screen with `lazy()`.
 
-- Build screens from `@open-workspace/core/ui`, and start a full-page app's
-  header like the others: the workspace logo, `<AppSwitcher current={MODULE} />`,
-  and the account menu.
+- Build screens from `@open-workspace/core/ui`. Start a full-page app's header
+  like the others: the workspace logo, `<AppSwitcher current={MODULE} />`, and
+  the account menu.
 - Use the theme's color tokens (`bg-surface`, `text-muted-foreground`, …) so
   light and dark mode both work.
-- Keep the screens in the client entry's folder, because Tailwind only scans
-  that folder.
+- Keep the screens in the client entry's folder. Tailwind only scans that
+  folder.
 - In `package.json`, list React, React Router, TanStack Query and sonner at
   core's versions, if the module imports them.
 - `background` is a component mounted while someone is signed in, e.g. for a
   realtime connection.
-- To skip a request when the app opens, `bootstrap.load` on `WorkspaceModule`
+- To save a request when the app opens, `bootstrap.load` on `WorkspaceModule`
   returns what the first screen needs, and `seed` on `ClientModule` puts it in
   the query cache.
 
 ## People, teams and notifications
 
-More fields of `ClientModule` put a module's parts in core's screens:
+These `ClientModule` fields put a module's parts in core's screens:
 
 | Field           | What it adds                                                                                                    |
 | --------------- | --------------------------------------------------------------------------------------------------------------- |
 | `person`        | Panels below a person's card under **Administration → People**: `{ id, Component }`, which gets `{ user }`.     |
-| `team`          | Panels below a saved team's card under **Administration → Teams**, which get `{ team }`.                        |
+| `team`          | Panels below a saved team's card under **Administration → Teams**: `{ id, Component }`, which gets `{ team }`.  |
 | `notifications` | Blocks on **Settings → Notifications**, below this device's switch, e.g. mail's choice of mailboxes.            |
 | `personErasure` | A sentence on what the module's `personErased` deletes, e.g. "Their notes are deleted.", for **Delete person**. |
 
-A `person` or `team` section draws its own panel (`adminPanelClass`,
-`AdminPanelHeader`, `AdminPanelBody` from `@open-workspace/core/ui`) and
-saves on its own, with its own buttons, through
-routes guarded with `requirePermission("manage_people")` or
+A `person` or `team` panel draws itself (`adminPanelClass`, `AdminPanelHeader`,
+`AdminPanelBody` from `@open-workspace/core/ui`) and saves with its own
+buttons. Guard its routes with `requirePermission("manage_people")` or
 `requirePermission("manage_teams")`. A route about a person also takes
-`guardUserTarget("<param>")`, so only administrators act on an
-administrator, as on core's own routes.
+`guardUserTarget("<param>")`, so only administrators act on an administrator.
 
 ## Share targets
 
 The installed app is in the system's share sheet. What is shared opens
-**/share**, which lists the `shareTargets` on `ClientModule` that take it, or
+**/share**, which lists the `shareTargets` on `ClientModule` that accept it, or
 goes straight to the only one:
 
 ```ts
@@ -534,18 +553,17 @@ shareTargets: [
 
 - `shared` has `title`, `text`, `url` (each may be missing) and `files`.
 - With files shared, a target is offered if each file matches one of its
-  `files` patterns (`"image/*"`, `"application/pdf"`, `"*/*"`); without, if it
-  takes `text`.
-- The shared content is dropped once a target's `open` has it. If `open`
-  doesn't navigate, the app opens home; if it rejects, the error shows and the
-  person can pick again.
+  `files` patterns (`"image/*"`, `"application/pdf"`, `"*/*"`). Without
+  files, if it accepts `text`.
+- If `open` doesn't navigate, the app opens home. If it rejects, the error
+  shows and the person can pick again.
 - In Playwright, `shareToApp(page, shared)` from
   `@open-workspace/core/testing/e2e` shares the way the share sheet does.
 
 ## Slots
 
-A module can let others add to its screens. It declares a slot, named
-`<module>.<slot>`, on `ClientExtensions` from `@open-workspace/core/ui`, and
+A module can let others add to its screens. It declares a slot named
+`<module>.<slot>` on `ClientExtensions` from `@open-workspace/core/ui`, and
 reads the entries with `moduleExtensions`, in the order the modules are listed:
 
 ```ts
@@ -558,8 +576,9 @@ declare module "@open-workspace/core/ui" {
 const actions = moduleExtensions("calendar.eventActions");
 ```
 
-Other modules give entries in `extensions` on their `ClientModule`. A slot's
-types come from the module that declares it, so they need it installed.
+Other modules add entries through `extensions` on their `ClientModule`. A
+slot's types come from the module that declares it, so that module must be
+installed.
 
 ### Mail's slots
 
@@ -589,14 +608,14 @@ extensions: { "email.messageActions": [createNote] },
 | `email.recipientSources`  | `{ id, search(query, { signal }) }` | In the recipient fields' suggestions, after mail's own, each address once. `search` resolves to `{ name?, address }[]`.                                                                              |
 | `email.messagePanels`     | `{ id, label, Icon, Component }`    | A toggle in the conversation's toolbar opens it beside the conversation, or in a sheet on narrow screens. Gets `mailboxId`, `messageId`, `conversationId` and `from` of the latest incoming message. |
 
+- Prefix an entry's `id` with the module's name, so it is unique in its slot.
 - Content types are compared without parameters. A card shows once, for the
   message's first matching part. A received invitation's `text/calendar` part
   is one of the message's attachments.
 - `content()` downloads the attachment or part as a `Blob`.
 - A `run` that rejects shows its error to the person. A recipient source that
-  rejects or is slow adds nothing, and never holds mail's suggestions.
+  rejects or is slow adds nothing, and never holds up mail's suggestions.
 - A link is inserted only for `http:`, `https:` and `mailto:` addresses.
-- Prefix an entry's `id` with the module's name, so it is unique in its slot.
 
 ## Test locally
 
