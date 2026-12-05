@@ -5,7 +5,7 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
-## Unreleased
+## 0.7.2 — 2026-12-06
 
 ### Added
 
@@ -38,6 +38,16 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   passed DMARC.
 - Mail apps that ask only for an address find JMAP at
   `https://<mail domain>/.well-known/jmap`.
+
+### Upgrade notes
+
+- The deploy now adds Worker routes on each mail domain
+  (`/.well-known/jmap`, and `/.well-known/webfinger` with `webfinger`) and
+  the custom domain `mta-sts.<domain>`. Deploying with `alchemy login`
+  needs nothing more; an API token needs **Workers Routes: Edit** on those
+  zones. The routes answer only where the domain is proxied by Cloudflare.
+- A domain that already has an MTA-STS policy of its own needs
+  `Email({ mtaSts: false })` before this deploy (see Added).
 
 ## 0.7.1 — 2026-12-05
 
