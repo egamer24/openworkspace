@@ -5,6 +5,7 @@ import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify } from "jose";
 import { z } from "zod";
 
 import { required } from "../../shared/invariant";
+import { CORE_PATHS } from "../../shared/paths";
 import { createDb } from "../db/client";
 import { sessions, users } from "../db/schema";
 import type { AppEnv } from "../env";
@@ -33,6 +34,9 @@ import { sessionCookie } from "./session";
 
 export const DBSC_REGISTER_PATH = "/api/auth/session/register";
 export const DBSC_REFRESH_PATH = "/api/auth/session/refresh";
+
+/** Where the session cookie is read: a module's routes that read it are under /api. */
+const SESSION_PATHS = [CORE_PATHS.api, CORE_PATHS.oauth, CORE_PATHS.saml];
 
 type Signed = "challenge" | "bound";
 
@@ -224,8 +228,13 @@ function sessionInstructions(c: Context<AppEnv>, sessionId: string) {
     // Worker's own URL may not be it.
     scope: {
       include_site: false,
-      // The app's built files need no session; their requests don't wait for a renewal.
-      scope_specification: [{ type: "exclude", path: "/assets" }],
+      // Only what reads the session cookie waits for a renewal: the API and
+      // the apps' sign-in. The pages and their code load meanwhile. (The
+      // browser reads these last to first.)
+      scope_specification: [
+        { type: "exclude", path: "/" },
+        ...SESSION_PATHS.map((path) => ({ type: "include", path })),
+      ],
     },
     // An app's sign-in arrives from its own site (OIDC, SAML): without this,
     // the browser wouldn't renew the short cookie for it, and the person
