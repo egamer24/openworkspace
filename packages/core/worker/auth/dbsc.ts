@@ -220,8 +220,9 @@ function sessionInstructions(c: Context<AppEnv>, sessionId: string) {
   return {
     session_identifier: sessionId,
     refresh_url: DBSC_REFRESH_PATH,
+    // The origin is the one the browser sent this to: behind a proxy, the
+    // Worker's own URL may not be it.
     scope: {
-      origin: new URL(c.req.url).origin,
       include_site: false,
       // The app's built files need no session; their requests don't wait for a renewal.
       scope_specification: [{ type: "exclude", path: "/assets" }],
