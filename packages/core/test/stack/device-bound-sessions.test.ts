@@ -134,14 +134,16 @@ const sessions = (cookie: string) =>
     new Request(`${origin}/api/auth/sessions`, { headers: { cookie } })
   );
 
-/** A DBSC request as the browser sends it, with the session cookie and, if given, a proof. */
+/** A DBSC request as the browser sends it, with the session cookie if it has it and, if given, a proof. */
 function dbscRequest(
   path: string,
-  session: string,
+  session: string | null,
   proof: string | undefined,
   id?: string
 ) {
-  const headers = new Headers({ cookie: `${SESSION}=${session}`, origin });
+  const headers = new Headers({ origin });
+
+  if (session) headers.set("cookie", `${SESSION}=${session}`);
 
   if (proof) headers.set("secure-session-response", `"${proof}"`);
 
@@ -158,8 +160,17 @@ function dbscRequest(
 const register = (session: string, proof?: string) =>
   dbscRequest("register", session, proof);
 
-const refresh = (session: string, id: string, proof?: string) =>
-  dbscRequest("refresh", session, proof, id);
+/** A renewal without the session cookie, as one another site's link to an app's sign-in starts (SameSite). */
+const refresh = (id: string, proof?: string) =>
+  dbscRequest("refresh", null, proof, id);
+
+/** As if the moment after sign-in, when the browser binds the session, had passed. */
+const age = async (session: string) =>
+  env.DB.prepare(
+    "UPDATE sessions SET created_at = created_at - 120000 WHERE token_hash = ?"
+  )
+    .bind(await hashToken(session))
+    .run();
 
 describe("device-bound sessions", () => {
   it("leave a session no browser binds as it was", async () => {
@@ -189,6 +200,14 @@ describe("device-bound sessions", () => {
 
     const bound = required(cookieFrom(registered, BOUND), "a bound cookie");
 
+    // A request that left before the browser had the short cookie still counts, just after sign-in.
+    const inFlight = await sessions(`${SESSION}=${session}`);
+
+    expect(inFlight.status).toBe(200);
+    await inFlight.body?.cancel();
+
+    await age(session);
+
     // Bound: the session cookie alone, as a thief would have it, signs in no one.
     const stolen = await sessions(`${SESSION}=${session}`);
 
@@ -201,7 +220,7 @@ describe("device-bound sessions", () => {
     await device_.body?.cancel();
 
     // Renewing: a challenge first, then the device signs it.
-    const asked = await refresh(session, id);
+    const asked = await refresh(id);
 
     expect(asked.status).toBe(403);
 
@@ -216,7 +235,6 @@ describe("device-bound sessions", () => {
     await asked.body?.cancel();
 
     const renewed = await refresh(
-      session,
       id,
       await laptop.proof(required(renewal[1], "the challenge"), false)
     );
@@ -254,7 +272,7 @@ describe("device-bound sessions", () => {
 
     // Another key can't renew it, and that ends the browser's attempt (not a 403).
     const thief = await device();
-    const again = await refresh(session, id);
+    const again = await refresh(id);
 
     const challengeAgain = required(
       /^"([^"]+)"/u.exec(
@@ -265,11 +283,7 @@ describe("device-bound sessions", () => {
 
     await again.body?.cancel();
 
-    const forged = await refresh(
-      session,
-      id,
-      await thief.proof(challengeAgain, false)
-    );
+    const forged = await refresh(id, await thief.proof(challengeAgain, false));
 
     expect(forged.status).toBe(400);
     await forged.body?.cancel();
@@ -306,14 +320,6 @@ describe("device-bound sessions", () => {
   describe('with signIn.sessions "device-bound"', () => {
     afterEach(() => hooks.call("signIn.sessions", "any"));
 
-    /** As if the moment after sign-in, when the browser binds the session, had passed. */
-    const age = async (session: string) =>
-      env.DB.prepare(
-        "UPDATE sessions SET created_at = created_at - 120000 WHERE token_hash = ?"
-      )
-        .bind(await hashToken(session))
-        .run();
-
     const bootstrapOf = async (cookie: string) =>
       z
         .object({
@@ -346,11 +352,16 @@ describe("device-bound sessions", () => {
         deviceBinding: "pending",
       });
 
-      // Bound, it signs in.
+      // Bound, it signs in; a request that left before the short cookie came still waits.
       const registered = await register(
         session,
         await (await device()).proof(challenge, true)
       );
+
+      expect(await bootstrapOf(cookie)).toEqual({
+        authenticated: false,
+        deviceBinding: "pending",
+      });
 
       const bound = `${cookie}; ${BOUND}=${required(
         cookieFrom(registered, BOUND),

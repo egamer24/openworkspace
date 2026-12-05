@@ -97,6 +97,12 @@ export function deviceChallenge(
   return sign(env, "challenge", sessionId, Date.now() + CHALLENGE_TTL_MS);
 }
 
+/**
+ * A short cookie sent just before it expires may arrive just after: its
+ * signature outlasts it by this much.
+ */
+const BOUND_COOKIE_SLACK_MS = 60_000;
+
 /** Whether the request carries the short cookie of `sessionId`, unexpired. */
 export function hasBoundCookie(c: Context<AppEnv>, sessionId: string) {
   return signedFor(
@@ -220,6 +226,10 @@ function sessionInstructions(c: Context<AppEnv>, sessionId: string) {
       // The app's built files need no session; their requests don't wait for a renewal.
       scope_specification: [{ type: "exclude", path: "/assets" }],
     },
+    // An app's sign-in arrives from its own site (OIDC, SAML): without this,
+    // the browser wouldn't renew the short cookie for it, and the person
+    // would be asked for their passkey again.
+    allowed_refresh_initiators: ["*"],
     credentials: [
       {
         type: "cookie",
@@ -237,29 +247,34 @@ async function issueBoundCookie(c: Context<AppEnv>, sessionId: string) {
   setCookie(
     c,
     cookie.name,
-    await sign(c.env, "bound", sessionId, Date.now() + BOUND_COOKIE_TTL_MS),
+    await sign(
+      c.env,
+      "bound",
+      sessionId,
+      Date.now() + BOUND_COOKIE_TTL_MS + BOUND_COOKIE_SLACK_MS
+    ),
     cookie.options
   );
 
   return c.json(sessionInstructions(c, sessionId));
 }
 
-/** The session of the request's session cookie, while it is valid. */
-async function currentSession(c: Context<AppEnv>, id?: string) {
-  const token = getCookie(c, sessionCookie(c.req.raw, c.env).name);
-
-  if (!token) return null;
-
+/** A session while it is valid: by the request's session cookie, or by its id. */
+async function validSession(
+  c: Context<AppEnv>,
+  by: { tokenHash: string } | { id: string }
+) {
   const [row] = await createDb(c.env.DB)
     .select({ id: sessions.id, deviceKey: sessions.deviceKey })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(
       and(
-        eq(sessions.tokenHash, await hashToken(token)),
+        "id" in by
+          ? eq(sessions.id, by.id)
+          : eq(sessions.tokenHash, by.tokenHash),
         gt(sessions.expiresAt, new Date()),
-        eq(users.status, "active"),
-        ...(id ? [eq(sessions.id, id)] : [])
+        eq(users.status, "active")
       )
     )
     .limit(1);
@@ -273,7 +288,12 @@ async function currentSession(c: Context<AppEnv>, id?: string) {
  * stays as it was, signed in with its cookie alone.
  */
 export async function registerDeviceSession(c: Context<AppEnv>) {
-  const session = await currentSession(c);
+  const token = getCookie(c, sessionCookie(c.req.raw, c.env).name);
+
+  const session = token
+    ? await validSession(c, { tokenHash: await hashToken(token) })
+    : null;
+
   const proof = sfString(c.req.header("secure-session-response"));
   const refused = () => c.json({ continue: false }, 400);
 
@@ -304,10 +324,14 @@ export async function registerDeviceSession(c: Context<AppEnv>) {
  * The browser renews the short cookie: first without a proof, to get a
  * challenge (403), then with the challenge signed by the device's key. A
  * session signed out or revoked answers 401, which ends it in the browser.
+ *
+ * The session is the one the browser names, and the device's signature is
+ * what proves it: the renewal may come from another site's link to an app's
+ * sign-in, without the session cookie (SameSite).
  */
 export async function refreshDeviceSession(c: Context<AppEnv>) {
   const sessionId = sfString(c.req.header("sec-secure-session-id"));
-  const session = sessionId ? await currentSession(c, sessionId) : null;
+  const session = sessionId ? await validSession(c, { id: sessionId }) : null;
 
   if (!session?.deviceKey) {
     return c.json({ continue: false }, 401);

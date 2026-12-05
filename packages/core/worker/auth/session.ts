@@ -405,7 +405,20 @@ export async function lookupSession(
 
   // Bound to a device: its short cookie too, which only that device renews.
   if (deviceKey && !(await hasBoundCookie(c, sessionId))) {
-    return { session: null, companions: companionResults };
+    // Just after sign-in, a request may have left before the browser had
+    // the short cookie it got with the binding: as it was a moment before.
+    const justSignedIn =
+      now.getTime() - authTime.getTime() <= DEVICE_BINDING_WAIT_MS;
+
+    if (!justSignedIn) return { session: null, companions: companionResults };
+
+    if (workspaceConfig().signIn.sessions === "device-bound") {
+      return {
+        session: null,
+        companions: companionResults,
+        deviceBinding: "pending" as const,
+      };
+    }
   }
 
   if (expiresAt.getTime() <= now.getTime() + SESSION_TTL_MS / 2) {
