@@ -355,6 +355,10 @@ export const deliveryReports = sqliteTable(
       table.reportId,
       table.domain
     ),
-    index("mail_delivery_reports_kind_idx").on(table.kind, table.endsAt),
+    index("mail_delivery_reports_ends_idx").on(table.endsAt),
+    index("mail_delivery_reports_received_idx").on(
+      table.kind,
+      table.receivedAt
+    ),
   ]
 );

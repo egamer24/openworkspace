@@ -8,11 +8,20 @@
 
 export type DmarcPolicy = "none" | "quarantine" | "reject";
 
-/** A report destination as `rua` takes it: an address, or an `https:` URL. */
-function reportUri(destination: string) {
-  return destination.startsWith("https://")
-    ? destination
-    : `mailto:${destination}`;
+/**
+ * A report destination as `rua` takes it: an address (`mailto:` or not),
+ * or for TLS reports an `https:` URL; DMARC has only `mailto:`.
+ */
+function reportUri(destination: string, https: boolean) {
+  if (/^mailto:/iu.test(destination)) return destination;
+
+  if (!destination.startsWith("https://")) return `mailto:${destination}`;
+
+  if (https) return destination;
+
+  throw new Error(
+    `DMARC reports go only to an address, not ${destination}: set dmarc.reports to one.`
+  );
 }
 
 /** Where a domain's reports of a kind go: the workspace's address, then `extra`. */
@@ -21,5 +30,8 @@ export function reportUris(
   domain: string,
   extra: string | undefined
 ) {
-  return [`mailto:${local}@${domain}`, ...(extra ? [reportUri(extra)] : [])];
+  return [
+    `mailto:${local}@${domain}`,
+    ...(extra ? [reportUri(extra, local === "tls-reports")] : []),
+  ];
 }

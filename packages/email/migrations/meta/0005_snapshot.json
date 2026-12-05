@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e6e67d0f-dda2-43db-93e7-ef5b52828798",
+  "id": "02695b08-5e55-4944-9e1f-e815af61316c",
   "prevId": "f92e99a4-e61f-423b-9b56-4e13ddc3462c",
   "tables": {
     "blocked_senders": {
@@ -148,11 +148,18 @@
           ],
           "isUnique": true
         },
-        "mail_delivery_reports_kind_idx": {
-          "name": "mail_delivery_reports_kind_idx",
+        "mail_delivery_reports_ends_idx": {
+          "name": "mail_delivery_reports_ends_idx",
+          "columns": [
+            "ends_at"
+          ],
+          "isUnique": false
+        },
+        "mail_delivery_reports_received_idx": {
+          "name": "mail_delivery_reports_received_idx",
           "columns": [
             "kind",
-            "ends_at"
+            "received_at"
           ],
           "isUnique": false
         }

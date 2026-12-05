@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { TagRecord } from "@open-workspace/core/alchemy";
 import type { WorkspaceModuleInfra } from "@open-workspace/core/alchemy";
+import { adopt } from "alchemy/AdoptPolicy";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { Random } from "alchemy/Random";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
@@ -422,14 +423,15 @@ export function Email(props: EmailInfraProps = {}) {
           });
 
           if (mtaSts) {
-            // Cloudflare's policy id, which it changes with the policy.
+            // Cloudflare's policy id, which it changes with the policy. A
+            // domain set up by Cloudflare's guide has this CNAME already.
             yield* Cloudflare.DNS.Record(`MtaSts-${id}`, {
               zoneId: routing.zoneId,
               name: `_mta-sts.${domain}`,
               type: "CNAME",
               content: EMAIL_ROUTING_MTA_STS,
               proxied: false,
-            });
+            }).pipe(adopt(true));
 
             yield* TagRecord(`TlsReports-${id}`, {
               zoneId: routing.zoneId,

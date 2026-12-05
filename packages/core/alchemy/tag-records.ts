@@ -38,6 +38,8 @@ export type TagRecord = Resource<
     created: boolean;
     /** What `append` added, to take back when it changes or goes. */
     appended: Record<string, string[]>;
+    /** The record as it would be with nothing set or added: what's left of one it made that no one used. */
+    bare: string;
   }
 >;
 
@@ -140,21 +142,31 @@ export function mergeTags(input: {
   return formatTags(tags);
 }
 
-/** The zone's TXT records at `name` that are `v=<version>` records. */
-const versionRecords = (zoneId: string, name: string, version: string) =>
-  dns.listRecords.items({ zoneId, name: { exact: name }, type: "TXT" }).pipe(
+/**
+ * The zone's records at `name`: its `v=<version>` TXT records, and whether
+ * a CNAME hands the name to someone else (a hosted DMARC service).
+ */
+const recordsAt = (zoneId: string, name: string, version: string) =>
+  dns.listRecords.items({ zoneId, name: { exact: name } }).pipe(
     Stream.runCollect,
-    Effect.map((chunk) =>
-      Array.from(chunk).flatMap((record) => {
-        const text = txtText(String(record.content ?? ""));
+    Effect.map((chunk) => {
+      const records = Array.from(chunk).filter(
+        (record) => record.name === name
+      );
 
-        return record.name === name &&
-          record.id &&
-          parseTags(text).get("v")?.toLowerCase() === version.toLowerCase()
-          ? [{ id: record.id, text }]
-          : [];
-      })
-    )
+      return {
+        delegated: records.some((record) => record.type === "CNAME"),
+        found: records.flatMap((record) => {
+          const text = txtText(String(record.content ?? ""));
+
+          return record.type === "TXT" &&
+            record.id &&
+            parseTags(text).get("v")?.toLowerCase() === version.toLowerCase()
+            ? [{ id: record.id, text }]
+            : [];
+        }),
+      };
+    })
   );
 
 const tagRecordProvider = Provider.succeed(TagRecord, {
@@ -165,7 +177,27 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
     news: TagRecordProps;
     output?: TagRecord["Attributes"];
   }) {
-    const found = yield* versionRecords(news.zoneId, news.name, news.version);
+    const { delegated, found } = yield* recordsAt(
+      news.zoneId,
+      news.name,
+      news.version
+    );
+
+    // Someone else answers for the name; nothing here to write into.
+    if (delegated) {
+      yield* Effect.logWarning(
+        `${news.name} is a CNAME, so the workspace's report address isn't in it. Add it at the service the CNAME points to.`
+      );
+
+      return {
+        zoneId: news.zoneId,
+        recordId: "",
+        content: "",
+        created: false,
+        appended: {},
+        bare: "",
+      };
+    }
 
     if (found.length > 1) {
       return yield* new AmbiguousTagRecord({
@@ -202,25 +234,25 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       zoneId: news.zoneId,
       recordId: String(record.id),
       content,
-      created: output?.created ?? !existing,
+      // A record it made (now or before, and still there) is its own.
+      created: existing ? (output?.created ?? false) : true,
       appended: news.append ?? {},
+      bare: mergeTags({
+        existing: null,
+        version: news.version,
+        defaults: news.defaults,
+      }),
     };
   }),
 
-  // Taken out of the code: a record it created goes; one it wrote into
-  // loses only the report addresses it added.
+  // Taken out of the code: the record loses the report addresses it added,
+  // its policy and the rest kept; one it created with nothing else left goes.
   delete: Effect.fn(function* ({
     output,
   }: {
     output: TagRecord["Attributes"];
   }) {
-    if (output.created) {
-      yield* dns
-        .deleteRecord({ zoneId: output.zoneId, dnsRecordId: output.recordId })
-        .pipe(Effect.catchTag("RecordNotFound", () => Effect.void));
-
-      return;
-    }
+    if (!output.recordId) return;
 
     const current = yield* dns
       .getRecord({ zoneId: output.zoneId, dnsRecordId: output.recordId })
@@ -228,14 +260,30 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
 
     if (!current) return;
     const text = txtText(String(current.content ?? ""));
+
     const version = parseTags(text).get("v") ?? "";
+    const left = mergeTags({
+      existing: text,
+      version,
+      retract: output.appended,
+    });
+
+    if (output.created && left === output.bare) {
+      yield* dns
+        .deleteRecord({ zoneId: output.zoneId, dnsRecordId: output.recordId })
+        .pipe(Effect.catchTag("RecordNotFound", () => Effect.void));
+
+      return;
+    }
+
+    if (left === text) return;
 
     yield* dns.updateRecord({
       zoneId: output.zoneId,
       dnsRecordId: output.recordId,
       name: String(current.name),
       type: "TXT",
-      content: `"${mergeTags({ existing: text, version, retract: output.appended })}"`,
+      content: `"${left}"`,
       ttl: 1,
     });
   }),

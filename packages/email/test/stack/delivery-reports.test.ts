@@ -149,6 +149,36 @@ describe("delivery reports", () => {
     });
   });
 
+  it("counts every policy a TLS report gives one domain", async () => {
+    const report = JSON.parse(tlsReportJson({ domain: "secondary.test" }));
+    const [sts] = report.policies;
+
+    report.policies.push({
+      ...sts,
+      policy: { ...sts.policy, "policy-type": "no-policy-found" },
+      summary: {
+        "total-successful-session-count": 5,
+        "total-failure-session-count": 0,
+      },
+      "failure-details": [],
+    });
+
+    await deliver({
+      from: "noreply-smtp-tls-reporting@google.com",
+      to: "tls-reports@secondary.test",
+      verified: true,
+      type: "application/tlsrpt+gzip",
+      filename: "two-policies.json.gz",
+      content: gzipOf(JSON.stringify(report)),
+    });
+
+    const { tls } = await reports();
+
+    expect(tls.find((domain) => domain.domain === "secondary.test")).toEqual(
+      expect.objectContaining({ reports: 1, passed: 125, failed: 2 })
+    );
+  });
+
   it("reads DMARC reports zipped or gzipped, failing senders first", async () => {
     await deliver({
       from: "noreply-dmarc-support@google.com",

@@ -253,7 +253,9 @@ modules: [Email({ mtaSts: false })],
   workspace's added.
 - The policy is enforced, so every MX of the domain must be Email Routing's.
   `Email()` sets those up. Turn it off for a domain that also gets mail
-  elsewhere, or that serves an MTA-STS policy of its own.
+  elsewhere, or that serves an MTA-STS policy of its own (an `_mta-sts` TXT
+  record, or something already at `mta-sts.<domain>`): the deploy stops at
+  those rather than replace them.
 
 ## DMARC
 
@@ -276,9 +278,11 @@ if there is none:
   modules: [Email({ dmarc: { policy: "reject" } })],
   ```
 
-- To get the reports elsewhere too, add `reports`. To leave the record
-  alone, `dmarc: false`. Taking the workspace out of it later removes only
-  its address.
+- To get the reports elsewhere too, add `reports`: an address. To leave the
+  record alone, `dmarc: false`. Taking the workspace out of it later removes
+  only its address; the policy stays.
+- A `_dmarc` that is a CNAME to a DMARC service is left alone: add
+  `dmarc-reports@<domain>` there if you want the reports in the workspace.
 - Reports come from anyone who can pass DMARC for their own domain, so the
   screen names each sender's domain. Reports about domains that aren't yours
   are dropped.

@@ -105,8 +105,8 @@ export function email() {
     // Hourly: the mail archive's retries (a no-op without its bucket), and old delivery reports.
     scheduled: async (controller, env) => {
       await reportUnlistedMailboxDomains(env.DB);
-      await pruneDeliveryReports(env.DB, new Date(controller.scheduledTime));
       await runArchiveTick(env, new Date(controller.scheduledTime));
+      await pruneDeliveryReports(env.DB, new Date(controller.scheduledTime));
     },
     mcpTools: () =>
       import("./mcp/tools").then((tools) => tools.registerMailTools),

@@ -25,7 +25,9 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   as Tailscale, can use it for sign-in.
 - MTA-STS is on: Gmail, Microsoft 365 and other senders that honor it
   deliver to your domains only over TLS. `Email({ mtaSts: false })` turns it
-  off, for a domain that also gets mail elsewhere.
+  off, for a domain that also gets mail elsewhere or serves its own MTA-STS
+  policy: set it before upgrading such a domain, or the deploy stops at its
+  `_mta-sts` or `mta-sts` record.
 - The deploy adds the workspace's report address to each domain's DMARC
   record, keeping its policy, or creates one that only reports.
   `Email({ dmarc: { policy } })` sets the policy; `dmarc: false` leaves the

@@ -14,4 +14,5 @@ CREATE TABLE `mail_delivery_reports` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `mail_delivery_reports_report_idx` ON `mail_delivery_reports` (`kind`,`reporter_domain`,`report_id`,`domain`);--> statement-breakpoint
-CREATE INDEX `mail_delivery_reports_kind_idx` ON `mail_delivery_reports` (`kind`,`ends_at`);
+CREATE INDEX `mail_delivery_reports_ends_idx` ON `mail_delivery_reports` (`ends_at`);--> statement-breakpoint
+CREATE INDEX `mail_delivery_reports_received_idx` ON `mail_delivery_reports` (`kind`,`received_at`);

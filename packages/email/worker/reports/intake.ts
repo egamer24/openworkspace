@@ -5,7 +5,7 @@ import {
   normalizeEmail,
   workspaceDomains,
 } from "@open-workspace/core/module";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq, gte } from "drizzle-orm";
 import { z } from "zod";
 
 import { deliveryReports, mailboxes } from "../db/schema";
@@ -27,6 +27,8 @@ export const REPORT_ADDRESSES = new Map<string, ReportKind>([
   ["tls-reports", "tls"],
   ["dmarc-reports", "dmarc"],
 ]);
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A report message is a few kilobytes; Email Routing takes up to 25 MB. */
 const MAX_REPORT_MESSAGE_BYTES = 10 * 1024 * 1024;
@@ -82,33 +84,52 @@ type Row = typeof deliveryReports.$inferInsert;
 /** What every row of one message shares. */
 type Received = Pick<Row, "reporterDomain" | "receivedAt">;
 
+/** The failures a domain's TLS row keeps, from all its policies. */
+const MAX_TLS_FAILURES = 100;
+
+/** The sending IPs a DMARC row keeps, failing ones first. */
+const MAX_DMARC_SOURCES = 50;
+
+/**
+ * Reports of a kind read in a day, all senders together: a workspace's
+ * domains get one a day from each receiver that reports. Anyone who passes
+ * DMARC for some domain can mail reports; past this they are dropped.
+ */
+const MAX_REPORTS_A_DAY = 200;
+
+/** One row per domain: a report may cover it under more than one policy. */
 function tlsRows(text: string, base: Received) {
   const report = parseTlsReport(text);
 
   if (!report) return [];
   const domains = workspaceDomains();
 
-  return report.policies
-    .filter((policy) => domains.includes(policy.domain))
-    .map(
-      (policy) =>
-        ({
-          ...base,
-          id: createId("rpt"),
-          kind: "tls" as const,
-          domain: policy.domain,
-          reporter: report.reporter,
-          reportId: report.reportId,
-          beginsAt: new Date(report.beginsAt),
-          endsAt: new Date(report.endsAt),
-          passed: policy.passed,
-          failed: policy.failed,
-          details: JSON.stringify({
-            policyType: policy.type,
-            failures: policy.failures,
-          }),
-        }) satisfies Row
-    );
+  const policies = report.policies.filter((policy) =>
+    domains.includes(policy.domain)
+  );
+
+  return [...new Set(policies.map((policy) => policy.domain))].map((domain) => {
+    const own = policies.filter((policy) => policy.domain === domain);
+
+    return {
+      ...base,
+      id: createId("rpt"),
+      kind: "tls" as const,
+      domain,
+      reporter: report.reporter,
+      reportId: report.reportId,
+      beginsAt: new Date(report.beginsAt),
+      endsAt: new Date(report.endsAt),
+      passed: own.reduce((sum, policy) => sum + policy.passed, 0),
+      failed: own.reduce((sum, policy) => sum + policy.failed, 0),
+      details: JSON.stringify({
+        policyTypes: own.map((policy) => policy.type),
+        failures: own
+          .flatMap((policy) => policy.failures)
+          .slice(0, MAX_TLS_FAILURES),
+      }),
+    } satisfies Row;
+  });
 }
 
 async function dmarcRows(text: string, base: Received) {
@@ -138,7 +159,12 @@ async function dmarcRows(text: string, base: Received) {
       failed,
       details: JSON.stringify({
         policy: report.policy,
-        sources: report.sources,
+        sources: report.sources
+          .toSorted(
+            (a, b) =>
+              Number(a.passed) - Number(b.passed) || b.messages - a.messages
+          )
+          .slice(0, MAX_DMARC_SOURCES),
       }),
     } satisfies Row,
   ];
@@ -179,6 +205,26 @@ export async function receiveReport(
     return;
   }
 
+  const db = createDb(env.DB);
+
+  const [today] = await db
+    .select({ count: count() })
+    .from(deliveryReports)
+    .where(
+      and(
+        eq(deliveryReports.kind, kind),
+        gte(deliveryReports.receivedAt, new Date(Date.now() - DAY_MS))
+      )
+    );
+
+  if ((today?.count ?? 0) >= MAX_REPORTS_A_DAY) {
+    console.warn(
+      `Over ${MAX_REPORTS_A_DAY} ${kind} reports today; dropped one from ${reporterDomain}`
+    );
+
+    return;
+  }
+
   const PostalMime = (await import("postal-mime")).default;
   const parsed = await PostalMime.parse(raw).catch(() => null);
 
@@ -214,8 +260,6 @@ export async function receiveReport(
   }
 
   // One statement a row: D1 binds at most 100 values to one.
-  const db = createDb(env.DB);
-
   const [first, ...rest] = rows.map((row) =>
     db.insert(deliveryReports).values(row).onConflictDoNothing()
   );
