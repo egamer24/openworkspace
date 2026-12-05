@@ -69,10 +69,10 @@ export default Alchemy.Stack(
   `Email({ retention: { trash: 30, spam: 14 } })`.
 - `archive`: a locked copy of all mail, kept for `{ years }`. Off by default.
   See [Mail archive](#mail-archive).
-- `mtaSts`: mail to your domains only over TLS. Off by default. See
+- `mtaSts`: mail to your domains only over TLS. On by default. See
   [MTA-STS](#mta-sts).
-- `dmarc`: your domains' DMARC record, with reports on who sends as you. Off
-  by default. See [DMARC](#dmarc).
+- `dmarc`: reports on who sends mail as your domains, and their DMARC
+  policy. On by default. See [DMARC](#dmarc).
 
 ### Removing a mail domain
 
@@ -236,10 +236,10 @@ aren't in it. Describe it that way in your GoBD procedure documentation
 Other mail servers deliver to your domains over TLS when they can, but someone
 between them can strip it and read the mail. With MTA-STS, servers that honor
 it, such as Gmail and Microsoft 365, deliver only over TLS and only to
-Cloudflare's mail servers:
+Cloudflare's mail servers. It's on unless you turn it off:
 
 ```ts
-modules: [Email({ mtaSts: {} })],
+modules: [Email({ mtaSts: false })],
 ```
 
 - The deploy adds `_mta-sts.<domain>`, which names Cloudflare's policy for
@@ -247,32 +247,38 @@ modules: [Email({ mtaSts: {} })],
 - Senders send a daily report on how mail reached you over TLS and what
   failed to `tls-reports@<domain>` (`_smtp._tls.<domain>`).
   **Administration → Delivery reports** shows them. To get them elsewhere
-  too, add `reports`: an address or `https:` URL.
+  too, add `reports`: an address or `https:` URL, as in
+  `Email({ mtaSts: { reports: "postmaster@example.com" } })`. A reporting
+  record the domain already has keeps its addresses and gets the
+  workspace's added.
 - The policy is enforced, so every MX of the domain must be Email Routing's.
-  `Email()` sets those up. Don't turn it on for a domain that also gets mail
-  elsewhere.
-- The deploy stops if a domain already has a TLS reporting record of its
-  own. Remove it first.
+  `Email()` sets those up. Turn it off for a domain that also gets mail
+  elsewhere, or that serves an MTA-STS policy of its own.
 
 ## DMARC
 
 DMARC tells receivers what to do with mail that claims to be from your domain
-but isn't signed by it, and to report what they saw:
+but isn't signed by it, and to report what they saw. The deploy adds
+`dmarc-reports@<domain>` to each domain's `_dmarc` record, and creates one
+if there is none:
 
-```ts
-modules: [Email({ dmarc: { policy: "reject" } })],
-```
+- Receivers such as Gmail and Microsoft 365 send a daily report there.
+  **Administration → Delivery reports** lists who sent mail as each domain
+  and how much of it failed. A failing sender is a service you haven't set
+  up for your domain, or someone sending as you.
+- A record the domain has keeps its policy and its other report addresses. A
+  new one says `p=none`: report only.
+- To set the policy, add it: `none` (only report), `quarantine` (to spam) or
+  `reject`. Start with `none` if other services send mail as your domain,
+  and check the reports first:
 
-- The deploy writes `_dmarc.<domain>` with `policy`: `none` (only report),
-  `quarantine` (to spam) or `reject`. Start with `none` if other services
-  send mail as your domain, and check the reports first.
-- Receivers such as Gmail and Microsoft 365 send a daily report to
-  `dmarc-reports@<domain>`. **Administration → Delivery reports** lists who
-  sent mail as each domain and how much of it failed. A failing sender is a
-  service you haven't set up for your domain, or someone sending as you. To
-  get the reports elsewhere too, add `reports`.
-- The deploy stops if a domain already has a DMARC record. Remove it first,
-  and set its policy here instead.
+  ```ts
+  modules: [Email({ dmarc: { policy: "reject" } })],
+  ```
+
+- To get the reports elsewhere too, add `reports`. To leave the record
+  alone, `dmarc: false`. Taking the workspace out of it later removes only
+  its address.
 - Reports come from anyone who can pass DMARC for their own domain, so the
   screen names each sender's domain. Reports about domains that aren't yours
   are dropped.

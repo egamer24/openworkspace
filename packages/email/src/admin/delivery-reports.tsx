@@ -53,9 +53,8 @@ function TlsReports({
   if (domains.every((domain) => domain.reports === 0)) {
     return (
       <Empty>
-        No TLS reports yet. They come once a day from senders such as Gmail and
-        Microsoft 365 after you deploy with{" "}
-        <code className="text-foreground">{"Email({ mtaSts: {} })"}</code>.
+        No TLS reports yet. Senders such as Gmail and Microsoft 365 send one a
+        day, starting the day after a deploy turns MTA-STS on.
       </Empty>
     );
   }
@@ -127,12 +126,9 @@ function DmarcReports({
   if (domains.every((domain) => domain.reports === 0)) {
     return (
       <Empty>
-        No DMARC reports yet. They come once a day from receivers such as Gmail
-        and Microsoft 365 after you deploy with{" "}
-        <code className="text-foreground">
-          {'Email({ dmarc: { policy: "none" } })'}
-        </code>
-        .
+        No DMARC reports yet. Receivers such as Gmail and Microsoft 365 send one
+        a day, starting the day after a deploy adds the workspace to your DMARC
+        records.
       </Empty>
     );
   }

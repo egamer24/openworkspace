@@ -45,6 +45,7 @@ import {
 } from "./migrations.ts";
 import { workspaceOrigin } from "./origin.ts";
 import { ssoProviders, workspaceEndpoints } from "./sso.ts";
+import { tagRecordProviders } from "./tag-records.ts";
 import { teamProviders } from "./teams.ts";
 import { webhookProviders } from "./webhooks.ts";
 
@@ -57,6 +58,8 @@ export type { WorkspaceConfig } from "../worker/config/schema.ts";
 export * from "./keys.ts";
 
 export * from "./sso.ts";
+
+export * from "./tag-records.ts";
 
 export * from "./teams.ts";
 
@@ -331,12 +334,13 @@ const readOptionalSecrets = (names: string[]) =>
  */
 export const providers = () =>
   Layer.mergeAll(
-    Cloudflare.providers(),
     keyProviders(),
     ssoProviders(),
     webhookProviders(),
-    teamProviders()
-  );
+    teamProviders(),
+    // Writes DNS through the same Cloudflare API as Cloudflare's own.
+    tagRecordProviders()
+  ).pipe(Layer.provideMerge(Cloudflare.providers()));
 
 /** The Rate Limiting bindings, from their one declaration (worker/lib/rate-limit-bindings.ts). */
 const rateLimit = (name: RateLimitBinding) => {

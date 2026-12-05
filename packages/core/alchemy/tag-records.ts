@@ -1,0 +1,249 @@
+import * as dns from "@distilled.cloud/cloudflare/dns";
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+
+/*
+ * A TXT record of `v=<version>; tag=value; ...` tags, as DMARC (`_dmarc`)
+ * and TLS reporting (`_smtp._tls`) are, written into whatever the zone has
+ * at the name instead of beside it: a name with two such records counts as
+ * having none. The workspace adds its tags and its report addresses; the
+ * rest of the record (a policy someone set, others' report addresses) stays.
+ */
+
+export type TagRecordProps = {
+  zoneId: string;
+  /** The record's full name, e.g. `_dmarc.example.com`. */
+  name: string;
+  /** The `v=` tag, e.g. `DMARC1`. */
+  version: string;
+  /** Tags set to these values. */
+  set?: Record<string, string>;
+  /** Tags given these values only when the record has none of its own. */
+  defaults?: Record<string, string>;
+  /** Comma-separated tags (`rua`) these values are added to. */
+  append?: Record<string, string[]>;
+};
+
+export type TagRecord = Resource<
+  "OpenWorkspace.TagRecord",
+  TagRecordProps,
+  {
+    zoneId: string;
+    recordId: string;
+    content: string;
+    /** Whether this created the record, rather than writing into one there. */
+    created: boolean;
+    /** What `append` added, to take back when it changes or goes. */
+    appended: Record<string, string[]>;
+  }
+>;
+
+export const TagRecord = Resource<TagRecord>("OpenWorkspace.TagRecord");
+
+/** A name with more than one record of the version: nothing to write into. */
+export class AmbiguousTagRecord extends Data.TaggedError("AmbiguousTagRecord")<{
+  message: string;
+}> {}
+
+/** A TXT record's text: Cloudflare gives it quoted, long ones in several parts. */
+export function txtText(content: string) {
+  return content.replaceAll(/"\s*"/gu, "").replaceAll(/^"|"$/gu, "");
+}
+
+/** `v=X; a=1; b=2` as ordered tags; tag names lowercased. */
+export function parseTags(text: string) {
+  const tags = new Map<string, string>();
+
+  for (const part of text.split(";")) {
+    const at = part.indexOf("=");
+
+    if (at > 0) {
+      tags.set(
+        part.slice(0, at).trim().toLowerCase(),
+        part.slice(at + 1).trim()
+      );
+    }
+  }
+
+  return tags;
+}
+
+export function formatTags(tags: Map<string, string>) {
+  return [...tags].map(([tag, value]) => `${tag}=${value}`).join("; ");
+}
+
+const listOf = (value: string | undefined) =>
+  (value ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+/**
+ * The record's tags once the workspace's are in: `version` first, `set`
+ * over what's there, `defaults` where nothing is, `append`'s values added
+ * to their lists and `retract`'s (what it added before and no longer
+ * does) taken out.
+ */
+export function mergeTags(input: {
+  existing: string | null;
+  version: string;
+  set?: Record<string, string>;
+  defaults?: Record<string, string>;
+  append?: Record<string, string[]>;
+  retract?: Record<string, string[]>;
+}) {
+  const tags = new Map([["v", input.version]]);
+
+  for (const [tag, value] of parseTags(input.existing ?? "")) {
+    if (tag !== "v") tags.set(tag, value);
+  }
+
+  for (const [tag, value] of Object.entries(input.defaults ?? {})) {
+    if (!tags.has(tag)) tags.set(tag, value);
+  }
+
+  for (const [tag, value] of Object.entries(input.set ?? {})) {
+    tags.set(tag, value);
+  }
+
+  const tagNames = new Set([
+    ...Object.keys(input.append ?? {}),
+    ...Object.keys(input.retract ?? {}),
+  ]);
+
+  for (const tag of tagNames) {
+    const add = input.append?.[tag] ?? [];
+
+    const drop = new Set(
+      (input.retract?.[tag] ?? [])
+        .filter((value) => !add.includes(value))
+        .map((value) => value.toLowerCase())
+    );
+
+    const list = listOf(tags.get(tag)).filter(
+      (value) => !drop.has(value.toLowerCase())
+    );
+
+    for (const value of add) {
+      if (!list.some((item) => item.toLowerCase() === value.toLowerCase())) {
+        list.push(value);
+      }
+    }
+
+    if (list.length) tags.set(tag, list.join(","));
+    else tags.delete(tag);
+  }
+
+  return formatTags(tags);
+}
+
+/** The zone's TXT records at `name` that are `v=<version>` records. */
+const versionRecords = (zoneId: string, name: string, version: string) =>
+  dns.listRecords.items({ zoneId, name: { exact: name }, type: "TXT" }).pipe(
+    Stream.runCollect,
+    Effect.map((chunk) =>
+      Array.from(chunk).flatMap((record) => {
+        const text = txtText(String(record.content ?? ""));
+
+        return record.name === name &&
+          record.id &&
+          parseTags(text).get("v")?.toLowerCase() === version.toLowerCase()
+          ? [{ id: record.id, text }]
+          : [];
+      })
+    )
+  );
+
+const tagRecordProvider = Provider.succeed(TagRecord, {
+  reconcile: Effect.fn(function* ({
+    news,
+    output,
+  }: {
+    news: TagRecordProps;
+    output?: TagRecord["Attributes"];
+  }) {
+    const found = yield* versionRecords(news.zoneId, news.name, news.version);
+
+    if (found.length > 1) {
+      return yield* new AmbiguousTagRecord({
+        message: `${news.name} has ${found.length} v=${news.version} records, and receivers ignore a name with more than one. Delete all but one.`,
+      });
+    }
+
+    const [existing] = found;
+
+    const content = mergeTags({
+      existing: existing?.text ?? null,
+      version: news.version,
+      set: news.set,
+      defaults: news.defaults,
+      append: news.append,
+      retract: output?.appended,
+    });
+
+    const body = {
+      zoneId: news.zoneId,
+      name: news.name,
+      type: "TXT" as const,
+      content: `"${content}"`,
+      ttl: 1 as const,
+    };
+
+    const record = existing
+      ? existing.text === content
+        ? { id: existing.id }
+        : yield* dns.updateRecord({ ...body, dnsRecordId: existing.id })
+      : yield* dns.createRecord(body);
+
+    return {
+      zoneId: news.zoneId,
+      recordId: String(record.id),
+      content,
+      created: output?.created ?? !existing,
+      appended: news.append ?? {},
+    };
+  }),
+
+  // Taken out of the code: a record it created goes; one it wrote into
+  // loses only the report addresses it added.
+  delete: Effect.fn(function* ({
+    output,
+  }: {
+    output: TagRecord["Attributes"];
+  }) {
+    if (output.created) {
+      yield* dns
+        .deleteRecord({ zoneId: output.zoneId, dnsRecordId: output.recordId })
+        .pipe(Effect.catchTag("RecordNotFound", () => Effect.void));
+
+      return;
+    }
+
+    const current = yield* dns
+      .getRecord({ zoneId: output.zoneId, dnsRecordId: output.recordId })
+      .pipe(Effect.catchTag("RecordNotFound", () => Effect.succeed(null)));
+
+    if (!current) return;
+    const text = txtText(String(current.content ?? ""));
+    const version = parseTags(text).get("v") ?? "";
+
+    yield* dns.updateRecord({
+      zoneId: output.zoneId,
+      dnsRecordId: output.recordId,
+      name: String(current.name),
+      type: "TXT",
+      content: `"${mergeTags({ existing: text, version, retract: output.appended })}"`,
+      ttl: 1,
+    });
+  }),
+
+  read: ({ output }: { output?: TagRecord["Attributes"] }) =>
+    Effect.succeed(output),
+  list: () => Effect.succeed([]),
+});
+
+/** The provider for `TagRecord`. */
+export const tagRecordProviders = () => tagRecordProvider;

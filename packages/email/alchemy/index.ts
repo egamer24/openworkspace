@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import { TagRecord } from "@open-workspace/core/alchemy";
 import type { WorkspaceModuleInfra } from "@open-workspace/core/alchemy";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { Random } from "alchemy/Random";
@@ -18,11 +19,7 @@ import {
   JMAP_PATH,
 } from "../shared/module.ts";
 import { pdfjsAssetFolders, pdfjsAssetPath } from "../shared/pdfjs-assets.ts";
-import {
-  dmarcRecord,
-  refuseForeignRecord,
-  tlsReportRecord,
-} from "./report-records.ts";
+import { reportUris } from "./report-records.ts";
 import type { DmarcPolicy } from "./report-records.ts";
 
 /** The package root, one up from alchemy/. */
@@ -80,19 +77,20 @@ export type EmailInfraProps = {
    * for Email Routing, served at `mta-sts.<domain>`. Senders send daily TLS
    * reports (TLS-RPT, RFC 8460) to `tls-reports@<domain>`, which
    * Administration → Delivery reports shows, and to `reports` too, an
-   * address or `https:` URL, if given. Off by default
+   * address or `https:` URL, if given. On by default; `false` turns it off
    * (docs/configuration.md#mta-sts).
    */
-  mtaSts?: { reports?: string };
+  mtaSts?: false | { reports?: string };
   /**
-   * The DMARC record of each domain (`_dmarc`): what receivers do with mail
-   * From it that fails DMARC (`policy`), and daily reports on who sent as
-   * it to `dmarc-reports@<domain>`, which Administration → Delivery reports
-   * shows, and to `reports` too, if given. The deploy refuses while a
-   * domain has a DMARC record of its own. Off by default
+   * Each domain's DMARC record (`_dmarc`), written into the one it has:
+   * daily reports on who sent as it go to `dmarc-reports@<domain>`, which
+   * Administration → Delivery reports shows, and to `reports` too, if
+   * given. `policy` sets what receivers do with mail that fails DMARC;
+   * without it, the record keeps its own, or a new one says `none` (report
+   * only). On by default; `false` turns it off
    * (docs/configuration.md#dmarc).
    */
-  dmarc?: { policy: DmarcPolicy; reports?: string };
+  dmarc?: false | { policy?: DmarcPolicy; reports?: string };
 };
 
 /** Cloudflare's MTA-STS policy record for Email Routing, which a domain's `_mta-sts` names. */
@@ -328,6 +326,8 @@ export type EmailEnv = Cloudflare.InferEnv<
  * to Email Sending, and queues its delivery events.
  */
 export function Email(props: EmailInfraProps = {}) {
+  const mtaSts = props.mtaSts ?? {};
+  const dmarc = props.dmarc ?? {};
   const resources = emailResources();
 
   const {
@@ -348,7 +348,7 @@ export function Email(props: EmailInfraProps = {}) {
     // MTA-STS policy at mta-sts.<domain>.
     onDomains: (config) => ({
       paths: ["/.well-known/jmap"],
-      hostnames: props.mtaSts
+      hostnames: mtaSts
         ? config.domains.map((domain) => `mta-sts.${domain}`)
         : [],
     }),
@@ -421,7 +421,7 @@ export function Email(props: EmailInfraProps = {}) {
             queueId: deliveryQueueId,
           });
 
-          if (props.mtaSts) {
+          if (mtaSts) {
             // Cloudflare's policy id, which it changes with the policy.
             yield* Cloudflare.DNS.Record(`MtaSts-${id}`, {
               zoneId: routing.zoneId,
@@ -431,32 +431,27 @@ export function Email(props: EmailInfraProps = {}) {
               proxied: false,
             });
 
-            yield* refuseForeignRecord({
-              name: `_smtp._tls.${domain}`,
-              version: "v=TLSRPTv1",
-              ours: `tls-reports@${domain}`,
-              option: "Email({ mtaSts })",
-            });
-            yield* Cloudflare.DNS.Record(`TlsReports-${id}`, {
+            yield* TagRecord(`TlsReports-${id}`, {
               zoneId: routing.zoneId,
               name: `_smtp._tls.${domain}`,
-              type: "TXT",
-              content: `"${tlsReportRecord(domain, props.mtaSts.reports)}"`,
+              version: "TLSRPTv1",
+              append: {
+                rua: reportUris("tls-reports", domain, mtaSts.reports),
+              },
             });
           }
 
-          if (props.dmarc) {
-            yield* refuseForeignRecord({
-              name: `_dmarc.${domain}`,
-              version: "v=DMARC1",
-              ours: `dmarc-reports@${domain}`,
-              option: "Email({ dmarc })",
-            });
-            yield* Cloudflare.DNS.Record(`Dmarc-${id}`, {
+          if (dmarc) {
+            yield* TagRecord(`Dmarc-${id}`, {
               zoneId: routing.zoneId,
               name: `_dmarc.${domain}`,
-              type: "TXT",
-              content: `"${dmarcRecord(domain, props.dmarc.policy, props.dmarc.reports)}"`,
+              version: "DMARC1",
+              ...(dmarc.policy
+                ? { set: { p: dmarc.policy } }
+                : { defaults: { p: "none" } }),
+              append: {
+                rua: reportUris("dmarc-reports", domain, dmarc.reports),
+              },
             });
           }
         }
