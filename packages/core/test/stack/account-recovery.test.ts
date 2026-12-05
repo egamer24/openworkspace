@@ -74,7 +74,7 @@ beforeAll(async () => {
 describe("invitation and recovery links", () => {
   it("open on the workspace's origin, where their passkey works, whatever host made them", async () => {
     // A request that reached the Worker on another of its hosts.
-    const elsewhere = "http://workers.example.test";
+    const elsewhere = "http://openworkspace.workers.test";
 
     const invited = await worker.fetch(
       new Request(`${elsewhere}/api/admin/invitations`, {

@@ -424,14 +424,15 @@ export function Email(props: EmailInfraProps = {}) {
 
           if (mtaSts) {
             // Cloudflare's policy id, which it changes with the policy. A
-            // domain set up by Cloudflare's guide has this CNAME already.
+            // domain set up by Cloudflare's guide has this CNAME already, so
+            // it is adopted and, as it may be theirs, kept when MTA-STS goes.
             yield* Cloudflare.DNS.Record(`MtaSts-${id}`, {
               zoneId: routing.zoneId,
               name: `_mta-sts.${domain}`,
               type: "CNAME",
               content: EMAIL_ROUTING_MTA_STS,
               proxied: false,
-            }).pipe(adopt(true));
+            }).pipe(adopt(true), RemovalPolicy.retain(true));
 
             yield* TagRecord(`TlsReports-${id}`, {
               zoneId: routing.zoneId,

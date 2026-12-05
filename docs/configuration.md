@@ -255,7 +255,8 @@ modules: [Email({ mtaSts: false })],
   `Email()` sets those up. Turn it off for a domain that also gets mail
   elsewhere, or that serves an MTA-STS policy of its own (an `_mta-sts` TXT
   record, or something already at `mta-sts.<domain>`): the deploy stops at
-  those rather than replace them.
+  those rather than replace them. Turning it off keeps `_mta-sts`, which may
+  have been yours before; delete it if it wasn't.
 
 ## DMARC
 
@@ -284,8 +285,9 @@ if there is none:
 - A `_dmarc` that is a CNAME to a DMARC service is left alone: add
   `dmarc-reports@<domain>` there if you want the reports in the workspace.
 - Reports come from anyone who can pass DMARC for their own domain, so the
-  screen names each sender's domain. Reports about domains that aren't yours
-  are dropped.
+  screen names each sender's verified domain, not the name a report gives
+  itself. Reports about domains that aren't yours are dropped, and so are a
+  sender's past 20 a day.
 
 ## AI
 

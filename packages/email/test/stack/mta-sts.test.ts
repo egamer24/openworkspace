@@ -34,6 +34,15 @@ describe("MTA-STS", () => {
     await elsewhere.body?.cancel();
   });
 
+  it("serves nothing else of the workspace at mta-sts.<domain>", async () => {
+    const response = await worker.fetch(
+      new Request("http://mta-sts.example.test/api/bootstrap")
+    );
+
+    expect(response.status).toBe(404);
+    await response.body?.cancel();
+  });
+
   it("says the policy is unavailable when Cloudflare's is, rather than serving another", async () => {
     internet.handle((request) =>
       request.url === POLICY_URL

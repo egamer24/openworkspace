@@ -5,7 +5,7 @@ import {
   normalizeEmail,
   workspaceDomains,
 } from "@open-workspace/core/module";
-import { and, count, eq, gte } from "drizzle-orm";
+import { and, count, countDistinct, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { deliveryReports, mailboxes } from "../db/schema";
@@ -91,11 +91,13 @@ const MAX_TLS_FAILURES = 100;
 const MAX_DMARC_SOURCES = 50;
 
 /**
- * Reports of a kind read in a day, all senders together: a workspace's
- * domains get one a day from each receiver that reports. Anyone who passes
- * DMARC for some domain can mail reports; past this they are dropped.
+ * Reports of a kind read in a day from one sender, and from all together:
+ * a workspace's domains get one a day from each receiver that reports.
+ * Anyone who passes DMARC for some domain can mail reports, so one sender
+ * can't use up the day's, and past both they are dropped.
  */
-const MAX_REPORTS_A_DAY = 200;
+const MAX_SENDER_REPORTS_A_DAY = 20;
+const MAX_REPORTS_A_DAY = 1000;
 
 /** One row per domain: a report may cover it under more than one policy. */
 function tlsRows(text: string, base: Received) {
@@ -207,19 +209,27 @@ export async function receiveReport(
 
   const db = createDb(env.DB);
 
-  const [today] = await db
-    .select({ count: count() })
-    .from(deliveryReports)
-    .where(
-      and(
-        eq(deliveryReports.kind, kind),
-        gte(deliveryReports.receivedAt, new Date(Date.now() - DAY_MS))
-      )
-    );
+  const today = and(
+    eq(deliveryReports.kind, kind),
+    gte(deliveryReports.receivedAt, new Date(Date.now() - DAY_MS))
+  );
 
-  if ((today?.count ?? 0) >= MAX_REPORTS_A_DAY) {
+  const [read] = await db
+    .select({
+      all: count(),
+      sender: countDistinct(
+        sql`case when ${deliveryReports.reporterDomain} = ${reporterDomain} then ${deliveryReports.reportId} end`
+      ),
+    })
+    .from(deliveryReports)
+    .where(today);
+
+  if (
+    (read?.sender ?? 0) >= MAX_SENDER_REPORTS_A_DAY ||
+    (read?.all ?? 0) >= MAX_REPORTS_A_DAY
+  ) {
     console.warn(
-      `Over ${MAX_REPORTS_A_DAY} ${kind} reports today; dropped one from ${reporterDomain}`
+      `Too many ${kind} reports today; dropped one from ${reporterDomain}`
     );
 
     return;

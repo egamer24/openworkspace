@@ -16,6 +16,7 @@ import { authRoutes } from "./auth/routes";
 import { runBackupTick } from "./backups/job";
 import { bootstrapRoutes } from "./bootstrap";
 import { configureWorkspace } from "./config";
+import { workspaceDomains } from "./config/domains";
 import type { WorkspaceConfigInput } from "./config/schema";
 import { createDb } from "./db/client";
 import { deployRoutes } from "./deploy-routes";
@@ -81,6 +82,24 @@ function notFound(c: Context<AppEnv>) {
   return c.json(
     { ok: false as const, error: { code: "NOT_FOUND", message: "Not found" } },
     404
+  );
+}
+
+/**
+ * A request to a host a module attached besides the workspace's own, such
+ * as `mta-sts.<domain>`, for anything but `/.well-known/`: that host serves
+ * only what it was attached for, not a second copy of the workspace.
+ */
+function offHost(request: Request, env: AppEnv["Bindings"]) {
+  const { hostname, pathname } = new URL(request.url);
+
+  if (pathname.startsWith("/.well-known/")) return false;
+
+  const own = URL.parse(env.IDENTITY_PROVIDER_ORIGIN.trim())?.hostname;
+
+  return (
+    hostname !== own &&
+    workspaceDomains().some((domain) => hostname.endsWith(`.${domain}`))
   );
 }
 
@@ -197,6 +216,16 @@ export function createWorkspace(options: WorkspaceOptions) {
 
   return {
     async fetch(request, env, ctx) {
+      if (offHost(request, env)) {
+        return Response.json(
+          {
+            ok: false as const,
+            error: { code: "NOT_FOUND", message: "Not found" },
+          },
+          { status: 404 }
+        );
+      }
+
       const session = requestD1Session(env.DB, request);
 
       return withBookmark(

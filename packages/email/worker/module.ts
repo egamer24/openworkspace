@@ -103,10 +103,19 @@ export function email() {
         consumeDeliveryEvents(batch, env),
     } satisfies Record<EmailQueueRole, QueueConsumer>,
     // Hourly: the mail archive's retries (a no-op without its bucket), and old delivery reports.
+    // Each runs whether or not another failed.
     scheduled: async (controller, env) => {
-      await reportUnlistedMailboxDomains(env.DB);
-      await runArchiveTick(env, new Date(controller.scheduledTime));
-      await pruneDeliveryReports(env.DB, new Date(controller.scheduledTime));
+      const now = new Date(controller.scheduledTime);
+
+      const failed = (
+        await Promise.allSettled([
+          reportUnlistedMailboxDomains(env.DB),
+          runArchiveTick(env, now),
+          pruneDeliveryReports(env.DB, now),
+        ])
+      ).find((result) => result.status === "rejected");
+
+      if (failed) throw failed.reason;
     },
     mcpTools: () =>
       import("./mcp/tools").then((tools) => tools.registerMailTools),

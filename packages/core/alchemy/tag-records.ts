@@ -234,8 +234,10 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       zoneId: news.zoneId,
       recordId: String(record.id),
       content,
-      // A record it made (now or before, and still there) is its own.
-      created: existing ? (output?.created ?? false) : true,
+      // A record it made, now or before, and not one put in its place since.
+      created: existing
+        ? output?.created === true && existing.id === output.recordId
+        : true,
       appended: news.append ?? {},
       bare: mergeTags({
         existing: null,
@@ -260,8 +262,8 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
 
     if (!current) return;
     const text = txtText(String(current.content ?? ""));
-
     const version = parseTags(text).get("v") ?? "";
+
     const left = mergeTags({
       existing: text,
       version,

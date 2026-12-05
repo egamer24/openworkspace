@@ -143,7 +143,7 @@ describe("delivery reports", () => {
         expect.objectContaining({
           result: "certificate-expired",
           count: 2,
-          reporter: "Google Inc.",
+          reporter: "google.com",
         }),
       ],
     });

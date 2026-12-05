@@ -68,7 +68,8 @@ function tlsSummary(reports: Report[]) {
           .parse(JSON.parse(report.details))
           .failures.map((failure) => ({
             ...failure,
-            reporter: report.reporter,
+            // The domain DMARC verified, not the name the report gives itself.
+            reporter: report.reporterDomain,
             endsAt: report.endsAt.getTime(),
           }))
       ),
@@ -110,7 +111,7 @@ function dmarcSummary(reports: Report[]) {
         if (source.passed) entry.passed += source.messages;
         else entry.failed += source.messages;
 
-        entry.reporters.add(report.reporter);
+        entry.reporters.add(report.reporterDomain);
         entry.lastSeen = Math.max(entry.lastSeen, report.endsAt.getTime());
         sources.set(source.ip, entry);
       }
