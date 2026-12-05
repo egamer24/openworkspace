@@ -97,6 +97,7 @@ describe("GET /api/bootstrap", () => {
       needsBootstrap: false,
       setupDomains: [],
       authenticated: false,
+      deviceBinding: null,
       sessionVersion: null,
       user: null,
       // Mock sign-in is for localhost only; these requests are for example.test.
