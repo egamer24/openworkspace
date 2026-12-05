@@ -468,6 +468,62 @@ figcaption {
   color: var(--link);
 }
 
+/* Security */
+.sec-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin: clamp(2.5rem, 5vw, 3.5rem) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.sec-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: clamp(1.25rem, 2.5vw, 1.75rem);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.sec-card svg {
+  width: 1.75rem;
+  height: 1.75rem;
+  fill: none;
+  stroke: var(--link);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sec-card h3 {
+  margin: 0.4rem 0 0;
+  font-size: 1.25rem;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+}
+.sec-card p {
+  flex: 1;
+  color: var(--muted-ink);
+}
+.sec-config {
+  align-self: flex-start;
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink);
+  font: 500 0.8125rem/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.sec-more {
+  margin-top: 1.5rem;
+}
+@media (max-width: 900px) {
+  .sec-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Safety and AI together */
 .agents {
   display: grid;

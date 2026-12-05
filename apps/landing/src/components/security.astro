@@ -1,0 +1,73 @@
+---
+// Security: passkeys, sessions bound to the device, and mail to your
+// domains only over TLS.
+---
+
+<section class="wrap section" id="security" aria-labelledby="security-title">
+  <div class="head">
+    <h2 id="security-title">Nothing to phish, nothing to steal</h2>
+    <p>
+      There are no passwords to phish, a stolen session cookie stops working
+      within minutes, and servers like Gmail deliver your mail only over
+      encrypted connections.
+    </p>
+  </div>
+  <ul class="sec-grid">
+    <li class="sec-card">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"
+        ></path>
+        <circle cx="16.5" cy="7.5" r=".5" fill="currentColor"></circle>
+      </svg>
+      <h3>Passkeys only</h3>
+      <p>
+        Everyone signs in with a passkey. There’s no password to phish, leak or
+        reuse, and a passkey works only on your workspace’s own site. You can
+        also require passkeys that never leave the device they were made on,
+        such as a security key.
+      </p>
+      <code class="sec-config"
+        >signIn: &#123; passkeys: "device-bound" &#125;</code
+      >
+    </li>
+    <li class="sec-card">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect width="20" height="14" x="2" y="3" rx="2"></rect>
+        <path d="M12 17v4"></path>
+        <path d="M8 21h8"></path>
+        <path d="m9 10 2 2 4-4"></path>
+      </svg>
+      <h3>Sessions locked to the device</h3>
+      <p>
+        Chrome on Windows and macOS ties each session to a key in the computer’s
+        security chip, which no one can copy. If malware steals the session
+        cookie, it stops working elsewhere within minutes. You can also turn
+        away browsers that can’t bind sessions.
+      </p>
+      <code class="sec-config"
+        >signIn: &#123; sessions: "device-bound" &#125;</code
+      >
+    </li>
+    <li class="sec-card">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M22 13V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h8"
+        ></path>
+        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+        <path d="m16 19 2 2 4-4"></path>
+      </svg>
+      <h3>Mail only over TLS</h3>
+      <p>
+        With MTA-STS, Gmail, Microsoft 365 and other mail servers deliver to
+        your domains only over encrypted connections to your real mail servers,
+        so no one in between can read or redirect your mail. Daily reports show
+        what failed and who sends mail as you.
+      </p>
+      <span class="sec-config">On by default</span>
+    </li>
+  </ul>
+  <p class="sec-more">
+    <a href="/docs/configuration#mta-sts">Read about the security settings</a>
+  </p>
+</section>
