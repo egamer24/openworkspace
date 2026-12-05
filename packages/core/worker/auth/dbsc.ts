@@ -160,6 +160,28 @@ const publicKeySchema = z.union([
 
 type DevicePublicKey = z.output<typeof publicKeySchema>;
 
+/** What a bound session keeps (sessions.device_key): the device's key, and when it was bound. */
+const deviceBindingSchema = z.object({
+  key: publicKeySchema,
+  boundAt: z.number(),
+});
+
+function deviceBinding(stored: string) {
+  return deviceBindingSchema.parse(JSON.parse(stored));
+}
+
+/**
+ * Requests the app sent while the browser was binding the session left
+ * without the short cookie it got with the binding: for this long after it,
+ * one without counts as from before.
+ */
+const BINDING_IN_FLIGHT_MS = 15_000;
+
+/** Whether the session was bound so recently that a request may not carry its short cookie yet. */
+export function boundJustNow(stored: string) {
+  return Date.now() - deviceBinding(stored).boundAt <= BINDING_IN_FLIGHT_MS;
+}
+
 /** The key a registration's payload carries, as the draft's example puts it. */
 function payloadKey(jwt: string) {
   try {
@@ -321,7 +343,9 @@ export async function registerDeviceSession(c: Context<AppEnv>) {
   // A session binds once: a second registration changes nothing.
   const [bound] = await createDb(c.env.DB)
     .update(sessions)
-    .set({ deviceKey: JSON.stringify(verified.key) })
+    .set({
+      deviceKey: JSON.stringify({ key: verified.key, boundAt: Date.now() }),
+    })
     .where(and(eq(sessions.id, session.id), isNull(sessions.deviceKey)))
     .returning({ id: sessions.id });
 
@@ -362,7 +386,7 @@ export async function refreshDeviceSession(c: Context<AppEnv>) {
 
   const verified = await verifyProof(
     proof,
-    publicKeySchema.parse(JSON.parse(session.deviceKey))
+    deviceBinding(session.deviceKey).key
   );
 
   // Another key: the end of this session in the browser.

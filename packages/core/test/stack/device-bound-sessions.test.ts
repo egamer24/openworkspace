@@ -168,10 +168,12 @@ const register = (session: string, proof?: string) =>
 const refresh = (id: string, proof?: string) =>
   dbscRequest("refresh", null, proof, id, "https://dashboard.stripe.com");
 
-/** As if the moment after sign-in, when the browser binds the session, had passed. */
+/** As if the moment after sign-in, and after the browser bound the session, had passed. */
 const age = async (session: string) =>
   env.DB.prepare(
-    "UPDATE sessions SET created_at = created_at - 120000 WHERE token_hash = ?"
+    `UPDATE sessions SET created_at = created_at - 120000,
+       device_key = json_set(device_key, '$.boundAt', json_extract(device_key, '$.boundAt') - 120000)
+     WHERE token_hash = ?`
   )
     .bind(await hashToken(session))
     .run();
@@ -213,6 +215,19 @@ describe("device-bound sessions", () => {
       cookieFrom(registered, BOUND),
       "a bound cookie"
     )}`;
+
+    // The app's requests that left while it bound still count; later, not without the short cookie.
+    const inFlight = await sessions(`${SESSION}=${session}`);
+
+    expect(inFlight.status).toBe(200);
+    await inFlight.body?.cancel();
+
+    await age(session);
+
+    const later = await sessions(`${SESSION}=${session}`);
+
+    expect(later.status).toBe(401);
+    await later.body?.cancel();
 
     // Bound, start-up offers nothing more.
     const again = await worker.fetch(

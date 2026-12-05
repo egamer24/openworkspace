@@ -205,8 +205,9 @@ export const sessions = sqliteTable(
       .default(sql`(unixepoch() * 1000)`),
     /**
      * Device-bound session credentials (worker/auth/dbsc.ts): the public
-     * key of the device the session is bound to, as a JWK; null while it
-     * isn't bound, and then the session cookie alone signs in.
+     * key of the device the session is bound to, as a JWK, and when it was
+     * bound (JSON); null while it isn't bound, and then the session cookie
+     * alone signs in.
      */
     deviceKey: text("device_key"),
   },

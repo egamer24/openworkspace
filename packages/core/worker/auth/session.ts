@@ -32,6 +32,7 @@ import {
 import {
   boundCookie,
   dbscRegistrationHeader,
+  boundJustNow,
   deviceChallenge,
   hasBoundCookie,
 } from "./dbsc";
@@ -405,12 +406,11 @@ export async function lookupSession(
 
   // Bound to a device: its short cookie too, which only that device renews.
   if (deviceKey && !(await hasBoundCookie(c, sessionId))) {
-    // Just after sign-in, a request may have left before the browser had
-    // the short cookie it got with the binding: as it was a moment before.
-    const justSignedIn =
-      now.getTime() - authTime.getTime() <= DEVICE_BINDING_WAIT_MS;
-
-    if (!justSignedIn) return { session: null, companions: companionResults };
+    // Just after binding (at sign-in, or on start-up), a request may have
+    // left before the browser had its short cookie: as it was a moment before.
+    if (!boundJustNow(deviceKey)) {
+      return { session: null, companions: companionResults };
+    }
 
     if (workspaceConfig().signIn.sessions === "device-bound") {
       return {
