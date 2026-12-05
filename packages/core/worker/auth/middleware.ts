@@ -8,6 +8,7 @@ import { apiError } from "../lib/http";
 import { timed } from "../lib/server-timing";
 import { oidcIssuer } from "../oidc/keys";
 import { authenticateAccessToken } from "../oidc/mcp-clients";
+import { DBSC_REFRESH_PATH } from "./dbsc";
 import { oauthScopeRefusal } from "./oauth-scopes";
 import { readSessionFromContext } from "./session";
 import type { lookupSession, SessionCompanion } from "./session";
@@ -127,6 +128,14 @@ export const requireAdmin = createMiddleware<AppEnv>(async (c, next) => {
 
 export const verifySameOrigin = createMiddleware<AppEnv>(async (c, next) => {
   if (["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
+    await next();
+
+    return;
+  }
+
+  // A device-bound session's renewal starts wherever a link to an app's
+  // sign-in was (dbsc.ts); it needs no cookie, only the device's signature.
+  if (c.req.path === DBSC_REFRESH_PATH) {
     await next();
 
     return;

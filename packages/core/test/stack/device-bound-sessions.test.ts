@@ -139,9 +139,10 @@ function dbscRequest(
   path: string,
   session: string | null,
   proof: string | undefined,
-  id?: string
+  id?: string,
+  from = origin
 ) {
-  const headers = new Headers({ origin });
+  const headers = new Headers({ origin: from });
 
   if (session) headers.set("cookie", `${SESSION}=${session}`);
 
@@ -160,9 +161,12 @@ function dbscRequest(
 const register = (session: string, proof?: string) =>
   dbscRequest("register", session, proof);
 
-/** A renewal without the session cookie, as one another site's link to an app's sign-in starts (SameSite). */
+/**
+ * A renewal as one another site's link to an app's sign-in starts: from
+ * that site, without the session cookie (SameSite).
+ */
 const refresh = (id: string, proof?: string) =>
-  dbscRequest("refresh", null, proof, id);
+  dbscRequest("refresh", null, proof, id, "https://dashboard.stripe.com");
 
 /** As if the moment after sign-in, when the browser binds the session, had passed. */
 const age = async (session: string) =>
