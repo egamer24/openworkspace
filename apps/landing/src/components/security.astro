@@ -5,11 +5,11 @@
 
 <section class="wrap section" id="security" aria-labelledby="security-title">
   <div class="head">
-    <h2 id="security-title">Nothing to phish, nothing to steal</h2>
+    <h2 id="security-title">Secure from sign-in to delivery</h2>
     <p>
       There are no passwords to phish, a stolen session cookie stops working
-      within minutes, and servers like Gmail deliver your mail only over
-      encrypted connections.
+      within minutes, and mail reaches your domains only over encrypted
+      connections.
     </p>
   </div>
   <ul class="sec-grid">
@@ -27,9 +27,7 @@
         also require passkeys that never leave the device they were made on,
         such as a security key.
       </p>
-      <code class="sec-config"
-        >signIn: &#123; passkeys: "device-bound" &#125;</code
-      >
+      <span class="sec-config">Always on · hardware keys can be required</span>
     </li>
     <li class="sec-card">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -40,14 +38,13 @@
       </svg>
       <h3>Sessions locked to the device</h3>
       <p>
-        Chrome on Windows and macOS ties each session to a key in the computer’s
-        security chip, which no one can copy. If malware steals the session
-        cookie, it stops working elsewhere within minutes. You can also turn
-        away browsers that can’t bind sessions.
+        With Device Bound Session Credentials (DBSC), supported browsers tie
+        each session to a key in the device’s security chip, which no one can
+        copy. If malware steals the session cookie, it stops working elsewhere
+        within minutes. You can also turn away browsers that can’t bind
+        sessions.
       </p>
-      <code class="sec-config"
-        >signIn: &#123; sessions: "device-bound" &#125;</code
-      >
+      <span class="sec-config">Automatic · can be required</span>
     </li>
     <li class="sec-card">
       <svg viewBox="0 0 24 24" aria-hidden="true">
