@@ -281,6 +281,11 @@ const emailEnv = (
       ...retentionEnv(props.retention),
       ...emailRouting,
       ...archiveEnv(props.archive, dev),
+      /** The reports the domains' records ask for, read at their addresses (worker/reports). */
+      DELIVERY_REPORTS: [
+        ...(props.mtaSts === false ? [] : ["tls"]),
+        ...(props.dmarc === false ? [] : ["dmarc"]),
+      ].join(","),
       MAIL_STORAGE: bucket,
       /** Signs the remote image proxy's tokens (mail/remote-token.ts). */
       MAIL_REMOTE_KEY: remoteKey.text,

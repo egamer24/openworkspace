@@ -11,6 +11,7 @@ import { z } from "zod";
 import { deliveryReports, mailboxes } from "../db/schema";
 import { parseInboundAuthentication } from "../mail/auth-headers";
 import { rawFromAddress, rawHeaderText } from "../mail/inbound";
+import { organizationalDomain } from "../mail/org-domain";
 import { parseDmarcReport } from "./dmarc";
 import { reportBytes } from "./formats";
 import { parseTlsReport } from "./tls-rpt";
@@ -33,13 +34,21 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** A report message is a few kilobytes; Email Routing takes up to 25 MB. */
 export const MAX_REPORT_MESSAGE_BYTES = 10 * 1024 * 1024;
 
-/** What kind of report an address on the workspace's domains takes, if any. */
-export function reportKind(recipient: string) {
+/**
+ * What kind of report an address on the workspace's domains takes, if any:
+ * only a kind the deploy asks for (`Email({ mtaSts, dmarc })`), so with it
+ * off the address is mail like any other.
+ */
+export function reportKind(
+  env: Pick<Env, "DELIVERY_REPORTS">,
+  recipient: string
+) {
   const at = recipient.lastIndexOf("@");
 
   if (!workspaceDomains().includes(recipient.slice(at + 1))) return null;
+  const kind = REPORT_ADDRESSES.get(recipient.slice(0, at));
 
-  return REPORT_ADDRESSES.get(recipient.slice(0, at)) ?? null;
+  return kind && env.DELIVERY_REPORTS?.split(",").includes(kind) ? kind : null;
 }
 
 /** Whether an address of exactly this name exists (not a catch-all that would take it). */
@@ -102,6 +111,9 @@ const MAX_REPORTS_A_DAY = 1000;
 /** When reporting started: a report from before is made up. */
 const EARLIEST_REPORT = Date.UTC(2000, 0, 1);
 
+/** How long reports are kept: one older is pruned the hour it comes. */
+export const KEPT_DAYS = 180;
+
 /** Clocks a sender's ahead by, at most. */
 const CLOCK_SKEW_MS = 2 * DAY_MS;
 
@@ -118,6 +130,7 @@ function plausible(
     Number.isFinite(report.beginsAt) &&
     Number.isFinite(report.endsAt) &&
     report.beginsAt >= EARLIEST_REPORT &&
+    report.endsAt >= base.receivedAt.getTime() - KEPT_DAYS * DAY_MS &&
     report.beginsAt <= report.endsAt &&
     report.endsAt <= base.receivedAt.getTime() + CLOCK_SKEW_MS
   );
@@ -250,6 +263,7 @@ export async function receiveReport(
   }
 
   const db = createDb(env.DB);
+  const sender = organizationalDomain(reporterDomain) ?? reporterDomain;
 
   const today = and(
     eq(deliveryReports.kind, kind),
@@ -259,8 +273,9 @@ export async function receiveReport(
   const [read] = await db
     .select({
       all: count(),
+      // By organizational domain: a sender's subdomains share its allowance.
       sender: countDistinct(
-        sql`case when ${deliveryReports.reporterDomain} = ${reporterDomain} then ${deliveryReports.reportId} end`
+        sql`case when ${deliveryReports.reporterDomain} = ${sender} or ${deliveryReports.reporterDomain} like ${`%.${sender}`} then ${deliveryReports.reportId} end`
       ),
     })
     .from(deliveryReports)

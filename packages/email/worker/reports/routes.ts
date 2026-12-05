@@ -12,14 +12,12 @@ import { Hono } from "hono";
 import { z } from "zod";
 
 import { deliveryReports } from "../db/schema";
+import { KEPT_DAYS } from "./intake";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** What Administration → Delivery reports shows. */
 const SHOWN_DAYS = 30;
-
-/** How long reports are kept. */
-const KEPT_DAYS = 180;
 
 /** The most reports of a kind one answer reads: a domain gets a few a day from each sender. */
 const MAX_REPORTS = 3000;

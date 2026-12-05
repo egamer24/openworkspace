@@ -113,9 +113,16 @@ export function email() {
           runArchiveTick(env, now),
           pruneDeliveryReports(env.DB, now),
         ])
-      ).find((result) => result.status === "rejected");
+      ).flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      );
 
-      if (failed) throw failed.reason;
+      if (failed.length) {
+        throw new AggregateError(
+          failed,
+          "The mail module's hourly upkeep failed"
+        );
+      }
     },
     mcpTools: () =>
       import("./mcp/tools").then((tools) => tools.registerMailTools),

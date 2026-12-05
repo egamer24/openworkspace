@@ -107,7 +107,7 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
   const recipient = normalizeAddress(message.to);
   // A report on the workspace's domains (worker/reports), unless someone
   // made an address of that very name; a catch-all doesn't take it.
-  const report = reportKind(recipient);
+  const report = reportKind(env, recipient);
 
   if (report && !(await addressExists(env.DB, recipient))) {
     // Not read at all past what a report could be.

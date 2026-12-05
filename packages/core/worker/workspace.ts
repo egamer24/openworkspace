@@ -88,7 +88,9 @@ function notFound(c: Context<AppEnv>) {
 /**
  * A request to a host a module attached besides the workspace's own, such
  * as `mta-sts.<domain>`, for anything but `/.well-known/`: that host serves
- * only what it was attached for, not a second copy of the workspace.
+ * only what it was attached for, not a second copy of the workspace. The
+ * static files (`/`, `/assets/`) are served before the Worker runs, so the
+ * app's page loads there, but nothing it asks the Worker for answers.
  */
 function offHost(request: Request, env: AppEnv["Bindings"]) {
   const { hostname, pathname } = new URL(request.url);

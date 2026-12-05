@@ -36,7 +36,7 @@ export type TagRecord = Resource<
     content: string;
     /** Whether this created the record, rather than writing into one there. */
     created: boolean;
-    /** What `append` added, to take back when it changes or goes. */
+    /** What `append` added that the record didn't have, to take back when it changes or goes. */
     appended: Record<string, string[]>;
     /** The record as it would be with nothing set or added: what's left of one it made that no one used. */
     bare: string;
@@ -250,7 +250,24 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       created: existing
         ? output?.created === true && existing.id === output.recordId
         : true,
-      appended: news.append ?? {},
+      appended: Object.fromEntries(
+        Object.entries(news.append ?? {}).map(([tag, values]) => {
+          const had = new Set(
+            listOf(parseTags(existing?.text ?? "").get(tag)).map((value) =>
+              value.toLowerCase()
+            )
+          );
+
+          const before = new Set(output?.appended[tag]);
+
+          return [
+            tag,
+            values.filter(
+              (value) => before.has(value) || !had.has(value.toLowerCase())
+            ),
+          ];
+        })
+      ),
       bare: mergeTags({
         existing: null,
         version: news.version,
@@ -260,7 +277,8 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
   }),
 
   // Taken out of the code: the record loses the report addresses it added,
-  // its policy and the rest kept; one it created with nothing else left goes.
+  // its policy and the rest kept, a policy `set` put there included; one it
+  // created with only its defaults left goes.
   delete: Effect.fn(function* ({
     output,
   }: {
