@@ -366,6 +366,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     needsBootstrap: state.data?.needsBootstrap ?? false,
     setupDomains: state.data?.setupDomains ?? [],
     authenticated: state.data?.authenticated ?? false,
+    deviceBindingRequired: state.data?.deviceBindingRequired ?? false,
     sessionVersion: state.data?.sessionVersion ?? null,
     user: state.data?.user ?? null,
     mockAuthEnabled: state.data?.mockAuthEnabled ?? false,

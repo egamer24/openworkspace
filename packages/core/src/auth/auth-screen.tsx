@@ -75,6 +75,13 @@ function SignIn({
         description="Use the passkey saved on this device, your phone, or a security key."
       />
       <div className="mt-7 space-y-3.5">
+        {auth.deviceBindingRequired ? (
+          <AuthAlert>
+            This workspace keeps you signed in only where the browser binds the
+            session to the device, such as Chrome on a computer with a security
+            chip (TPM). Sign in from one of those.
+          </AuthAlert>
+        ) : null}
         <Button
           className={authAction}
           size="lg"

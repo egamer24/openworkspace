@@ -1,11 +1,12 @@
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { JWK, JWTHeaderParameters } from "jose";
 import { z } from "zod";
 
 import { required } from "../../shared/invariant.ts";
-import { env, useFreshWorkspace, worker } from "../../testing/client.ts";
+import { env, hooks, useFreshWorkspace, worker } from "../../testing/client.ts";
+import { hashToken } from "../../worker/lib/crypto.ts";
 
 useFreshWorkspace();
 
@@ -265,5 +266,93 @@ describe("device-bound sessions", () => {
 
     expect(second.status).toBe(400);
     await second.body?.cancel();
+  });
+
+  describe('with signIn.sessions "device-bound"', () => {
+    afterEach(() => hooks.call("signIn.sessions", "any"));
+
+    /** As if the moment after sign-in, when the browser binds the session, had passed. */
+    const age = async (session: string) =>
+      env.DB.prepare(
+        "UPDATE sessions SET created_at = created_at - 120000 WHERE token_hash = ?"
+      )
+        .bind(await hashToken(session))
+        .run();
+
+    const bootstrapOf = async (cookie: string) =>
+      z
+        .object({
+          authenticated: z.boolean(),
+          deviceBindingRequired: z.boolean(),
+        })
+        .parse(
+          await (
+            await worker.fetch(
+              new Request(`${origin}/api/bootstrap?path=%2F&search=`, {
+                headers: { cookie },
+              })
+            )
+          ).json()
+        );
+
+    it("keep a new session only once the browser binds it, and say why not", async () => {
+      await hooks.call("signIn.sessions", "device-bound");
+
+      const { session } = await signIn("required@example.test");
+
+      // The moment after sign-in, while the browser registers its key.
+      const fresh = await sessions(`${SESSION}=${session}`);
+
+      expect(fresh.status).toBe(200);
+      await fresh.body?.cancel();
+
+      await age(session);
+
+      const unbound = await sessions(`${SESSION}=${session}`);
+
+      expect(unbound.status).toBe(401);
+      await unbound.body?.cancel();
+      expect(await bootstrapOf(`${SESSION}=${session}`)).toEqual({
+        authenticated: false,
+        deviceBindingRequired: true,
+      });
+
+      // Bound in time, it stays.
+      const bound = await signIn("bound-in-time@example.test");
+
+      const registered = await register(
+        bound.session,
+        await (await device()).proof(bound.challenge, true)
+      );
+
+      const boundCookie = required(
+        cookieFrom(registered, BOUND),
+        "a bound cookie"
+      );
+
+      await registered.body?.cancel();
+      await age(bound.session);
+
+      const kept = await sessions(
+        `${SESSION}=${bound.session}; ${BOUND}=${boundCookie}`
+      );
+
+      expect(kept.status).toBe(200);
+      await kept.body?.cancel();
+    });
+
+    it("leave sessions from before it as they were", async () => {
+      const { session } = await signIn("before@example.test");
+
+      await hooks.call("signIn.sessions", "device-bound");
+      await env.DB.prepare(
+        "UPDATE sessions SET created_at = created_at - 120000"
+      ).run();
+
+      const still = await sessions(`${SESSION}=${session}`);
+
+      expect(still.status).toBe(200);
+      await still.body?.cancel();
+    });
   });
 });

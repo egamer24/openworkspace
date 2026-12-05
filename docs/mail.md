@@ -15,7 +15,8 @@ It works for one hour, replaces their passkeys and signs them out everywhere.
 Sessions end after 15 to 30 days without use. In browsers that support
 Device Bound Session Credentials (Chrome on a computer with a TPM), the
 session is bound to the device: a session cookie copied off it signs in no
-one elsewhere.
+one elsewhere. A workspace can keep only such sessions
+([Configuration](configuration.md#props)).
 
 ## Mailboxes and shared inboxes
 

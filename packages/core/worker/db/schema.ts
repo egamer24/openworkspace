@@ -209,6 +209,10 @@ export const sessions = sqliteTable(
      * isn't bound, and then the session cookie alone signs in.
      */
     deviceKey: text("device_key"),
+    /** Signed in while signIn.sessions was "device-bound": it must be bound to stay signed in. */
+    deviceRequired: integer("device_required", { mode: "boolean" })
+      .notNull()
+      .default(false),
     /** The challenge the device must sign next, and when it was given. */
     deviceChallenge: text("device_challenge"),
     deviceChallengeAt: integer("device_challenge_at", { mode: "timestamp_ms" }),

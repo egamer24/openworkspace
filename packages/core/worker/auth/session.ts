@@ -15,6 +15,7 @@ import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 
+import { workspaceConfig } from "../config";
 import { createDb } from "../db/client";
 import type { Database } from "../db/client";
 import { sessions, users } from "../db/schema";
@@ -33,6 +34,9 @@ import { AuthRequestError } from "./errors";
 import { endSessions } from "./session-records";
 
 const MAX_SESSIONS = 10;
+
+/** How long a new session that must be bound to the device has for the browser to bind it. */
+const DEVICE_BINDING_GRACE_MS = 60_000;
 
 // D1 owns the shorter renewable lease. The long browser cookie avoids rotating
 // a bearer from ordinary requests, so a slow response cannot restore an older
@@ -129,6 +133,7 @@ function insertSession(
     ipAddress: string | null;
     expiresAt: Date;
     createdAt: Date;
+    deviceRequired: boolean;
     deviceChallenge: string;
     deviceChallengeAt: Date;
   },
@@ -153,6 +158,7 @@ function insertSession(
       ${values.expiresAt.getTime()},
       ${values.createdAt.getTime()},
       null,
+      ${values.deviceRequired ? 1 : 0},
       ${values.deviceChallenge},
       ${values.deviceChallengeAt.getTime()},
       null,
@@ -230,6 +236,7 @@ export async function establishSession(
         ipAddress: cloudflareClientIp(c.req.raw),
         expiresAt: sessionExpiresAt(authenticatedAt),
         createdAt: authenticatedAt,
+        deviceRequired: workspaceConfig().signIn.sessions === "device-bound",
         deviceChallenge,
         deviceChallengeAt: authenticatedAt,
       },
@@ -351,6 +358,7 @@ export async function lookupSession(
       authTime: sessions.createdAt,
       expiresAt: sessions.expiresAt,
       deviceKey: sessions.deviceKey,
+      deviceRequired: sessions.deviceRequired,
       boundTokenHash: sessions.boundTokenHash,
       boundUntil: sessions.boundUntil,
     })
@@ -390,10 +398,26 @@ export async function lookupSession(
     expiresAt,
     sessionId,
     deviceKey,
+    deviceRequired,
     boundTokenHash,
     boundUntil,
     ...user
   } = row;
+
+  // signIn.sessions "device-bound": a session the browser didn't bind in
+  // the moment after sign-in (it registers right after the response) is not
+  // kept; the sign-in screen says why.
+  if (
+    deviceRequired &&
+    !deviceKey &&
+    now.getTime() - authTime.getTime() > DEVICE_BINDING_GRACE_MS
+  ) {
+    return {
+      session: null,
+      companions: companionResults,
+      deviceBindingRequired: true,
+    };
+  }
 
   // Bound to a device: its short cookie too, which only that device renews.
   if (deviceKey) {

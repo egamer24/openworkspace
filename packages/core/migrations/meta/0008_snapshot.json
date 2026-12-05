@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f08599d5-ef15-4f38-a7e8-a40cae01e884",
+  "id": "57509320-97d8-40af-b8c2-690d96d0f6a6",
   "prevId": "33f52b67-dbd0-450e-81c3-de51fd00fbd8",
   "tables": {
     "access_link_claims": {
@@ -3036,6 +3036,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "device_required": {
+          "name": "device_required",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
         },
         "device_challenge": {
           "name": "device_challenge",

@@ -119,6 +119,8 @@ export const bootstrapRoutes = new Hono<AppEnv>().get(
       /** Before setup, the mail domains the first administrator's address may use, primary first. */
       setupDomains: hasUsers ? [] : workspaceDomains(),
       authenticated: Boolean(session),
+      /** Signed in, but the workspace keeps only sessions bound to the device, and this browser didn't bind it. */
+      deviceBindingRequired: lookup.deviceBindingRequired === true,
       sessionVersion: session?.authTime.getTime() ?? null,
       user: session ? sessionUserDetails(session.user) : null,
       mockAuthEnabled: mockAuthAllowed(c),

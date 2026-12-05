@@ -212,9 +212,15 @@ export const workspaceConfigSchema = z
           .describe(
             'Which new passkeys may be added: "device-bound" only those that stay on one device, such as a security key, not synced ones'
           ),
+        sessions: z
+          .enum(["any", "device-bound"])
+          .default("any")
+          .describe(
+            'Which new sessions are kept: "device-bound" only those the browser binds to the device (Device Bound Session Credentials)'
+          ),
       })
       .strict()
-      .default({ passkeys: "any" }),
+      .default({ passkeys: "any", sessions: "any" }),
   })
   .strict();
 

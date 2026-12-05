@@ -142,7 +142,12 @@ function redeploy(
 /** The workspace's sign-in options, as alchemy.run.ts would set them. */
 const signIn = {
   "signIn.passkeys": (_, passkeys: "any" | "device-bound") => {
-    configureWorkspace({ ...workspaceConfig(), signIn: { passkeys } });
+    const current = workspaceConfig();
+    configureWorkspace({ ...current, signIn: { ...current.signIn, passkeys } });
+  },
+  "signIn.sessions": (_, sessions: "any" | "device-bound") => {
+    const current = workspaceConfig();
+    configureWorkspace({ ...current, signIn: { ...current.signIn, sessions } });
   },
 } satisfies Record<string, TestHook>;
 
