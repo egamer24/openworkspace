@@ -5,6 +5,7 @@ import { createMiddleware } from "hono/factory";
 import { demoUpdates } from "../../dev/seed/updates";
 import { createDb } from "../db/client";
 import { users } from "../db/schema";
+import { applyDeclarations } from "../declarations";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
 import { zValidator } from "../lib/validator";
@@ -53,6 +54,8 @@ export const mockAuthRoutes = new Hono<AppEnv>()
 
     const userId = await createFirstAdministrator(db, c.req.valid("json"));
     await establishSession(db, c, userId);
+    // What alchemy.run.ts declares needed an administrator to own it.
+    await applyDeclarations(c.env);
 
     return c.json({ ok: true as const });
   })

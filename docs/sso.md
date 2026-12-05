@@ -87,11 +87,16 @@ Changes reach the app within a minute. The tab shows the last error.
 ## Declare apps in code
 
 You can declare apps in `alchemy.run.ts` with `OidcClient` and `SamlApp`
-instead. Each deploy applies them. The admin UI shows them read-only.
+instead. The deploy applies them once the Worker is live. The admin UI shows
+them read-only.
 
 `access` is required: `"everyone"`, or the teams by handle, such as
 `{ teams: ["engineering"] }`. To send values to the app, map teams to values:
 `{ teams: { devs: "developer", everyone: "view_only" } }`.
+
+Create the teams in the workspace first: a team that doesn't exist fails the
+deploy and names it. On a new workspace, the apps apply when the first
+administrator signs up.
 
 ```ts
 import * as Config from "effect/Config";

@@ -3,36 +3,40 @@ import { and, asc, eq, isNotNull, notInArray } from "drizzle-orm";
 import { declaredWebhooksSchema } from "../../shared/webhook-declarations";
 import { createDb } from "../db/client";
 import { users, webhookEndpoints } from "../db/schema";
-import { declaredSync } from "../lib/declared-sync";
+import { declaredApplier } from "../lib/declared-sync";
+import type { DeclaredOutcome } from "../lib/declared-sync";
 import { workspaceWebhookEvents } from "../modules";
 
 /**
- * Keeps the webhook endpoints declared in alchemy.run.ts (the
- * DECLARED_WEBHOOKS secret) in D1, removing declared ones taken out. Runs
- * before events are dispatched, on the admin pages, and hourly.
+ * Writes the webhook endpoints declared in alchemy.run.ts (the
+ * DECLARED_WEBHOOKS secret) to D1, removing declared ones taken out: on
+ * deploy, and once the first administrator exists.
  */
-const declaredWebhooks = declaredSync({
-  key: "webhook_declarations_applied",
-  label: "webhooks",
+const declaredWebhooks = declaredApplier({
   source: (env) => env.DECLARED_WEBHOOKS ?? "[]",
   apply: applyDeclarations,
 });
 
-export const syncDeclaredWebhooks = declaredWebhooks.sync;
+export const applyDeclaredWebhooks = declaredWebhooks.apply;
 
 async function applyDeclarations(env: Env, source: string) {
   const db = createDb(env.DB);
   const webhooks = declaredWebhooksSchema.parse(JSON.parse(source));
   const known = workspaceWebhookEvents();
 
-  for (const webhook of webhooks) {
+  const problems = webhooks.flatMap((webhook) => {
     const unknown = webhook.events.filter((event) => !(event in known));
 
-    if (unknown.length) {
-      throw new Error(
-        `Webhook ${webhook.name} subscribes to events this workspace does not send: ${unknown.join(", ")}`
-      );
-    }
+    return unknown.length
+      ? [
+          `${webhook.name}: subscribes to events this workspace does not send: ${unknown.join(", ")}`,
+        ]
+      : [];
+  });
+
+  // None is written: one declaration wrong means the deploy is.
+  if (problems.length) {
+    return { status: "partial", problems } satisfies DeclaredOutcome;
   }
 
   // Endpoints need an owner; until the first administrator exists there are no events.
@@ -43,7 +47,10 @@ async function applyDeclarations(env: Env, source: string) {
     .orderBy(asc(users.createdAt))
     .limit(1);
 
-  if (!owner) return "waiting";
+  if (!owner) {
+    return { status: "waiting", problems: [] } satisfies DeclaredOutcome;
+  }
+
   const now = new Date();
   await db.batch([
     db.delete(webhookEndpoints).where(
@@ -82,5 +89,5 @@ async function applyDeclarations(env: Env, source: string) {
     }),
   ]);
 
-  return "applied";
+  return { status: "applied", problems: [] } satisfies DeclaredOutcome;
 }

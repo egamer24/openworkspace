@@ -17,7 +17,6 @@ import {
   workspaceModules,
   workspaceWebhookEvents,
 } from "../modules";
-import { syncDeclaredWebhooks } from "./declared";
 import type {
   ModuleEventJob,
   WebhookDeliveryJob,
@@ -171,7 +170,6 @@ async function dispatch(env: Env, job: WebhookDispatchJob) {
 
 /** Records the event's deliveries and queues one job per endpoint that gets it. */
 async function deliverToEndpoints(env: Env, job: WebhookDispatchJob) {
-  await syncDeclaredWebhooks(env);
   const db = createDb(env.DB);
 
   const endpointRows = job.endpointId

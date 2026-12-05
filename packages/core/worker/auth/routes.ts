@@ -3,6 +3,7 @@ import type { Context } from "hono";
 
 import type { AccessLinkKind } from "../../shared/auth";
 import { createDb } from "../db/client";
+import { applyDeclarations } from "../declarations";
 import type { AppEnv } from "../env";
 import { apiError } from "../lib/http";
 import {
@@ -167,6 +168,8 @@ export const authRoutes = new Hono<AppEnv>()
       );
 
       await establishSession(db, c, userId);
+      // What alchemy.run.ts declares needed an administrator to own it.
+      await applyDeclarations(c.env);
 
       return c.json({ ok: true as const });
     }

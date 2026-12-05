@@ -20,7 +20,8 @@ import {
   teams,
   users,
 } from "../db/schema";
-import { declaredSync } from "../lib/declared-sync";
+import { declaredApplier } from "../lib/declared-sync";
+import type { DeclaredOutcome } from "../lib/declared-sync";
 import {
   clientChangeSessions,
   changedClientStatements,
@@ -40,21 +41,21 @@ import { oidcScopesProblem, samlCertificate } from "./app-checks";
  * Runs once per isolate on the sign-in and admin paths, and again at once
  * when a team a declaration can name changes (`reapplyDeclaredSsoApps`).
  */
-const declaredApps = declaredSync({
-  key: "sso_declarations_applied",
-  label: "single sign-on apps",
+const declaredApps = declaredApplier({
   source: (env) => env.SSO_APPS ?? "[]",
   apply: applyDeclarations,
 });
 
-export const syncDeclaredSsoApps = declaredApps.sync;
+/** Applies the declared apps: on deploy, and once the first administrator exists. */
+export const applyDeclaredSsoApps = declaredApps.apply;
 
 /** Rebinds the declared apps before the caller reconciles the team's access. */
 export const reapplyDeclaredSsoApps = declaredApps.reapply;
 
 /**
- * Saves one declared app and its provisioning. It is complete when its teams
- * exist and it was saved; the SCIM connection that changed needs a sync.
+ * Saves one declared app and its provisioning, with what kept it from
+ * applying in full (a team that doesn't exist); the SCIM connection that
+ * changed needs a sync.
  */
 async function applyDeclaredApp(
   db: Database,
@@ -72,11 +73,11 @@ async function applyDeclaredApp(
         : null;
 
   if (problem) {
-    console.error(
-      `Declared ${app.protocol.toUpperCase()} app ${app.id} (${app.name}) was not applied: ${problem}`
-    );
-
-    return { complete: false, changed: false, loggedOut: [] };
+    return {
+      problems: [`${app.name}: ${problem}`],
+      changed: false,
+      loggedOut: [],
+    };
   }
 
   const access = await resolveTeams(db, app.access);
@@ -99,7 +100,11 @@ async function applyDeclaredApp(
     );
 
     if (saved === "refused") {
-      return { complete: false, changed: false, loggedOut };
+      return {
+        problems: [`${app.name}: another app already has its Entity ID`],
+        changed: false,
+        loggedOut,
+      };
     }
 
     changed = saved === "saved";
@@ -108,7 +113,10 @@ async function applyDeclaredApp(
   const provisioned = await applyProvisioning(db, app);
 
   return {
-    complete: !access.missing,
+    problems: access.missing.map(
+      (team) =>
+        `${app.name}: the team ${team} doesn't exist; create it in the workspace and deploy again`
+    ),
     changed: changed || provisioned,
     loggedOut,
   };
@@ -130,9 +138,11 @@ async function applyDeclarations(
     .orderBy(asc(users.createdAt))
     .limit(1);
 
-  if (!owner) return "waiting";
+  if (!owner) {
+    return { status: "waiting", problems: [] } satisfies DeclaredOutcome;
+  }
 
-  let complete = true;
+  const problems: string[] = [];
   let changed = false;
   const loggedOut: BackchannelLogout[] = [];
 
@@ -140,7 +150,7 @@ async function applyDeclarations(
     // oxlint-disable-next-line eslint/no-await-in-loop -- apps apply in declaration order, so of two that conflict (one SAML Entity ID) the later one is refused
     const result = await applyDeclaredApp(db, app, owner.id);
 
-    if (!result.complete) complete = false;
+    problems.push(...result.problems);
 
     if (result.changed) changed = true;
 
@@ -201,8 +211,11 @@ async function applyDeclarations(
     await accessChanged(env);
   }
 
-  // Teams that do not exist yet are picked up on a later run.
-  return complete ? "applied" : "partial";
+  // A team created later reapplies them (access-changes.ts).
+  return {
+    status: problems.length ? "partial" : "applied",
+    problems,
+  } satisfies DeclaredOutcome;
 }
 
 type AccessTeam = { teamId: string; sentAs: string | null };
@@ -218,7 +231,7 @@ async function resolveTeams(db: Database, access: DeclaredAccess) {
 
     return {
       teams: rows.map<AccessTeam>((row) => ({ teamId: row.id, sentAs: null })),
-      missing: rows.length === 0,
+      missing: rows.length === 0 ? ["everyone"] : [],
     };
   }
 
@@ -237,7 +250,9 @@ async function resolveTeams(db: Database, access: DeclaredAccess) {
       teamId: row.id,
       sentAs: wanted[row.slug] ?? null,
     })),
-    missing: rows.length < Object.keys(wanted).length,
+    missing: Object.keys(wanted).filter(
+      (slug) => !rows.some((row) => row.slug === slug)
+    ),
   };
 }
 
@@ -274,9 +289,9 @@ async function upsertOidcClient(
     updatedAt: now,
   };
 
-  // Unchanged, nothing is written: declarations are applied again until
-  // all of them apply (a team still missing, say), and rewriting the app
-  // would drop its sign-ins in flight each time.
+  // Unchanged, nothing is written: declarations apply again on every deploy
+  // and team change, and rewriting the app would drop its sign-ins in
+  // flight each time.
   if (existing) {
     const currentTeams = await db
       .select({

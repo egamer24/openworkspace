@@ -15,6 +15,12 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   downloaded".
 - The consent screen asks to "See your teams that can use this app".
 
+### Changed
+
+- The deploy applies SSO apps and webhooks declared in alchemy.run.ts once
+  the Worker is live, instead of the Worker on a later request. A team an
+  app names that doesn't exist fails the deploy and names it.
+
 ## 0.7.0 — 2026-12-04
 
 ### Changed

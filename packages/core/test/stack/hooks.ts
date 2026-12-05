@@ -28,8 +28,6 @@ import {
   syncScimConnection,
   testScimConnection,
 } from "../../worker/scim/sync.ts";
-import { syncDeclaredSsoApps } from "../../worker/sso/declared-apps.ts";
-import { syncDeclaredWebhooks } from "../../worker/webhooks/declared.ts";
 import {
   consumeWebhooks,
   recordFailure,
@@ -125,41 +123,28 @@ const revocation = {
     withFailingModule(() => revokeUserAccess(env, createDb(env.DB), userId)),
 } satisfies Record<string, TestHook>;
 
-let redeploys = 0;
-
 /**
  * Replaces a binding's value for every later request in this isolate, as
  * a redeploy with other declarations would. Tests put the original back.
- * A redeploy starts a new isolate, which remembers nothing it applied
- * (lib/declared-sync.ts); this one does, by its JSON. So each redeploy's
- * JSON ends in whitespace no earlier one had, and is new to the isolate.
  */
 function redeploy(
   { env }: HookContext,
   name: "SSO_APPS" | "DECLARED_WEBHOOKS",
   json: string
 ) {
-  redeploys += 1;
-  const fresh = `${json}\n${redeploys.toString(2).replaceAll("0", " ").replaceAll("1", "\t")}`;
-
-  for (const target of [env, workerEnv]) target[name] = fresh;
+  for (const target of [env, workerEnv]) target[name] = json;
 }
 
 /** SSO, SCIM, back-channel logout, and declared apps/webhooks. */
 const sso = {
-  /** Declares these SSO apps (JSON) as alchemy.run.ts would; they apply on the next sync. */
+  /** The key the deploy asks the Worker with (alchemy/declarations.ts). */
+  "sso.deployKey": ({ env }) => env.DEPLOY_KEY,
+  /** Declares these SSO apps (JSON) as alchemy.run.ts would; the deploy applies them. */
   "sso.declareApps": (context, json: string) =>
     redeploy(context, "SSO_APPS", json),
-  "sso.syncDeclaredApps": (context) => {
-    // As a fresh isolate would, without the minute's wait.
-    redeploy(context, "SSO_APPS", context.env.SSO_APPS ?? "[]");
-
-    return syncDeclaredSsoApps(context.env);
-  },
-  /** Declares these webhook endpoints (JSON); they apply on the next sync. */
+  /** Declares these webhook endpoints (JSON); the deploy applies them. */
   "sso.declareWebhooks": (context, json: string) =>
     redeploy(context, "DECLARED_WEBHOOKS", json),
-  "sso.syncDeclaredWebhooks": ({ env }) => syncDeclaredWebhooks(env),
   "sso.testScim": (_, baseUrl: string, token: string) =>
     testScimConnection(baseUrl, token),
   /**

@@ -88,6 +88,19 @@ export type VapidKeys = Resource<
 /** The P-256 key pair that identifies the server to push services. */
 export const VapidKeys = Resource<VapidKeys>("OpenWorkspace.VapidKeys");
 
+/** A random secret, base64url. */
+export type DeployKey = Resource<
+  "OpenWorkspace.DeployKey",
+  Record<string, never>,
+  { key: Redacted.Redacted<string> }
+>;
+
+/**
+ * What the deploy proves itself with when it asks the live Worker to apply
+ * what alchemy.run.ts declares (POST /api/deploy/declarations).
+ */
+export const DeployKey = Resource<DeployKey>("OpenWorkspace.DeployKey");
+
 async function signingCertificate(props: SigningCertificateProps) {
   const keys = await crypto.subtle.generateKey(RSA_SIGNING, true, [
     "sign",
@@ -181,11 +194,19 @@ async function vapidKeys() {
   return { publicKey: base64Url(point), privateKey: Redacted.make(jwk.d) };
 }
 
+function deployKey() {
+  return Promise.resolve({
+    key: Redacted.make(base64Url(crypto.getRandomValues(new Uint8Array(32)))),
+  });
+}
+
 /**
  * A provider for material that only lives in state: the stored value wins,
  * and there is nothing remote to read, delete, or list.
  */
-function mintedOnce<R extends SigningCertificate | OidcSigningKey | VapidKeys>(
+function mintedOnce<
+  R extends SigningCertificate | OidcSigningKey | VapidKeys | DeployKey,
+>(
   resource: ResourceClass<R>,
   mint: (props: R["Props"]) => Promise<R["Attributes"]>
 ) {
@@ -209,5 +230,6 @@ export const keyProviders = () =>
   Layer.mergeAll(
     mintedOnce<SigningCertificate>(SigningCertificate, signingCertificate),
     mintedOnce<OidcSigningKey>(OidcSigningKey, oidcSigningKey),
-    mintedOnce<VapidKeys>(VapidKeys, vapidKeys)
+    mintedOnce<VapidKeys>(VapidKeys, vapidKeys),
+    mintedOnce<DeployKey>(DeployKey, deployKey)
   );

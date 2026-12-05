@@ -7,6 +7,7 @@ import type { DeclaredSsoApp } from "../../shared/sso-declarations.ts";
 import { env, hooks, useFreshWorkspace, worker } from "../../testing/client.ts";
 import { internet } from "../../testing/internet.ts";
 import { hashToken } from "../../worker/lib/crypto.ts";
+import { applyDeclarations } from "./deploy.ts";
 
 useFreshWorkspace();
 
@@ -19,8 +20,6 @@ const secret = "owsec_declared-test-secret";
 function declare(apps: DeclaredSsoApp[]) {
   return hooks.call("sso.declareApps", JSON.stringify(apps));
 }
-
-const syncDeclaredSsoApps = () => hooks.call("sso.syncDeclaredApps");
 
 /** The session cookie (`name=value`) a sign-in response sets. */
 function sessionCookie(response: Response) {
@@ -103,7 +102,7 @@ describe("apps declared in alchemy.run.ts", () => {
   it("keeps D1 in step with the declarations and keeps the admin API out", async () => {
     await declare([await oidcApp(), samlApp]);
     // Nothing is written before the first administrator exists.
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(
       await env.DB.prepare(
         "SELECT count(*) AS n FROM oidc_clients WHERE managed_by IS NOT NULL"
@@ -183,12 +182,13 @@ describe("apps declared in alchemy.run.ts", () => {
       managed_by: "deployment",
       team_id: "team_everyone",
     });
-    // The "later" team does not exist yet, so the run is retried rather than recorded.
-    expect(
-      await env.DB.prepare(
-        "SELECT count(*) AS n FROM settings WHERE key = 'sso_declarations_applied'"
-      ).first("n")
-    ).toBe(0);
+    // The "later" team does not exist yet: the deploy says so.
+    expect((await applyDeclarations()).apps).toEqual({
+      status: "partial",
+      problems: [
+        "Access: the team later doesn't exist; create it in the workspace and deploy again",
+      ],
+    });
 
     // Each is refused on its own; none changes anything another checks.
     const refusals = [
@@ -239,7 +239,7 @@ describe("apps declared in alchemy.run.ts", () => {
 
     // Teams listed by handle go to the app as their handles.
     await declare([await oidcApp({ access: { teams: ["operators"] } })]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(
       await env.DB.prepare(
         "SELECT team_id, sent_as FROM oidc_client_access_teams WHERE client_id = ?"
@@ -269,9 +269,9 @@ describe("apps declared in alchemy.run.ts", () => {
         .first("team_id");
 
     const lastApplied = () =>
-      env.DB.prepare(
-        "SELECT updated_at FROM settings WHERE key = 'sso_declarations_applied'"
-      ).first<number>("updated_at");
+      env.DB.prepare("SELECT updated_at FROM oidc_clients WHERE id = ?")
+        .bind(clientId)
+        .first<number>("updated_at");
 
     const beforeEdit = required(
       await lastApplied(),
@@ -330,7 +330,7 @@ describe("apps declared in alchemy.run.ts", () => {
 
     // Changing a declaration updates the row; taking one out removes it.
     await declare([await oidcApp({ name: "Zero Trust", access: "everyone" })]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(
       await env.DB.prepare(`SELECT name,
       (SELECT team_id FROM oidc_client_access_teams WHERE client_id = oidc_clients.id) AS team_id
@@ -345,14 +345,8 @@ describe("apps declared in alchemy.run.ts", () => {
         .bind(samlId)
         .first("n")
     ).toBe(0);
-    expect(
-      await env.DB.prepare(
-        "SELECT count(*) AS n FROM settings WHERE key = 'sso_declarations_applied'"
-      ).first("n")
-    ).toBe(1);
-
     await declare([]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(
       await env.DB.prepare(
         "SELECT count(*) AS n FROM oidc_clients WHERE id = ?"
@@ -361,10 +355,26 @@ describe("apps declared in alchemy.run.ts", () => {
         .first("n")
     ).toBe(0);
   });
+  it("apply only for the deploy's key", async () => {
+    for (const authorization of [undefined, "Bearer not-the-key"]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one refusal after the other
+      const response = await worker.fetch(
+        new Request(`${origin}/api/deploy/declarations`, {
+          method: "POST",
+          headers: authorization ? { authorization } : {},
+        })
+      );
+
+      expect(response.status).toBe(401);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      await response.body?.cancel();
+    }
+  });
+
   it("leaves sign-ins in flight alone while a declaration waits for its team", async () => {
     // "later" doesn't exist: the declarations are applied again and again.
     await declare([await oidcApp()]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
 
     const now = Date.now();
     await env.DB.prepare(
@@ -375,7 +385,7 @@ describe("apps declared in alchemy.run.ts", () => {
       .bind(clientId, await adminId(), now, now + 60_000)
       .run();
 
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
 
     expect(
       await env.DB.prepare(
@@ -395,7 +405,7 @@ describe("apps declared in alchemy.run.ts", () => {
         .first<{ name: string; entity_id: string }>();
 
     await declare([{ ...samlApp, nameIdFormat: "persistent" }]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
 
     // Before any NameID was issued, the Entity ID may still change.
     const moved = {
@@ -405,7 +415,7 @@ describe("apps declared in alchemy.run.ts", () => {
     } satisfies DeclaredSsoApp;
 
     await declare([moved]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(await entityId(moved)).toEqual({
       name: "Wiki",
       entity_id: "https://wiki.example.net/saml/v2",
@@ -425,7 +435,7 @@ describe("apps declared in alchemy.run.ts", () => {
       },
       await oidcApp({ name: "Applied", access: "everyone" }),
     ]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(await entityId(moved)).toEqual({
       name: "Wiki",
       entity_id: "https://wiki.example.net/saml/v2",
@@ -438,7 +448,7 @@ describe("apps declared in alchemy.run.ts", () => {
 
     // With the Entity ID it had, the other changes apply.
     await declare([{ ...moved, name: "Renamed wiki" }]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(await entityId(moved)).toEqual({
       name: "Renamed wiki",
       entity_id: "https://wiki.example.net/saml/v2",
@@ -494,7 +504,7 @@ describe("apps declared in alchemy.run.ts", () => {
         provisioning: { baseUrl, token: "scim-token-1", enabled: true },
       }),
     ]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
 
     const created = required(
       await connection(),
@@ -515,7 +525,7 @@ describe("apps declared in alchemy.run.ts", () => {
         provisioning: { baseUrl, token: "scim-token-1", enabled: true },
       }),
     ]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
 
     const requested = () =>
       env.DB.prepare(
@@ -525,7 +535,7 @@ describe("apps declared in alchemy.run.ts", () => {
         .first("sync_requested_at");
 
     const firstTry = await requested();
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(await requested()).toBe(firstTry);
 
     await declare([
@@ -534,7 +544,7 @@ describe("apps declared in alchemy.run.ts", () => {
         provisioning: { baseUrl, token: "scim-token-1", enabled: true },
       }),
     ]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
 
     // The admin UI shows it, without the token; only "Sync now" works there.
     const state = await worker.fetch(
@@ -570,7 +580,7 @@ describe("apps declared in alchemy.run.ts", () => {
         provisioning: { baseUrl, token: "scim-token-2", enabled: false },
       }),
     ]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(await connection()).toEqual({
       id: created.id,
       base_url: baseUrl,
@@ -611,7 +621,7 @@ describe("apps declared in alchemy.run.ts", () => {
         },
       }),
     ]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(await connection()).toMatchObject({ base_url: movedUrl });
     expect(await hooks.call("sso.syncScim", created.id, true)).toBe("done");
     expect(moved).toContain("POST /scim/v2/Users");
@@ -625,7 +635,7 @@ describe("apps declared in alchemy.run.ts", () => {
 
     // Taken out of the declaration, provisioning is off.
     await declare([await oidcApp({ access: "everyone" })]);
-    await syncDeclaredSsoApps();
+    await applyDeclarations();
     expect(await connection()).toBeNull();
   });
 });

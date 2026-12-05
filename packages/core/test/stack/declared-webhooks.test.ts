@@ -5,6 +5,7 @@ import { z } from "zod";
 import { required } from "../../shared/invariant.ts";
 import type { DeclaredWebhook } from "../../shared/webhook-declarations.ts";
 import { env, hooks, useFreshWorkspace, worker } from "../../testing/client.ts";
+import { applyDeclarations } from "./deploy.ts";
 
 useFreshWorkspace();
 
@@ -113,7 +114,7 @@ it("keeps declared webhook endpoints in D1 and out of the admin API's hands", as
   expect(test.status).toBe(202);
 
   await declare([]);
-  await hooks.call("sso.syncDeclaredWebhooks");
+  await applyDeclarations();
   expect(
     await env.DB.prepare("SELECT count(*) AS n FROM webhook_endpoints").first(
       "n"

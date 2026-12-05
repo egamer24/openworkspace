@@ -27,6 +27,7 @@ import {
 import type { RateLimitBinding } from "../worker/lib/rate-limit-bindings.ts";
 import { buildClient } from "./client.ts";
 import type { WorkspaceModuleClient } from "./client.ts";
+import { WorkspaceDeclarations } from "./declarations.ts";
 import { coreClasses, workerEntrySource, writeWorkerEntry } from "./entry.ts";
 import type { WorkspaceServerEntry } from "./entry.ts";
 import {
@@ -34,6 +35,7 @@ import {
   OidcSigningKey,
   SigningCertificate,
   VapidKeys,
+  DeployKey,
 } from "./keys.ts";
 import {
   migrationHistories,
@@ -407,6 +409,7 @@ const workspaceBindings = (
 
     const oidcKey = yield* OidcSigningKey("OidcSigningKey", {});
     const vapid = yield* VapidKeys("VapidKeys", {});
+    const deploy = yield* DeployKey("DeployKey", {});
 
     const saml = yield* SigningCertificate("SamlSigningCertificate", {
       commonName: new URL(origin).hostname,
@@ -564,6 +567,8 @@ const workspaceBindings = (
       /** Web Push keys that identify the Worker to push services. */
       VAPID_PUBLIC_KEY: vapid.publicKey,
       VAPID_PRIVATE_KEY: vapid.privateKey,
+      /** What the deploy proves itself with to apply the declarations below. */
+      DEPLOY_KEY: deploy.key,
       /** Single sign-on apps declared in alchemy.run.ts, as JSON (shared/sso-declarations.ts). */
       SSO_APPS: ssoApps,
       /** Webhook endpoints declared in alchemy.run.ts, with their secrets, as JSON. */
@@ -846,6 +851,14 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
         settings,
       });
     }
+
+    // The SSO apps and webhooks declared here, applied by the live Worker.
+    yield* WorkspaceDeclarations({
+      url: worker.url,
+      key: env.DEPLOY_KEY,
+      apps: env.SSO_APPS,
+      webhooks: env.DECLARED_WEBHOOKS,
+    });
 
     for (const module of modules) {
       if (module.afterWorker) {

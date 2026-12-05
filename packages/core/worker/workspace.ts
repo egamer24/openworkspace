@@ -18,6 +18,7 @@ import { bootstrapRoutes } from "./bootstrap";
 import { configureWorkspace } from "./config";
 import type { WorkspaceConfigInput } from "./config/schema";
 import { createDb } from "./db/client";
+import { deployRoutes } from "./deploy-routes";
 import type { AppEnv } from "./env";
 import { cleanupEventJournal } from "./events/journal";
 import { consumeMcpEvents } from "./events/queue";
@@ -47,8 +48,6 @@ import { cleanupExpiredOidcArtifacts } from "./oidc/service";
 import { consumeWebPush } from "./push/delivery";
 import { pushRoutes } from "./push/routes";
 import { samlLoginRoutes, samlRoutes } from "./saml/routes";
-import { syncDeclaredSsoApps } from "./sso/declared-apps";
-import { syncDeclaredWebhooks } from "./webhooks/declared";
 import { consumeWebhooks } from "./webhooks/delivery";
 import { logoRoutes, webManifest } from "./workspace-branding";
 
@@ -96,6 +95,7 @@ export const coreApp = new Hono<AppEnv>()
     })
   )
   .route("/api/bootstrap", bootstrapRoutes)
+  .route("/api/deploy", deployRoutes)
   .route("/api/workspace-logo", logoRoutes)
   .route("/api/avatars", avatarRoutes)
   .route("/api/push", pushRoutes)
@@ -166,22 +166,6 @@ export function createWorkspace(options: WorkspaceOptions) {
   // A WebSocket upgrade's headers can't change.
   app.use("/api/*", timing({ enabled: (c) => c.res.status !== 101 }));
 
-  // Apps declared in alchemy.run.ts are in D1 before anyone signs in to them.
-  for (const path of [
-    "/oauth/*",
-    "/saml/*",
-    "/api/admin/*",
-    "/api/auth/*",
-    "/.well-known/*",
-  ]) {
-    app.use(path, async (c, next) => {
-      await syncDeclaredSsoApps(c.env);
-
-      if (path === "/api/admin/*") await syncDeclaredWebhooks(c.env);
-      await next();
-    });
-  }
-
   app.route("/", coreApp);
 
   for (const module of modules) {
@@ -234,8 +218,6 @@ export function createWorkspace(options: WorkspaceOptions) {
 
       if (hourly) {
         ctx.waitUntil(scheduledIdentitySync(env));
-        ctx.waitUntil(syncDeclaredSsoApps(env));
-        ctx.waitUntil(syncDeclaredWebhooks(env));
         ctx.waitUntil(
           cleanupExpiredOidcArtifacts(createDb(env.DB)).catch(
             (cause: unknown) => console.error("OIDC cleanup failed", cause)
