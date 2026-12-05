@@ -65,6 +65,7 @@ import {
   createLoginTransaction,
   setLoginTransactionCookie,
 } from "./transaction";
+import { webfinger } from "./webfinger";
 
 function endpoint(issuer: string, path: string) {
   return new URL(path, issuer).toString();
@@ -569,6 +570,8 @@ export const wellKnownRoutes = new Hono<AppEnv>()
 
     return c.json(authorizationServerMetadata(oidcIssuer(c.env)));
   })
+  // On the workspace's domains too, where alchemy.run.ts turns it on.
+  .get("/webfinger", webfinger)
   // Browser-based MCP clients (MCP Inspector) read all of these cross-origin.
   .options("/*", (c) => corsPreflight(c, "*", "GET, OPTIONS"))
   .get("/oauth-protected-resource/mcp", (c) => {

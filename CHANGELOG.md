@@ -20,6 +20,9 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
   passkeys that stay on one device, such as a security key, and refuses
   synced ones (iCloud Keychain, Google Password Manager, password managers).
   Passkeys added before keep working.
+- `webfinger: true` answers WebFinger on the workspace's domains with the
+  workspace as the OIDC issuer, so apps that find it from an address, such
+  as Tailscale, can use it for sign-in.
 
 ## 0.7.1 — 2026-12-05
 

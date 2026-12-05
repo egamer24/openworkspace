@@ -188,6 +188,14 @@ export type OpenWorkspaceProps = {
    * Passkeys added before keep working.
    */
   signIn?: WorkspaceConfigInput["signIn"];
+  /**
+   * Answers WebFinger at `https://<domain>/.well-known/webfinger` on each of
+   * `domains`, with this workspace as the OIDC issuer, for apps that find
+   * who signs someone in from their address (Tailscale). The deploy routes
+   * only that path of each domain to the Worker; the site there is
+   * untouched, but the domain must be proxied by Cloudflare.
+   */
+  webfinger?: boolean;
   /** Module infrastructure, e.g. `Email()`. */
   modules?: WorkspaceModuleInfra[];
   /**
@@ -674,6 +682,7 @@ function workspaceConfig(props: OpenWorkspaceProps) {
     ai: props.ai,
     backups: props.backups,
     signIn: props.signIn,
+    webfinger: props.webfinger,
   };
 
   const parsed = workspaceConfigSchema.safeParse(input);
@@ -865,6 +874,13 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
 
     // The custom domain; the local runtime has none and serves `dev` instead.
     if (!dev) workerProps.domain = new URL(origin).hostname;
+
+    // WebFinger on each domain: only its path, the site there untouched.
+    if (!dev && props.webfinger) {
+      workerProps.routes = config.domains
+        .filter((domain) => domain !== new URL(origin).hostname)
+        .map((domain) => ({ pattern: `${domain}/.well-known/webfinger*` }));
+    }
 
     if (props.dev) workerProps.dev = { ...props.dev, strictPort: true };
     const worker = yield* Cloudflare.Worker("Workspace", workerProps);

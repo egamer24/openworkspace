@@ -149,6 +149,9 @@ const signIn = {
     const current = workspaceConfig();
     configureWorkspace({ ...current, signIn: { ...current.signIn, sessions } });
   },
+  webfinger: (_, webfinger: boolean) => {
+    configureWorkspace({ ...workspaceConfig(), webfinger });
+  },
 } satisfies Record<string, TestHook>;
 
 /** SSO, SCIM, back-channel logout, and declared apps/webhooks. */

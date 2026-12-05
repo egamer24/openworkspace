@@ -221,6 +221,13 @@ export const workspaceConfigSchema = z
       })
       .strict()
       .default({ passkeys: "any", sessions: "any" }),
+    /** WebFinger on each domain (worker/oidc/webfinger.ts). */
+    webfinger: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Answer WebFinger on each domain with the OIDC issuer, for apps that find who signs someone in from their address (Tailscale)"
+      ),
   })
   .strict();
 
