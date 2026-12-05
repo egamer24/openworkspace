@@ -44,9 +44,10 @@ const MAX_SESSIONS = 10;
 /**
  * How long sign-in waits for the browser to bind a new session to the
  * device, under signIn.sessions "device-bound": Chrome registers its key
- * right after the sign-in response.
+ * right after the sign-in response, but making a key in a slow TPM can
+ * take seconds.
  */
-const DEVICE_BINDING_WAIT_MS = 15_000;
+const DEVICE_BINDING_WAIT_MS = 30_000;
 
 // D1 owns the shorter renewable lease. The long browser cookie avoids rotating
 // a bearer from ordinary requests, so a slow response cannot restore an older
