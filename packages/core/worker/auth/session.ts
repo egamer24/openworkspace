@@ -436,7 +436,14 @@ export async function lookupSession(
   }
 
   return {
-    session: { id: sessionId, user, authTime, tokenHash },
+    session: {
+      id: sessionId,
+      user,
+      authTime,
+      tokenHash,
+      /** Bound to the device (dbsc.ts); unbound, it is offered again on start-up. */
+      deviceBound: deviceKey !== null,
+    },
     companions: companionResults,
   };
 }

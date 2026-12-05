@@ -177,12 +177,52 @@ const age = async (session: string) =>
     .run();
 
 describe("device-bound sessions", () => {
-  it("leave a session no browser binds as it was", async () => {
+  it("leave a session no browser binds as it was, and offer it again on start-up", async () => {
     const { session } = await signIn("plain@example.test");
     const listed = await sessions(`${SESSION}=${session}`);
 
     expect(listed.status).toBe(200);
     await listed.body?.cancel();
+
+    // Long after sign-in (a session from before, say), a browser that can binds it then.
+    await age(session);
+
+    const started = await worker.fetch(
+      new Request(`${origin}/api/bootstrap?path=%2F&search=`, {
+        headers: { cookie: `${SESSION}=${session}` },
+      })
+    );
+
+    const challenge = required(
+      /challenge="([^"]+)"/u.exec(
+        started.headers.get("secure-session-registration") ?? ""
+      )?.[1],
+      "a registration offer on start-up"
+    );
+
+    await started.body?.cancel();
+
+    const registered = await register(
+      session,
+      await (await device()).proof(challenge, true)
+    );
+
+    expect(registered.status).toBe(200);
+
+    const bound = `${SESSION}=${session}; ${BOUND}=${required(
+      cookieFrom(registered, BOUND),
+      "a bound cookie"
+    )}`;
+
+    // Bound, start-up offers nothing more.
+    const again = await worker.fetch(
+      new Request(`${origin}/api/bootstrap?path=%2F&search=`, {
+        headers: { cookie: bound },
+      })
+    );
+
+    expect(again.headers.get("secure-session-registration")).toBeNull();
+    await again.body?.cancel();
   });
 
   it("bind a session to the device's key, renewed only by signing with it", async () => {

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 
+import { dbscRegistrationHeader, deviceChallenge } from "./auth/dbsc";
 import { setSessionContext } from "./auth/middleware";
 import { mockAuthAllowed } from "./auth/mock";
 import { sessionUserDetails } from "./auth/permissions";
@@ -85,6 +86,15 @@ export const bootstrapRoutes = new Hono<AppEnv>().get(
     const { logoUrl, name } = workspaceBranding(brandingRows);
     const hasUsers = installedRows.length > 0;
     const { session } = lookup;
+
+    // A session not bound yet (from before, or its browser didn't manage at
+    // sign-in) is offered it again: a browser that can binds it now.
+    if (session && !session.deviceBound) {
+      c.header(
+        "Secure-Session-Registration",
+        dbscRegistrationHeader(await deviceChallenge(c.env, session.id))
+      );
+    }
 
     const slices = new Map<string, object>();
 
