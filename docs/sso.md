@@ -114,7 +114,7 @@ Effect.gen(function* () {
     name: "Grafana",
     redirectUris: ["https://grafana.acme.com/login/generic_oauth"],
     scopes: ["openid", "profile", "email", "groups"],
-    access: { teams: { [engineering.slug]: "Editor", [sre.slug]: "Admin" } },
+    access: { teams: { engineering: "Editor", sre: "Admin" } },
     // Optional SCIM. The token is read from .env when you deploy.
     provisioning: {
       baseUrl: "https://grafana.acme.com/api/scim/v2",
