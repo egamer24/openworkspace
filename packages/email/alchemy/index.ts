@@ -11,6 +11,7 @@ import { Random } from "alchemy/Random";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { getDomain } from "tldts";
 import { z } from "zod";
 
 import {
@@ -454,6 +455,8 @@ export function Email(props: EmailInfraProps = {}) {
               zoneId: routing.zoneId,
               name: `_dmarc.${domain}`,
               version: "DMARC1",
+              // A subdomain without a record has its parent's policy.
+              create: Boolean(dmarc.policy) || getDomain(domain) === domain,
               ...(dmarc.policy
                 ? { set: { p: dmarc.policy } }
                 : { defaults: { p: "none" } }),

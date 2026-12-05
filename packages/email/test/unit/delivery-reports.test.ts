@@ -99,8 +99,8 @@ describe("parseDmarcReport", () => {
   const expected = {
     reporter: "google.com",
     reportId: "1234567890",
-    beginsAt: 1_796_428_800_000,
-    endsAt: 1_796_515_199_000,
+    beginsAt: 1_796_083_200_000,
+    endsAt: 1_796_169_599_000,
     domain: "example.com",
     policy: "reject",
     sources: [

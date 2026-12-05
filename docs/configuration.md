@@ -270,7 +270,8 @@ if there is none:
   and how much of it failed. A failing sender is a service you haven't set
   up for your domain, or someone sending as you.
 - A record the domain has keeps its policy and its other report addresses. A
-  new one says `p=none`: report only.
+  new one says `p=none`: report only. A subdomain without a record of its own
+  gets none unless you set `policy`, since it has its parent's.
 - To set the policy, add it: `none` (only report), `quarantine` (to spam) or
   `reject`. Start with `none` if other services send mail as your domain,
   and check the reports first:

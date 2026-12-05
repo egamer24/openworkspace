@@ -15,6 +15,9 @@ useFreshWorkspace();
 
 let cookie = "";
 
+/** Yesterday, UTC: a report's period is a day that has ended. */
+const day = Math.floor(Date.now() / 86_400_000) * 86_400_000 - 86_400_000;
+
 beforeAll(async () => {
   cookie = await bootstrapAdmin();
 });
@@ -125,7 +128,7 @@ describe("delivery reports", () => {
       verified: true,
       type: "application/tlsrpt+gzip",
       filename: "google.com!example.test!1796428800!1796515199.json.gz",
-      content: gzipOf(tlsReportJson({ domain: "example.test" })),
+      content: gzipOf(tlsReportJson({ domain: "example.test", day })),
     };
 
     await deliver(tls);
@@ -150,7 +153,7 @@ describe("delivery reports", () => {
   });
 
   it("counts every policy a TLS report gives one domain", async () => {
-    const report = JSON.parse(tlsReportJson({ domain: "secondary.test" }));
+    const report = JSON.parse(tlsReportJson({ domain: "secondary.test", day }));
     const [sts] = report.policies;
 
     report.policies.push({
@@ -188,7 +191,7 @@ describe("delivery reports", () => {
       filename: "google.com!secondary.test!1796428800!1796515199.zip",
       content: zipOf(
         "google.com!secondary.test!1796428800!1796515199.xml",
-        dmarcReportXml({ domain: "secondary.test", reportId: "g-1" })
+        dmarcReportXml({ domain: "secondary.test", day, reportId: "g-1" })
       ),
     });
     await deliver({
@@ -199,6 +202,7 @@ describe("delivery reports", () => {
       filename: "enterprise.protection.outlook.com!secondary.test.xml.gz",
       content: gzipOf(
         dmarcReportXml({
+          day,
           domain: "secondary.test",
           reportId: "m-1",
           namespace: true,
@@ -235,7 +239,7 @@ describe("delivery reports", () => {
       type: "application/tlsrpt+gzip",
       filename: "next.json.gz",
       content: gzipOf(
-        tlsReportJson({ domain: "example.test", reportId: "next-day" })
+        tlsReportJson({ domain: "example.test", day, reportId: "next-day" })
       ),
     });
 
@@ -249,7 +253,11 @@ describe("delivery reports", () => {
   it("reads a report in the Latin-1 its XML declares", async () => {
     const before = await reportCount();
 
-    const xml = dmarcReportXml({ domain: "example.test", reportId: "latin-1" })
+    const xml = dmarcReportXml({
+      domain: "example.test",
+      day,
+      reportId: "latin-1",
+    })
       .replace('encoding="UTF-8"', 'encoding="ISO-8859-1"')
       .replace("<org_name>google.com", "<org_name>Müller GmbH");
 
@@ -276,7 +284,7 @@ describe("delivery reports", () => {
       filename: "forged.zip",
       content: zipOf(
         "forged.xml",
-        dmarcReportXml({ domain: "example.test", reportId: "forged" })
+        dmarcReportXml({ domain: "example.test", day, reportId: "forged" })
       ),
     });
     await deliver({
@@ -287,7 +295,7 @@ describe("delivery reports", () => {
       filename: "other.zip",
       content: zipOf(
         "other.xml",
-        dmarcReportXml({ domain: "elsewhere.example", reportId: "other" })
+        dmarcReportXml({ domain: "elsewhere.example", day, reportId: "other" })
       ),
     });
 
@@ -299,10 +307,11 @@ describe("delivery reports", () => {
       filename: "future.zip",
       content: zipOf(
         "future.xml",
-        dmarcReportXml({ domain: "example.test", reportId: "future" }).replace(
-          "<end>1796515199</end>",
-          "<end>253402300799</end>"
-        )
+        dmarcReportXml({
+          domain: "example.test",
+          day,
+          reportId: "future",
+        }).replace(/<end>\d+<\/end>/u, "<end>253402300799</end>")
       ),
     });
 

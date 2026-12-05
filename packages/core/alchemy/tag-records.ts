@@ -25,6 +25,12 @@ export type TagRecordProps = {
   defaults?: Record<string, string>;
   /** Comma-separated tags (`rua`) these values are added to. */
   append?: Record<string, string[]>;
+  /**
+   * Whether to make the record when the name has none (default true): a
+   * subdomain without its own DMARC record has its parent's policy, which
+   * a new one would replace.
+   */
+  create?: boolean;
 };
 
 export type TagRecord = Resource<
@@ -174,7 +180,16 @@ const recordsAt = (zoneId: string, name: string, version: string) =>
           return record.type === "TXT" &&
             record.id &&
             parseTags(text).get("v")?.toLowerCase() === version.toLowerCase()
-            ? [{ id: record.id, text }]
+            ? [
+                {
+                  id: record.id,
+                  text,
+                  // Kept as the owner set them when the content changes.
+                  ttl: record.ttl,
+                  comment: record.comment ?? undefined,
+                  tags: record.tags ?? undefined,
+                },
+              ]
             : [];
         }),
       };
@@ -195,10 +210,13 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       news.version
     );
 
-    // Someone else answers for the name; nothing here to write into.
-    if (delegated) {
+    // Someone else answers for the name, or it has no record to write into
+    // and shouldn't get one.
+    if (delegated || (!found.length && news.create === false)) {
       yield* Effect.logWarning(
-        `${news.name} is a CNAME, so the workspace's report address isn't in it. Add it at the service the CNAME points to.`
+        delegated
+          ? `${news.name} is a CNAME, so the workspace's report address isn't in it. Add it at the service the CNAME points to.`
+          : `${news.name} has no record of its own, so the one it inherits is left as it is.`
       );
 
       return {
@@ -239,7 +257,13 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
     const record = existing
       ? existing.text === content
         ? { id: existing.id }
-        : yield* dns.updateRecord({ ...body, dnsRecordId: existing.id })
+        : yield* dns.updateRecord({
+            ...body,
+            dnsRecordId: existing.id,
+            ttl: existing.ttl,
+            comment: existing.comment,
+            tags: existing.tags,
+          })
       : yield* dns.createRecord(body);
 
     return {
@@ -316,7 +340,9 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       name: String(current.name),
       type: "TXT",
       content: `"${left}"`,
-      ttl: 1,
+      ttl: current.ttl,
+      comment: current.comment ?? undefined,
+      tags: current.tags ?? undefined,
     });
   }),
 

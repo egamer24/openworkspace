@@ -6,17 +6,31 @@ import { deflateRawSync } from "node:zlib";
  * does.
  */
 
+/** The day a report covers by default; stack tests pass a recent one. */
+const REPORT_DAY = Date.UTC(2026, 11, 1);
+
+/** A day's start and end, as a report gives its period. */
+function period(day: number) {
+  return { begin: day, end: day + 24 * 60 * 60 * 1000 - 1000 };
+}
+
+const isoSeconds = (ms: number) =>
+  new Date(ms).toISOString().replace(".000Z", "Z");
+
 export function tlsReportJson(input: {
   domain: string;
+  day?: number;
   reportId?: string;
   passed?: number;
   failed?: number;
 }) {
+  const { begin, end } = period(input.day ?? REPORT_DAY);
+
   return JSON.stringify({
     "organization-name": "Google Inc.",
     "date-range": {
-      "start-datetime": "2026-12-01T00:00:00Z",
-      "end-datetime": "2026-12-01T23:59:59Z",
+      "start-datetime": isoSeconds(begin),
+      "end-datetime": isoSeconds(end),
     },
     "contact-info": "smtp-tls-reporting@google.com",
     "report-id": input.reportId ?? "2026-12-01T00:00:00Z_example",
@@ -50,16 +64,19 @@ export function tlsReportJson(input: {
 
 export function dmarcReportXml(input: {
   domain: string;
+  day?: number;
   reportId?: string;
   namespace?: boolean;
 }) {
+  const { begin, end } = period(input.day ?? REPORT_DAY);
+
   return `<?xml version="1.0" encoding="UTF-8" ?>
 <feedback${input.namespace ? ' xmlns="urn:ietf:params:xml:ns:dmarc-2.0"' : ""}>
   <report_metadata>
     <org_name>google.com</org_name>
     <email>noreply-dmarc-support@google.com</email>
     <report_id>${input.reportId ?? "1234567890"}</report_id>
-    <date_range><begin>1796428800</begin><end>1796515199</end></date_range>
+    <date_range><begin>${begin / 1000}</begin><end>${end / 1000}</end></date_range>
   </report_metadata>
   <policy_published>
     <domain>${input.domain}</domain>

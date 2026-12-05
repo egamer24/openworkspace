@@ -115,7 +115,7 @@ const EARLIEST_REPORT = Date.UTC(2000, 0, 1);
 export const KEPT_DAYS = 180;
 
 /** Clocks a sender's ahead by, at most. */
-const CLOCK_SKEW_MS = 2 * DAY_MS;
+const CLOCK_SKEW_MS = 60 * 60 * 1000;
 
 /**
  * Whether a report's period could be real: it began after reporting did
