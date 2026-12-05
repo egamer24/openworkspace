@@ -142,6 +142,8 @@ export function zipOf(name: string, text: string, stored = false) {
   return zip;
 }
 
-export function gzipOf(text: string) {
-  return Bun.gzipSync(new TextEncoder().encode(text));
+export function gzipOf(content: string | Uint8Array) {
+  return Bun.gzipSync(
+    content instanceof Uint8Array ? content : new TextEncoder().encode(content)
+  );
 }

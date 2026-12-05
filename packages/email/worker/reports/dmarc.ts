@@ -51,8 +51,9 @@ export async function parseDmarcReport(xml: string) {
 
   try {
     root = new DOMParser({
-      onError: () => {
-        throw new Error("Invalid XML");
+      // A warning (a replacement character, say) still leaves the report.
+      onError: (level) => {
+        if (level !== "warning") throw new Error("Invalid XML");
       },
     }).parseFromString(xml, "application/xml").documentElement;
   } catch {

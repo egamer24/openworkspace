@@ -1,7 +1,12 @@
 import { normalizeAddress } from "@open-workspace/core/module";
 
 import { mailboxStub } from "../mailbox";
-import { addressExists, receiveReport, reportKind } from "../reports/intake";
+import {
+  addressExists,
+  MAX_REPORT_MESSAGE_BYTES,
+  receiveReport,
+  reportKind,
+} from "../reports/intake";
 import { receiveArchived } from "./archive";
 import { inboundDeliveryId, inboundMessageDigest } from "./inbound-delivery";
 import { listRecipients } from "./mailing-list";
@@ -105,6 +110,9 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
   const report = reportKind(recipient);
 
   if (report && !(await addressExists(env.DB, recipient))) {
+    // Not read at all past what a report could be.
+    if (message.rawSize > MAX_REPORT_MESSAGE_BYTES) return;
+
     await receiveReport(
       env,
       report,

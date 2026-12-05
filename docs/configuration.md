@@ -279,7 +279,10 @@ if there is none:
   modules: [Email({ dmarc: { policy: "reject" } })],
   ```
 
-- To get the reports elsewhere too, add `reports`: an address. To leave the
+- To get the reports elsewhere too, add `reports`: an address. One on
+  another domain gets them only once that domain allows it with a TXT
+  record `<your domain>._report._dmarc.<its domain>` of `v=DMARC1`, as
+  DMARC services set up for you. To leave the
   record alone, `dmarc: false`. Taking the workspace out of it later removes
   only its address; the policy stays.
 - A `_dmarc` that is a CNAME to a DMARC service is left alone: add
@@ -287,7 +290,8 @@ if there is none:
 - Reports come from anyone who can pass DMARC for their own domain, so the
   screen names each sender's verified domain, not the name a report gives
   itself. Reports about domains that aren't yours are dropped, and so are a
-  sender's past 20 a day.
+  sender's past 20 a day for each of your domains, and reports of a
+  period that hasn't ended yet.
 
 ## AI
 

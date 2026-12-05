@@ -7,7 +7,7 @@ import {
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
 import { WORKSPACE_SCOPE } from "@open-workspace/core/shared";
-import { desc, gte, lt } from "drizzle-orm";
+import { and, desc, eq, gte, lt } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -21,8 +21,8 @@ const SHOWN_DAYS = 30;
 /** How long reports are kept. */
 const KEPT_DAYS = 180;
 
-/** The most reports one answer reads: a domain gets a few a day from each sender. */
-const MAX_REPORTS = 2000;
+/** The most reports of a kind one answer reads: a domain gets a few a day from each sender. */
+const MAX_REPORTS = 3000;
 
 const tlsDetails = z.object({
   failures: z.array(
@@ -142,18 +142,28 @@ export const deliveryReportRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
     const since = new Date(Date.now() - SHOWN_DAYS * DAY_MS);
 
-    const reports = await createDb(c.env.DB)
-      .select()
-      .from(deliveryReports)
-      .where(gte(deliveryReports.endsAt, since))
-      .orderBy(desc(deliveryReports.endsAt))
-      .limit(MAX_REPORTS);
+    const db = createDb(c.env.DB);
+
+    const ofKind = (kind: Report["kind"]) =>
+      db
+        .select()
+        .from(deliveryReports)
+        .where(
+          and(
+            eq(deliveryReports.kind, kind),
+            gte(deliveryReports.endsAt, since)
+          )
+        )
+        .orderBy(desc(deliveryReports.endsAt))
+        .limit(MAX_REPORTS);
+
+    const [tls, dmarc] = await Promise.all([ofKind("tls"), ofKind("dmarc")]);
 
     return c.json({
       ok: true as const,
       days: SHOWN_DAYS,
-      tls: tlsSummary(reports.filter((report) => report.kind === "tls")),
-      dmarc: dmarcSummary(reports.filter((report) => report.kind === "dmarc")),
+      tls: tlsSummary(tls),
+      dmarc: dmarcSummary(dmarc),
     });
   });
 

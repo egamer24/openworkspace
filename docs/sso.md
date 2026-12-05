@@ -55,7 +55,8 @@ Some apps, such as Tailscale, take a person's address and look up who signs
 them in with WebFinger at `https://<domain>/.well-known/webfinger`. Turn it
 on with `webfinger: true` in alchemy.run.ts. The deploy routes only that
 path of each of your `domains` to the workspace, so a site on the domain
-stays as it is, but the domain must be proxied by Cloudflare (orange cloud).
+stays as it is, but the domain must be proxied by Cloudflare (orange cloud),
+and not be another Worker's custom domain, which takes the path first.
 Every address on your domains gets the workspace as its issuer, whether or
 not the person exists.
 

@@ -246,7 +246,26 @@ describe("delivery reports", () => {
     ).run();
   });
 
-  it("drops reports DMARC didn't verify, or about other domains", async () => {
+  it("reads a report in the Latin-1 its XML declares", async () => {
+    const before = await reportCount();
+
+    const xml = dmarcReportXml({ domain: "example.test", reportId: "latin-1" })
+      .replace('encoding="UTF-8"', 'encoding="ISO-8859-1"')
+      .replace("<org_name>google.com", "<org_name>Müller GmbH");
+
+    await deliver({
+      from: "dmarc@mueller.example",
+      to: "dmarc-reports@example.test",
+      verified: true,
+      type: "application/gzip",
+      filename: "latin-1.xml.gz",
+      content: gzipOf(Buffer.from(xml, "latin1")),
+    });
+
+    expect(await reportCount()).toBe(before + 1);
+  });
+
+  it("drops reports DMARC didn't verify, about other domains, or of a period not over", async () => {
     const before = await reportCount();
 
     await deliver({
@@ -269,6 +288,21 @@ describe("delivery reports", () => {
       content: zipOf(
         "other.xml",
         dmarcReportXml({ domain: "elsewhere.example", reportId: "other" })
+      ),
+    });
+
+    await deliver({
+      from: "noreply-dmarc-support@google.com",
+      to: "dmarc-reports@example.test",
+      verified: true,
+      type: "application/zip",
+      filename: "future.zip",
+      content: zipOf(
+        "future.xml",
+        dmarcReportXml({ domain: "example.test", reportId: "future" }).replace(
+          "<end>1796515199</end>",
+          "<end>253402300799</end>"
+        )
       ),
     });
 

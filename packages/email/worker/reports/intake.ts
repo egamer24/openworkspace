@@ -31,7 +31,7 @@ export const REPORT_ADDRESSES = new Map<string, ReportKind>([
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A report message is a few kilobytes; Email Routing takes up to 25 MB. */
-const MAX_REPORT_MESSAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_REPORT_MESSAGE_BYTES = 10 * 1024 * 1024;
 
 /** What kind of report an address on the workspace's domains takes, if any. */
 export function reportKind(recipient: string) {
@@ -96,14 +96,50 @@ const MAX_DMARC_SOURCES = 50;
  * Anyone who passes DMARC for some domain can mail reports, so one sender
  * can't use up the day's, and past both they are dropped.
  */
-const MAX_SENDER_REPORTS_A_DAY = 20;
+const MAX_SENDER_REPORTS_A_DAY_PER_DOMAIN = 20;
 const MAX_REPORTS_A_DAY = 1000;
+
+/** When reporting started: a report from before is made up. */
+const EARLIEST_REPORT = Date.UTC(2000, 0, 1);
+
+/** Clocks a sender's ahead by, at most. */
+const CLOCK_SKEW_MS = 2 * DAY_MS;
+
+/**
+ * Whether a report's period could be real: it began after reporting did
+ * and ended by when it came. One that ends in the future would never be
+ * pruned and would always come first.
+ */
+function plausible(
+  report: { beginsAt: number; endsAt: number },
+  base: Received
+) {
+  return (
+    Number.isFinite(report.beginsAt) &&
+    Number.isFinite(report.endsAt) &&
+    report.beginsAt >= EARLIEST_REPORT &&
+    report.beginsAt <= report.endsAt &&
+    report.endsAt <= base.receivedAt.getTime() + CLOCK_SKEW_MS
+  );
+}
+
+/** A report's XML as text, in the encoding its declaration names. */
+function xmlText(bytes: Uint8Array) {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 200));
+  const declared = /^<\?xml[^>]*encoding=["']([\w.-]+)["']/u.exec(head)?.[1];
+
+  try {
+    return new TextDecoder(declared ?? "utf-8").decode(bytes);
+  } catch {
+    return new TextDecoder().decode(bytes);
+  }
+}
 
 /** One row per domain: a report may cover it under more than one policy. */
 function tlsRows(text: string, base: Received) {
   const report = parseTlsReport(text);
 
-  if (!report) return [];
+  if (!report || !plausible(report, base)) return [];
   const domains = workspaceDomains();
 
   const policies = report.policies.filter((policy) =>
@@ -137,7 +173,13 @@ function tlsRows(text: string, base: Received) {
 async function dmarcRows(text: string, base: Received) {
   const report = await parseDmarcReport(text);
 
-  if (!report || !workspaceDomains().includes(report.domain)) return [];
+  if (
+    !report ||
+    !plausible(report, base) ||
+    !workspaceDomains().includes(report.domain)
+  ) {
+    return [];
+  }
 
   const passed = report.sources
     .filter((source) => source.passed)
@@ -225,7 +267,8 @@ export async function receiveReport(
     .where(today);
 
   if (
-    (read?.sender ?? 0) >= MAX_SENDER_REPORTS_A_DAY ||
+    (read?.sender ?? 0) >=
+      MAX_SENDER_REPORTS_A_DAY_PER_DOMAIN * workspaceDomains().length ||
     (read?.all ?? 0) >= MAX_REPORTS_A_DAY
   ) {
     console.warn(
@@ -255,11 +298,11 @@ export async function receiveReport(
     const bytes = await reportBytes(new Uint8Array(content.data));
 
     if (!bytes) continue;
-    const text = new TextDecoder().decode(bytes);
-
     rows.push(
-      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
-      ...(kind === "tls" ? tlsRows(text, base) : await dmarcRows(text, base))
+      ...(kind === "tls"
+        ? tlsRows(new TextDecoder().decode(bytes), base)
+        : // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+          await dmarcRows(xmlText(bytes), base))
     );
   }
 

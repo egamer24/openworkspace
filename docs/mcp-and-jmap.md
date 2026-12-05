@@ -36,7 +36,8 @@ https://mail.example.com/.well-known/jmap
 An app that asks only for your address finds it at
 `https://<your mail domain>/.well-known/jmap`, which sends it there. The
 deploy routes only that path of each domain to the workspace, so it works
-where the domain is proxied by Cloudflare and leaves a site there as it is.
+where the domain is proxied by Cloudflare and leaves a site there as it is
+(a site that is another Worker's custom domain takes the path first).
 
 Each mailbox you can open shows up as a separate account in the app.
 

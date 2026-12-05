@@ -87,7 +87,8 @@ const listOf = (value: string | undefined) =>
  * The record's tags once the workspace's are in: `version` first, `set`
  * over what's there, `defaults` where nothing is, `append`'s values added
  * to their lists and `retract`'s (what it added before and no longer
- * does) taken out.
+ * does) taken out. `set` and `defaults` tags come right after `version`,
+ * as DMARC's `p` must.
  */
 export function mergeTags(input: {
   existing: string | null;
@@ -139,7 +140,18 @@ export function mergeTags(input: {
     else tags.delete(tag);
   }
 
-  return formatTags(tags);
+  const first = new Set([
+    "v",
+    ...Object.keys(input.set ?? {}),
+    ...Object.keys(input.defaults ?? {}),
+  ]);
+
+  return formatTags(
+    new Map([
+      ...[...tags].filter(([tag]) => first.has(tag)),
+      ...[...tags].filter(([tag]) => !first.has(tag)),
+    ])
+  );
 }
 
 /**

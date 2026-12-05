@@ -21,6 +21,15 @@ describe("mergeTags", () => {
       `v=DMARC1; p=reject; adkim=s; rua=${ours}`,
     ],
     [
+      "a policy the record lacked, right after the version",
+      {
+        existing: "v=DMARC1; rua=mailto:x@dmarc.example",
+        defaults: { p: "none" },
+        append: { rua: [ours] },
+      },
+      `v=DMARC1; p=none; rua=mailto:x@dmarc.example,${ours}`,
+    ],
+    [
       "a policy set over the record's",
       {
         existing: "v=DMARC1; p=none",
