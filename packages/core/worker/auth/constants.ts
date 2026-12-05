@@ -10,6 +10,17 @@ export const SESSION_COOKIE = "__Host-op_session";
  * Secure cookie may not be stored and so no __Host- one either.
  */
 export const DEV_SESSION_COOKIE = "op_session_dev";
+
+/**
+ * The short-lived cookie a device-bound session (DBSC, worker/auth/dbsc.ts)
+ * needs besides the session cookie; the browser renews it by signing with a
+ * key that never leaves the device.
+ */
+export const BOUND_COOKIE = "__Host-op_bound";
+export const DEV_BOUND_COOKIE = "op_bound_dev";
+
+/** How long a device-bound session's short cookie lasts before the browser renews it. */
+export const BOUND_COOKIE_TTL_MS = 10 * 60 * 1000;
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const RECOVERY_TTL_MS = 60 * 60 * 1000;

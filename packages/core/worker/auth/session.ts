@@ -28,6 +28,7 @@ import {
   SESSION_COOKIE,
   SESSION_TTL_MS,
 } from "./constants";
+import { boundCookie, dbscRegistrationHeader } from "./dbsc";
 import { AuthRequestError } from "./errors";
 import { endSessions } from "./session-records";
 
@@ -128,6 +129,8 @@ function insertSession(
     ipAddress: string | null;
     expiresAt: Date;
     createdAt: Date;
+    deviceChallenge: string;
+    deviceChallengeAt: Date;
   },
   condition?: SQL
 ) {
@@ -148,7 +151,12 @@ function insertSession(
       ${values.location},
       ${values.ipAddress},
       ${values.expiresAt.getTime()},
-      ${values.createdAt.getTime()}
+      ${values.createdAt.getTime()},
+      null,
+      ${values.deviceChallenge},
+      ${values.deviceChallengeAt.getTime()},
+      null,
+      null
     where ${condition}
   `)
     .returning({ id: sessions.id });
@@ -199,6 +207,8 @@ export async function establishSession(
   const token = randomToken();
   const tokenHash = await hashToken(token);
   const sessionId = createId("ses");
+  // What a browser with a device key signs to bind the session to it (dbsc.ts).
+  const deviceChallenge = randomToken();
 
   const atomicAction = atomicActionFactory?.({
     authenticatedAt,
@@ -220,6 +230,8 @@ export async function establishSession(
         ipAddress: cloudflareClientIp(c.req.raw),
         expiresAt: sessionExpiresAt(authenticatedAt),
         createdAt: authenticatedAt,
+        deviceChallenge,
+        deviceChallengeAt: authenticatedAt,
       },
       atomicAction?.precondition
     ),
@@ -272,6 +284,10 @@ export async function establishSession(
   );
 
   setCookie(c, cookie.name, token, cookie.options);
+  c.header(
+    "Secure-Session-Registration",
+    dbscRegistrationHeader(deviceChallenge)
+  );
 
   return { authenticatedAt };
 }
@@ -334,6 +350,9 @@ export async function lookupSession(
       permissions: users.permissions,
       authTime: sessions.createdAt,
       expiresAt: sessions.expiresAt,
+      deviceKey: sessions.deviceKey,
+      boundTokenHash: sessions.boundTokenHash,
+      boundUntil: sessions.boundUntil,
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
@@ -366,7 +385,29 @@ export async function lookupSession(
 
   if (!row) return { session: null, companions: companionResults };
 
-  const { authTime, expiresAt, sessionId, ...user } = row;
+  const {
+    authTime,
+    expiresAt,
+    sessionId,
+    deviceKey,
+    boundTokenHash,
+    boundUntil,
+    ...user
+  } = row;
+
+  // Bound to a device: its short cookie too, which only that device renews.
+  if (deviceKey) {
+    const bound = getCookie(c, boundCookie(c.req.raw, c.env).name);
+
+    if (
+      !bound ||
+      !boundUntil ||
+      boundUntil.getTime() <= now.getTime() ||
+      (await hashToken(bound)) !== boundTokenHash
+    ) {
+      return { session: null, companions: companionResults };
+    }
+  }
 
   if (expiresAt.getTime() <= now.getTime() + SESSION_TTL_MS / 2) {
     await db
@@ -407,4 +448,6 @@ export async function destroySession(
 export function clearAuthCookies(c: Context<AppEnv>) {
   const cookie = sessionCookie(c.req.raw, c.env);
   deleteCookie(c, cookie.name, cookie.options);
+  const bound = boundCookie(c.req.raw, c.env);
+  deleteCookie(c, bound.name, bound.options);
 }

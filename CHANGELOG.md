@@ -9,6 +9,9 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 ### Added
 
+- Sessions are bound to the device in browsers that support Device Bound
+  Session Credentials (Chrome on a computer with a TPM): a stolen session
+  cookie no longer signs in elsewhere. Other browsers sign in as before.
 - `signIn: { passkeys: "device-bound" }` in alchemy.run.ts takes only new
   passkeys that stay on one device, such as a security key, and refuses
   synced ones (iCloud Keychain, Google Password Manager, password managers).

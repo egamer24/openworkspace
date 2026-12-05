@@ -19,6 +19,7 @@ import { accessChanged } from "../sso/access";
 import { deferWebhookTask, queueUserWebhookEvent } from "../webhooks/service";
 import { deleteAvatar, uploadAvatar } from "./avatar";
 import { connectedAppRoutes } from "./connected-app-routes";
+import { refreshDeviceSession, registerDeviceSession } from "./dbsc";
 import { AuthRequestError } from "./errors";
 import { requireSessionAuth } from "./middleware";
 import {
@@ -223,6 +224,9 @@ export const authRoutes = new Hono<AppEnv>()
       });
     }
   )
+  // Device-bound sessions (dbsc.ts): the browser binds and renews them itself.
+  .post("/session/register", (c) => registerDeviceSession(c))
+  .post("/session/refresh", (c) => refreshDeviceSession(c))
   .route("/invitation", accessLinkRoutes("invitation"))
   .route("/recovery", accessLinkRoutes("recovery"))
   .route("/sessions", accountSessionRoutes)

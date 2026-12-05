@@ -203,6 +203,18 @@ export const sessions = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(unixepoch() * 1000)`),
+    /**
+     * Device-bound session credentials (worker/auth/dbsc.ts): the public
+     * key of the device the session is bound to, as a JWK; null while it
+     * isn't bound, and then the session cookie alone signs in.
+     */
+    deviceKey: text("device_key"),
+    /** The challenge the device must sign next, and when it was given. */
+    deviceChallenge: text("device_challenge"),
+    deviceChallengeAt: integer("device_challenge_at", { mode: "timestamp_ms" }),
+    /** The short cookie a bound session needs too, hashed, and until when it is good. */
+    boundTokenHash: text("bound_token_hash"),
+    boundUntil: integer("bound_until", { mode: "timestamp_ms" }),
   },
   (table) => [
     uniqueIndex("sessions_token_hash_unique").on(table.tokenHash),

@@ -1,0 +1,269 @@
+import { beforeAll, describe, expect, it } from "bun:test";
+
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import type { JWK, JWTHeaderParameters } from "jose";
+import { z } from "zod";
+
+import { required } from "../../shared/invariant.ts";
+import { env, useFreshWorkspace, worker } from "../../testing/client.ts";
+
+useFreshWorkspace();
+
+const origin = "http://example.test";
+const SESSION = "op_session_dev";
+const BOUND = "op_bound_dev";
+
+const instructions = z.object({
+  session_identifier: z.string(),
+  refresh_url: z.literal("/api/auth/session/refresh"),
+  credentials: z.array(
+    z.object({ type: z.literal("cookie"), name: z.string() })
+  ),
+});
+
+/** A cookie's value from a response's Set-Cookie headers. */
+function cookieFrom(response: Response, name: string) {
+  for (const header of response.headers.getSetCookie()) {
+    const [pair = ""] = header.split(";", 1);
+    const [key, value] = pair.split("=", 2);
+
+    if (key === name && value) return value;
+  }
+
+  return null;
+}
+
+/** A device holding one key, as Chrome keeps it in a TPM. */
+async function device() {
+  const { privateKey, publicKey } = await generateKeyPair("ES256");
+  const jwk: JWK = await exportJWK(publicKey);
+
+  return {
+    /** A DBSC proof for `challenge`: with the key when registering, without when renewing. */
+    proof: (challenge: string, withKey: boolean) => {
+      const header: JWTHeaderParameters = { alg: "ES256", typ: "dbsc+jwt" };
+
+      if (withKey) header.jwk = jwk;
+
+      return new SignJWT({ jti: challenge })
+        .setProtectedHeader(header)
+        .sign(privateKey);
+    },
+  };
+}
+
+/** Signs in a new person and returns their session cookie and the registration offer's challenge. */
+async function signIn(email: string) {
+  const invited = await worker.fetch(
+    new Request(`${origin}/api/admin/invitations`, {
+      method: "POST",
+      headers: {
+        cookie: `${SESSION}=${adminSession}`,
+        origin,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: email, email }),
+    })
+  );
+
+  const { accessLink } = z
+    .object({ accessLink: z.object({ userId: z.string() }) })
+    .parse(await invited.json());
+
+  // Signed up, as their passkey would have them.
+  await env.DB.prepare("UPDATE users SET status = 'active' WHERE id = ?")
+    .bind(accessLink.userId)
+    .run();
+
+  const login = await worker.fetch(
+    new Request(`${origin}/api/auth/mock/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ userId: accessLink.userId }),
+    })
+  );
+
+  const offer = required(
+    login.headers.get("secure-session-registration"),
+    "a new session is offered device binding"
+  );
+
+  expect(offer).toStartWith('(ES256 RS256);path="/api/auth/session/register"');
+
+  return {
+    session: required(cookieFrom(login, SESSION), "a session cookie"),
+    challenge: required(/challenge="([^"]+)"/u.exec(offer)?.[1], "a challenge"),
+  };
+}
+
+let adminSession = "";
+
+beforeAll(async () => {
+  const bootstrap = await worker.fetch(
+    new Request(`${origin}/api/auth/mock/bootstrap`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Admin", email: "admin@example.test" }),
+    })
+  );
+
+  adminSession = required(cookieFrom(bootstrap, SESSION), "an admin session");
+});
+
+const sessions = (cookie: string) =>
+  worker.fetch(
+    new Request(`${origin}/api/auth/sessions`, { headers: { cookie } })
+  );
+
+/** A DBSC request as the browser sends it, with the session cookie and, if given, a proof. */
+function dbscRequest(
+  path: string,
+  session: string,
+  proof: string | undefined,
+  id?: string
+) {
+  const headers = new Headers({ cookie: `${SESSION}=${session}`, origin });
+
+  if (proof) headers.set("secure-session-response", `"${proof}"`);
+
+  if (id) headers.set("sec-secure-session-id", `"${id}"`);
+
+  return worker.fetch(
+    new Request(`${origin}/api/auth/session/${path}`, {
+      method: "POST",
+      headers,
+    })
+  );
+}
+
+const register = (session: string, proof?: string) =>
+  dbscRequest("register", session, proof);
+
+const refresh = (session: string, id: string, proof?: string) =>
+  dbscRequest("refresh", session, proof, id);
+
+describe("device-bound sessions", () => {
+  it("leave a session no browser binds as it was", async () => {
+    const { session } = await signIn("plain@example.test");
+    const listed = await sessions(`${SESSION}=${session}`);
+
+    expect(listed.status).toBe(200);
+    await listed.body?.cancel();
+  });
+
+  it("bind a session to the device's key, renewed only by signing with it", async () => {
+    const { session, challenge } = await signIn("bound@example.test");
+    const laptop = await device();
+
+    const registered = await register(
+      session,
+      await laptop.proof(challenge, true)
+    );
+
+    expect(registered.status).toBe(200);
+
+    const { session_identifier: id, credentials } = instructions.parse(
+      await registered.json()
+    );
+
+    expect(credentials).toEqual([{ type: "cookie", name: BOUND }]);
+
+    const bound = required(cookieFrom(registered, BOUND), "a bound cookie");
+
+    // Bound: the session cookie alone, as a thief would have it, signs in no one.
+    const stolen = await sessions(`${SESSION}=${session}`);
+
+    expect(stolen.status).toBe(401);
+    await stolen.body?.cancel();
+
+    const device_ = await sessions(`${SESSION}=${session}; ${BOUND}=${bound}`);
+
+    expect(device_.status).toBe(200);
+    await device_.body?.cancel();
+
+    // Renewing: a challenge first, then the device signs it.
+    const asked = await refresh(session, id);
+
+    expect(asked.status).toBe(403);
+
+    const renewal = required(
+      /^"([^"]+)";id="([^"]+)"$/u.exec(
+        asked.headers.get("secure-session-challenge") ?? ""
+      ),
+      "a challenge for this session"
+    );
+
+    expect(renewal[2]).toBe(id);
+    await asked.body?.cancel();
+
+    const renewed = await refresh(
+      session,
+      id,
+      await laptop.proof(required(renewal[1], "the challenge"), false)
+    );
+
+    expect(renewed.status).toBe(200);
+    await renewed.body?.cancel();
+
+    const next = required(cookieFrom(renewed, BOUND), "a new bound cookie");
+
+    const after = await sessions(`${SESSION}=${session}; ${BOUND}=${next}`);
+
+    expect(after.status).toBe(200);
+    await after.body?.cancel();
+
+    // The old short cookie is gone with the renewal.
+    const old = await sessions(`${SESSION}=${session}; ${BOUND}=${bound}`);
+
+    expect(old.status).toBe(401);
+    await old.body?.cancel();
+
+    // Another key can't renew it, and that ends the browser's attempt (not a 403).
+    const thief = await device();
+    const again = await refresh(session, id);
+
+    const challengeAgain = required(
+      /^"([^"]+)"/u.exec(
+        again.headers.get("secure-session-challenge") ?? ""
+      )?.[1],
+      "a challenge"
+    );
+
+    await again.body?.cancel();
+
+    const forged = await refresh(
+      session,
+      id,
+      await thief.proof(challengeAgain, false)
+    );
+
+    expect(forged.status).toBe(400);
+    await forged.body?.cancel();
+  });
+
+  it("refuse a registration signed for another challenge, or a second one", async () => {
+    const { session, challenge } = await signIn("twice@example.test");
+    const laptop = await device();
+
+    const wrong = await register(
+      session,
+      await laptop.proof("not-the-challenge", true)
+    );
+
+    expect(wrong.status).toBe(400);
+    await wrong.body?.cancel();
+
+    const right = await register(session, await laptop.proof(challenge, true));
+
+    expect(right.status).toBe(200);
+    await right.body?.cancel();
+
+    const second = await register(
+      session,
+      await (await device()).proof(challenge, true)
+    );
+
+    expect(second.status).toBe(400);
+    await second.body?.cancel();
+  });
+});
