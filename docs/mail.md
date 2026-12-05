@@ -2,7 +2,9 @@
 
 ## People and sign-in
 
-Everyone signs in with a passkey. There are no passwords.
+Everyone signs in with a passkey. There are no passwords. A workspace can take
+only passkeys that stay on one device, such as a security key
+([Configuration](configuration.md#props)).
 
 To invite someone, create them under **People** with a personal address and
 send them the one-time invitation link.

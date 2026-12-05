@@ -180,6 +180,13 @@ export type OpenWorkspaceProps = {
    * (docs/configuration.md#backups).
    */
   backups?: WorkspaceConfigInput["backups"];
+  /**
+   * How people sign in. `passkeys: "device-bound"` accepts only new passkeys
+   * that stay on one device, such as a security key, and refuses synced
+   * ones (iCloud Keychain, Google Password Manager, password managers).
+   * Passkeys added before keep working.
+   */
+  signIn?: WorkspaceConfigInput["signIn"];
   /** Module infrastructure, e.g. `Email()`. */
   modules?: WorkspaceModuleInfra[];
   /**
@@ -662,6 +669,7 @@ function workspaceConfig(props: OpenWorkspaceProps) {
     domains: props.domains,
     ai: props.ai,
     backups: props.backups,
+    signIn: props.signIn,
   };
 
   const parsed = workspaceConfigSchema.safeParse(input);

@@ -70,6 +70,10 @@ export const UP = 0x01;
 export const UV = 0x04;
 const AT = 0x40;
 
+/** Backup eligible and backed up: a synced passkey (iCloud Keychain, a password manager). */
+export const BE = 0x08;
+export const BS = 0x10;
+
 const fromBase64Url = (value: string) =>
   Uint8Array.from(
     atob(value.replaceAll("-", "+").replaceAll("_", "/")),

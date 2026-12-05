@@ -5,6 +5,15 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Added
+
+- `signIn: { passkeys: "device-bound" }` in alchemy.run.ts takes only new
+  passkeys that stay on one device, such as a security key, and refuses
+  synced ones (iCloud Keychain, Google Password Manager, password managers).
+  Passkeys added before keep working.
+
 ## 0.7.1 — 2026-12-05
 
 ### Fixed

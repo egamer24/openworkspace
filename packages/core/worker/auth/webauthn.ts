@@ -7,6 +7,7 @@ import { and, eq, gt, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { AccessLinkKind } from "../../shared/auth";
+import { workspaceConfig } from "../config";
 import type { Database } from "../db/client";
 import type { ChallengePayload } from "../db/json";
 import { authChallenges, passkeyCredentials, users } from "../db/schema";
@@ -19,6 +20,10 @@ import { AuthRequestError } from "./errors";
 
 /** Loaded on first use: only passkey sign-in and registration need it. */
 const webauthn = () => import("@simplewebauthn/server");
+
+/** Only passkeys that stay on one device may be added (signIn.passkeys). */
+const deviceBoundOnly = () =>
+  workspaceConfig().signIn.passkeys === "device-bound";
 
 type ChallengeKind = "bootstrap" | AccessLinkKind | "authentication";
 
@@ -135,6 +140,8 @@ export async function beginRegistration(
     userName: input.userName,
     userDisplayName: input.userDisplayName,
     attestationType: "none",
+    // The browser offers a security key first when only device-bound ones are taken.
+    preferredAuthenticatorType: deviceBoundOnly() ? "securityKey" : undefined,
     supportedAlgorithmIDs: [-7, -257],
     excludeCredentials: existing.map((credential) => ({
       id: credential.id,
@@ -183,7 +190,15 @@ export async function finishRegistration(
     throw new AuthRequestError("Passkey could not be verified");
   }
 
-  const { credential } = verification.registrationInfo;
+  const { credential, credentialDeviceType } = verification.registrationInfo;
+
+  // Every new passkey (setup, invitation, recovery, Settings) comes here;
+  // ones added before the setting keep working.
+  if (deviceBoundOnly() && credentialDeviceType !== "singleDevice") {
+    throw new AuthRequestError(
+      "This workspace takes only passkeys that stay on one device, such as a security key. A synced passkey (iCloud Keychain, Google Password Manager, a password manager) can't be added."
+    );
+  }
 
   return {
     credentialId: credential.id,

@@ -203,6 +203,18 @@ export const workspaceConfigSchema = z
       })
       .strict()
       .optional(),
+    /** How people sign in (worker/auth/webauthn.ts). */
+    signIn: z
+      .object({
+        passkeys: z
+          .enum(["any", "device-bound"])
+          .default("any")
+          .describe(
+            'Which new passkeys may be added: "device-bound" only those that stay on one device, such as a security key, not synced ones'
+          ),
+      })
+      .strict()
+      .default({ passkeys: "any" }),
   })
   .strict();
 

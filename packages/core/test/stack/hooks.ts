@@ -11,6 +11,10 @@ import {
   recordPasskeyUse,
 } from "../../worker/auth/webauthn.ts";
 import { startBackupRun } from "../../worker/backups/job.ts";
+import {
+  configureWorkspace,
+  workspaceConfig,
+} from "../../worker/config/index.ts";
 import { createDb } from "../../worker/db/client.ts";
 import type { Database } from "../../worker/db/client.ts";
 import { scimConnections, settings, users } from "../../worker/db/schema.ts";
@@ -134,6 +138,13 @@ function redeploy(
 ) {
   for (const target of [env, workerEnv]) target[name] = json;
 }
+
+/** The workspace's sign-in options, as alchemy.run.ts would set them. */
+const signIn = {
+  "signIn.passkeys": (_, passkeys: "any" | "device-bound") => {
+    configureWorkspace({ ...workspaceConfig(), signIn: { passkeys } });
+  },
+} satisfies Record<string, TestHook>;
 
 /** SSO, SCIM, back-channel logout, and declared apps/webhooks. */
 const sso = {
@@ -562,6 +573,7 @@ export const coreHooks = {
   ...eventListener,
   ...identity,
   ...revocation,
+  ...signIn,
   ...sso,
   ...peopleHooks,
   ...filesModuleHooks,

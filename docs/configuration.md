@@ -50,6 +50,7 @@ export default Alchemy.Stack(
 | `domains`     | Required. Your mail domains, primary first. Every sign-in and mail address is on one of them. See [Mail domains](deploy.md#mail-domains).                        |
 | `ai`          | AI providers and features. See [AI](#ai).                                                                                                                        |
 | `backups`     | Daily backups. See [Backups](#backups).                                                                                                                          |
+| `signIn`      | `{ passkeys: "device-bound" }` takes only new passkeys that stay on one device, such as a security key, not synced ones. Passkeys added before keep working.     |
 | `modules`     | The apps in the workspace, such as `Email()`.                                                                                                                    |
 | `apps`        | Single sign-on apps declared in code. See [Single sign-on](sso.md#declare-apps-in-code).                                                                         |
 | `webhooks`    | Webhook endpoints declared in code. See [Webhooks](webhooks.md#declare-endpoints-in-code).                                                                       |
