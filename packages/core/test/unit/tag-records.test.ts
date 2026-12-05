@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { mergeTags, txtText } from "../../alchemy/tag-records";
+import { mergeTags, txtContent, txtText } from "../../alchemy/tag-records";
 
 const ours = "mailto:dmarc-reports@example.com";
 
@@ -89,5 +89,16 @@ describe("txtText", () => {
     ],
   ])("reads %s", (input, expected) => {
     expect(txtText(input)).toBe(expected);
+  });
+});
+
+describe("txtContent", () => {
+  it.each([
+    ["v=DMARC1; p=none", '"v=DMARC1; p=none"'],
+    ["a".repeat(255), `"${"a".repeat(255)}"`],
+    ["a".repeat(300), `"${"a".repeat(255)}" "${"a".repeat(45)}"`],
+  ])("writes %s", (input, expected) => {
+    expect(txtContent(input)).toBe(expected);
+    expect(txtText(expected)).toBe(input);
   });
 });

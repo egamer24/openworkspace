@@ -61,6 +61,13 @@ export function txtText(content: string) {
   return content.replaceAll(/"\s*"/gu, "").replaceAll(/^"|"$/gu, "");
 }
 
+/** TXT content for `text`: quoted, in strings of at most 255 characters, as DNS holds them. */
+export function txtContent(text: string) {
+  return (text.match(/.{1,255}/gsu) ?? [""])
+    .map((part) => `"${part}"`)
+    .join(" ");
+}
+
 /** `v=X; a=1; b=2` as ordered tags; tag names lowercased. */
 export function parseTags(text: string) {
   const tags = new Map<string, string>();
@@ -250,7 +257,7 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       zoneId: news.zoneId,
       name: news.name,
       type: "TXT" as const,
-      content: `"${content}"`,
+      content: txtContent(content),
       ttl: 1 as const,
     };
 
@@ -339,7 +346,7 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       dnsRecordId: output.recordId,
       name: String(current.name),
       type: "TXT",
-      content: `"${left}"`,
+      content: txtContent(left),
       ttl: current.ttl,
       comment: current.comment ?? undefined,
       tags: current.tags ?? undefined,

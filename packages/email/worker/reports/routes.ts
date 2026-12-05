@@ -61,18 +61,63 @@ function tlsSummary(reports: Report[]) {
       reports: own.length,
       passed: own.reduce((sum, report) => sum + report.passed, 0),
       failed: own.reduce((sum, report) => sum + report.failed, 0),
-      failures: own.flatMap((report) =>
-        tlsDetails
-          .parse(JSON.parse(report.details))
-          .failures.map((failure) => ({
-            ...failure,
-            // The domain DMARC verified, not the name the report gives itself.
-            reporter: report.reporterDomain,
-            endsAt: report.endsAt.getTime(),
-          }))
-      ),
+      failures: tlsFailures(own),
     };
   });
+}
+
+/** The failures shown for a domain: the most a page lists. */
+const MAX_SHOWN_FAILURES = 100;
+
+/**
+ * A domain's TLS failures, one per result, MX and sending IP over all its
+ * reports: how many, who saw them (the domains DMARC verified, not the
+ * names reports give themselves), and when last. Most first.
+ */
+function tlsFailures(reports: Report[]) {
+  const failures = new Map<
+    string,
+    {
+      result: string;
+      mx: string | null;
+      sendingIp: string | null;
+      detail: string | null;
+      count: number;
+      reporters: Set<string>;
+      endsAt: number;
+    }
+  >();
+
+  for (const report of reports) {
+    for (const failure of tlsDetails.parse(JSON.parse(report.details))
+      .failures) {
+      const key = JSON.stringify([
+        failure.result,
+        failure.mx,
+        failure.sendingIp,
+      ]);
+
+      const entry = failures.get(key) ?? {
+        ...failure,
+        count: 0,
+        reporters: new Set<string>(),
+        endsAt: 0,
+      };
+
+      entry.count += failure.count;
+      entry.reporters.add(report.reporterDomain);
+      entry.endsAt = Math.max(entry.endsAt, report.endsAt.getTime());
+      failures.set(key, entry);
+    }
+  }
+
+  return [...failures.values()]
+    .toSorted((a, b) => b.count - a.count)
+    .slice(0, MAX_SHOWN_FAILURES)
+    .map(({ reporters, ...failure }) => ({
+      ...failure,
+      reporter: [...reporters].join(", "),
+    }));
 }
 
 /** Per domain: mail sent as it, by sending IP, failing ones first. */

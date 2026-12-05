@@ -197,6 +197,8 @@ workspace or an API token.
   mailing lists, forwards and auto-replies. Files are stored as
   `<year>/<month>/incoming/<id>.eml` and `<year>/<month>/outgoing/<id>.eml`.
 - Refused mail and drafts aren't archived. A draft is archived once it's sent.
+  Neither are the reports read at `tls-reports@` and `dmarc-reports@`
+  ([MTA-STS](#mta-sts), [DMARC](#dmarc)): they are data, not anyone's mail.
 - Archiving never delays or bounces mail. A failed copy is retried for a week.
   **Administration → Mail archive**
   shows what's archived and what isn't yet, and has **Archive now**.

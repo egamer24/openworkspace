@@ -9,7 +9,8 @@ import { z } from "zod";
 /** The most failure kinds a report keeps per policy; real ones have a few. */
 const MAX_FAILURES = 100;
 
-const count = z.number().int().min(0).catch(0);
+/** A count as large as a day's sessions could be; a sum of them stays exact. */
+const count = z.number().int().min(0).max(1e12).catch(0);
 
 const reportSchema = z.object({
   "organization-name": z.string().min(1).max(200),
