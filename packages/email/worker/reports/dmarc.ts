@@ -8,6 +8,10 @@
 
 type XmlElement = import("@xmldom/xmldom").Element;
 
+/** A value no longer than `max`, or null: a report's fields are short, and kept. */
+const short = (value: string | null, max: number) =>
+  value !== null && value.length <= max ? value : null;
+
 /** Child elements named `name`, whatever their namespace. */
 function children(parent: XmlElement, name: string) {
   return Array.from(parent.childNodes).filter(
@@ -98,9 +102,13 @@ export async function parseDmarcReport(xml: string) {
         passed: dkim || spf,
         dkim,
         spf,
-        disposition: text(row, "policy_evaluated", "disposition") ?? "none",
+        disposition:
+          short(text(row, "policy_evaluated", "disposition"), 40) ?? "none",
         headerFrom:
-          text(record, "identifiers", "header_from")?.toLowerCase() ?? domain,
+          short(
+            text(record, "identifiers", "header_from"),
+            253
+          )?.toLowerCase() ?? domain,
       },
     ];
   });
@@ -111,7 +119,7 @@ export async function parseDmarcReport(xml: string) {
     beginsAt: begins * 1000,
     endsAt: ends * 1000,
     domain,
-    policy: text(published, "p") ?? "none",
+    policy: short(text(published, "p"), 40) ?? "none",
     sources,
   };
 }

@@ -23,7 +23,9 @@ import { mailboxPrefix, objectMailboxId } from "./storage-keys";
  * received and sent message is copied as .eml to MAIL_ARCHIVE, a separate
  * bucket with a lock rule, and journaled in D1. Archiving never holds up or
  * fails mail: what can't be copied right away is retried hourly, and a copy
- * with nowhere else to come from is staged in MAIL_STORAGE first.
+ * with nowhere else to come from is staged in MAIL_STORAGE first. The
+ * reports read at tls-reports@ and dmarc-reports@ (worker/reports) aren't
+ * anyone's mail and aren't archived.
  */
 
 type Entry = typeof mailArchiveEntries.$inferSelect;
