@@ -66,7 +66,7 @@ type AuthState = Omit<Bootstrap, "ok" | "modules" | "deviceBinding"> & {
 };
 
 export const DEVICE_BINDING_REQUIRED =
-  "This workspace keeps you signed in only where the browser binds the session to the device, such as Chrome on a computer with a security chip (TPM). Sign in from one of those.";
+  "This workspace keeps you signed in only where the browser binds the session to the device, such as Chrome on Windows or a Mac. Sign in from one of those.";
 
 /**
  * Waits while the browser binds the new session to the device, where the

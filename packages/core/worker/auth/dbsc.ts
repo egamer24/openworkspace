@@ -20,7 +20,7 @@ import { sessionCookie } from "./session";
 
 /*
  * Device Bound Session Credentials (w3c.github.io/webappsec-dbsc): a
- * browser that keeps keys in secure hardware (Chrome with a TPM) binds the
+ * browser that keeps keys in secure hardware (Chrome, with a TPM on Windows or the Secure Enclave on a Mac) binds the
  * session to a key that never leaves the device. A bound session needs a
  * short cookie besides the session cookie, which the browser renews by
  * signing a challenge with that key; a stolen session cookie alone signs in
@@ -141,7 +141,8 @@ function sfString(value: string | undefined) {
 
   if (!trimmed) return null;
 
-  return trimmed.replace(/^"(.*)"(?:;.*)?$/su, "$1");
+  // Its parameters, if any, are ignored.
+  return trimmed.replace(/^"([^"\\]*)"(?:;.*)?$/su, "$1");
 }
 
 const publicKeySchema = z.union([

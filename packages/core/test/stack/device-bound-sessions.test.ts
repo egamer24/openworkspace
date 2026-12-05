@@ -148,7 +148,8 @@ function dbscRequest(
 
   if (proof) headers.set("secure-session-response", `"${proof}"`);
 
-  if (id) headers.set("sec-secure-session-id", `"${id}"`);
+  // With a parameter, which a browser may add and the server ignores.
+  if (id) headers.set("sec-secure-session-id", `"${id}";v="1"`);
 
   return worker.fetch(
     new Request(`${origin}/api/auth/session/${path}`, {

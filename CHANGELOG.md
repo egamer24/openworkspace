@@ -10,8 +10,9 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 ### Added
 
 - Sessions are bound to the device in browsers that support Device Bound
-  Session Credentials (Chrome on a computer with a TPM): a stolen session
-  cookie no longer signs in elsewhere. Other browsers sign in as before.
+  Session Credentials (Chrome on Windows and macOS): a stolen session
+  cookie no longer signs in elsewhere. Sessions from before are bound the next
+  time the app opens in such a browser. Other browsers sign in as before.
 - `signIn: { sessions: "device-bound" }` keeps sessions only in browsers
   that bind them to the device; elsewhere, sign-in explains why it can't
   keep you signed in. Sessions from before that no browser bound sign out.
