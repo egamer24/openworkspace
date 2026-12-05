@@ -319,3 +319,42 @@ export const mailArchiveEntries = sqliteTable(
     index("mail_archive_entries_mailbox_idx").on(table.mailboxId, table.status),
   ]
 );
+
+/**
+ * Reports other mail servers send about the workspace's domains
+ * (worker/reports): TLS reports (TLS-RPT) on mail delivered to it, and
+ * DMARC aggregate reports on mail sent as it. One row per report and
+ * domain, its counts summed and the detail as JSON; kept 180 days.
+ */
+export const deliveryReports = sqliteTable(
+  "mail_delivery_reports",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind", { enum: ["tls", "dmarc"] }).notNull(),
+    /** The workspace's domain it is about. */
+    domain: text("domain").notNull(),
+    /** Who sent it, as it names itself (`Google LLC`). */
+    reporter: text("reporter").notNull(),
+    /** The domain the report came From, which DMARC verified. */
+    reporterDomain: text("reporter_domain").notNull(),
+    reportId: text("report_id").notNull(),
+    beginsAt: integer("begins_at", { mode: "timestamp_ms" }).notNull(),
+    endsAt: integer("ends_at", { mode: "timestamp_ms" }).notNull(),
+    receivedAt: integer("received_at", { mode: "timestamp_ms" }).notNull(),
+    /** TLS: sessions over TLS; DMARC: messages that passed. */
+    passed: integer("passed").notNull(),
+    /** TLS: sessions that failed; DMARC: messages that failed. */
+    failed: integer("failed").notNull(),
+    /** TLS: the failures; DMARC: the sending IPs (tls-rpt.ts, dmarc.ts). */
+    details: text("details").notNull(),
+  },
+  (table) => [
+    uniqueIndex("mail_delivery_reports_report_idx").on(
+      table.kind,
+      table.reporterDomain,
+      table.reportId,
+      table.domain
+    ),
+    index("mail_delivery_reports_kind_idx").on(table.kind, table.endsAt),
+  ]
+);

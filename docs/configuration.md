@@ -71,6 +71,8 @@ export default Alchemy.Stack(
   See [Mail archive](#mail-archive).
 - `mtaSts`: mail to your domains only over TLS. Off by default. See
   [MTA-STS](#mta-sts).
+- `dmarc`: your domains' DMARC record, with reports on who sends as you. Off
+  by default. See [DMARC](#dmarc).
 
 ### Removing a mail domain
 
@@ -237,17 +239,43 @@ it, such as Gmail and Microsoft 365, deliver only over TLS and only to
 Cloudflare's mail servers:
 
 ```ts
-modules: [Email({ mtaSts: { reports: "postmaster@example.com" } })],
+modules: [Email({ mtaSts: {} })],
 ```
 
 - The deploy adds `_mta-sts.<domain>`, which names Cloudflare's policy for
   Email Routing, and serves that policy at `mta-sts.<domain>`.
-- `reports`, optional, is an address or `https:` URL. Senders send daily
-  reports there on how mail reached you over TLS and what failed
-  (`_smtp._tls.<domain>`).
+- Senders send a daily report on how mail reached you over TLS and what
+  failed to `tls-reports@<domain>` (`_smtp._tls.<domain>`).
+  **Administration → Delivery reports** shows them. To get them elsewhere
+  too, add `reports`: an address or `https:` URL.
 - The policy is enforced, so every MX of the domain must be Email Routing's.
   `Email()` sets those up. Don't turn it on for a domain that also gets mail
   elsewhere.
+- The deploy stops if a domain already has a TLS reporting record of its
+  own. Remove it first.
+
+## DMARC
+
+DMARC tells receivers what to do with mail that claims to be from your domain
+but isn't signed by it, and to report what they saw:
+
+```ts
+modules: [Email({ dmarc: { policy: "reject" } })],
+```
+
+- The deploy writes `_dmarc.<domain>` with `policy`: `none` (only report),
+  `quarantine` (to spam) or `reject`. Start with `none` if other services
+  send mail as your domain, and check the reports first.
+- Receivers such as Gmail and Microsoft 365 send a daily report to
+  `dmarc-reports@<domain>`. **Administration → Delivery reports** lists who
+  sent mail as each domain and how much of it failed. A failing sender is a
+  service you haven't set up for your domain, or someone sending as you. To
+  get the reports elsewhere too, add `reports`.
+- The deploy stops if a domain already has a DMARC record. Remove it first,
+  and set its policy here instead.
+- Reports come from anyone who can pass DMARC for their own domain, so the
+  screen names each sender's domain. Reports about domains that aren't yours
+  are dropped.
 
 ## AI
 

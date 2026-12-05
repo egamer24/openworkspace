@@ -23,9 +23,13 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 - `webfinger: true` answers WebFinger on the workspace's domains with the
   workspace as the OIDC issuer, so apps that find it from an address, such
   as Tailscale, can use it for sign-in.
-- `Email({ mtaSts: { reports } })` turns on MTA-STS: Gmail, Microsoft 365
-  and other senders that honor it deliver to your domains only over TLS.
-  With `reports`, they send daily TLS reports there.
+- `Email({ mtaSts: {} })` turns on MTA-STS: Gmail, Microsoft 365 and other
+  senders that honor it deliver to your domains only over TLS.
+- `Email({ dmarc: { policy } })` writes your domains' DMARC records.
+- **Administration → Delivery reports** shows the daily reports senders and
+  receivers mail to `tls-reports@` and `dmarc-reports@` on your domains:
+  mail delivered to you over TLS, and who sent mail as you and whether it
+  passed DMARC.
 - Mail apps that ask only for an address find JMAP at
   `https://<mail domain>/.well-known/jmap`.
 

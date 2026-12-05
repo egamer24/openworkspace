@@ -48,3 +48,8 @@ export const mailArchiveQuery = queryOptions({
   queryKey: ["admin-mail-archive"],
   queryFn: async () => responseJson(await mailApi.api.mail.archive.$get()),
 });
+
+export const deliveryReportsQuery = queryOptions({
+  queryKey: ["admin-delivery-reports"],
+  queryFn: async () => responseJson(await mailApi.api.mail.reports.$get()),
+});

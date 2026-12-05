@@ -2,6 +2,7 @@ import { preloadable } from "@open-workspace/core/ui";
 import type { ClientModule } from "@open-workspace/core/ui";
 import {
   Archive,
+  FileChartColumn,
   Mail,
   MonitorSmartphone,
   PenLine,
@@ -21,6 +22,7 @@ import { seedMail } from "./mail/mail-seed";
 import {
   adminBlockedSendersQuery,
   autoReplyMailboxesQuery,
+  deliveryReportsQuery,
   mailArchiveQuery,
   signatureQuery,
 } from "./settings/settings-queries";
@@ -135,6 +137,22 @@ const mail: ClientModule = {
       ),
       prefetch: (queryClient) =>
         void queryClient.prefetchQuery(mailArchiveQuery),
+    },
+    {
+      id: "delivery-reports",
+      label: "Delivery reports",
+      Icon: FileChartColumn,
+      // Administrators only, like the mail archive.
+      title: "Delivery reports",
+      description:
+        "What other mail servers report about your domains: mail delivered to you over TLS, and mail sent as you.",
+      ...preloadable(() =>
+        import("./admin/delivery-reports").then(
+          (module) => module.DeliveryReports
+        )
+      ),
+      prefetch: (queryClient) =>
+        void queryClient.prefetchQuery(deliveryReportsQuery),
     },
   ],
   // Addresses, with their signatures, auto-replies and forwards.

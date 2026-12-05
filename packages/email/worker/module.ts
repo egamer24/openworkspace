@@ -42,6 +42,7 @@ import { mailRoutes } from "./mail/routes";
 import { reportUnlistedMailboxDomains } from "./mail/unlisted-domains";
 import { emailWebhookData } from "./mail/webhook-source";
 import { seedEmailDemo } from "./mailbox/demo-seed";
+import { deliveryReportRoutes, pruneDeliveryReports } from "./reports/routes";
 
 /** Routes the browser and MCP use under /api. */
 export const mailAccountApi = new Hono<AppEnv>()
@@ -51,6 +52,7 @@ export const mailAccountApi = new Hono<AppEnv>()
   .route("/mail/import", mailImportRoutes)
   .route("/mail/forward-destinations", forwardDestinationRoutes)
   .route("/mail/archive", mailArchiveRoutes)
+  .route("/mail/reports", deliveryReportRoutes)
   .route("/mail", mailRoutes)
   .route("/admin", blockedSenderAdminRoutes)
   .route("/admin", mailboxAdminRoutes);
@@ -100,9 +102,10 @@ export function email() {
       [emailQueueRoles.deliveryEvents]: (batch, env) =>
         consumeDeliveryEvents(batch, env),
     } satisfies Record<EmailQueueRole, QueueConsumer>,
-    // Hourly: the mail archive's retries (a no-op without its bucket).
+    // Hourly: the mail archive's retries (a no-op without its bucket), and old delivery reports.
     scheduled: async (controller, env) => {
       await reportUnlistedMailboxDomains(env.DB);
+      await pruneDeliveryReports(env.DB, new Date(controller.scheduledTime));
       await runArchiveTick(env, new Date(controller.scheduledTime));
     },
     mcpTools: () =>

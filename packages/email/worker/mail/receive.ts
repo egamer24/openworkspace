@@ -1,6 +1,7 @@
 import { normalizeAddress } from "@open-workspace/core/module";
 
 import { mailboxStub } from "../mailbox";
+import { addressExists, receiveReport, reportKind } from "../reports/intake";
 import { receiveArchived } from "./archive";
 import { inboundDeliveryId, inboundMessageDigest } from "./inbound-delivery";
 import { listRecipients } from "./mailing-list";
@@ -99,6 +100,20 @@ async function deliverInto(input: {
 export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
   const receivedAt = Date.now();
   const recipient = normalizeAddress(message.to);
+  // A report on the workspace's domains (worker/reports), unless someone
+  // made an address of that very name; a catch-all doesn't take it.
+  const report = reportKind(recipient);
+
+  if (report && !(await addressExists(env.DB, recipient))) {
+    await receiveReport(
+      env,
+      report,
+      await new Response(message.raw).arrayBuffer()
+    );
+
+    return;
+  }
+
   const route = await resolveInboundRoute(env.DB, recipient);
 
   if (!route) {

@@ -1,0 +1,224 @@
+import {
+  createDb,
+  createId,
+  emailDomain,
+  normalizeEmail,
+  workspaceDomains,
+} from "@open-workspace/core/module";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+
+import { deliveryReports, mailboxes } from "../db/schema";
+import { parseInboundAuthentication } from "../mail/auth-headers";
+import { rawFromAddress, rawHeaderText } from "../mail/inbound";
+import { parseDmarcReport } from "./dmarc";
+import { reportBytes } from "./formats";
+import { parseTlsReport } from "./tls-rpt";
+
+/*
+ * The addresses reports come to, on each of the workspace's domains: the
+ * `rua` of its `_smtp._tls` and `_dmarc` records (alchemy/index.ts). A
+ * report is read into D1, not delivered; an address someone made with the
+ * same name gets its mail as before.
+ */
+type ReportKind = "tls" | "dmarc";
+
+export const REPORT_ADDRESSES = new Map<string, ReportKind>([
+  ["tls-reports", "tls"],
+  ["dmarc-reports", "dmarc"],
+]);
+
+/** A report message is a few kilobytes; Email Routing takes up to 25 MB. */
+const MAX_REPORT_MESSAGE_BYTES = 10 * 1024 * 1024;
+
+/** What kind of report an address on the workspace's domains takes, if any. */
+export function reportKind(recipient: string) {
+  const at = recipient.lastIndexOf("@");
+
+  if (!workspaceDomains().includes(recipient.slice(at + 1))) return null;
+
+  return REPORT_ADDRESSES.get(recipient.slice(0, at)) ?? null;
+}
+
+/** Whether an address of exactly this name exists (not a catch-all that would take it). */
+export async function addressExists(binding: D1Database, recipient: string) {
+  const at = recipient.lastIndexOf("@");
+
+  const [row] = await createDb(binding)
+    .select({ id: mailboxes.id })
+    .from(mailboxes)
+    .where(
+      and(
+        eq(mailboxes.domain, recipient.slice(at + 1)),
+        eq(mailboxes.localPart, recipient.slice(0, at))
+      )
+    )
+    .limit(1);
+
+  return row !== undefined;
+}
+
+/** The sender's domain when DMARC passed for its From, as Cloudflare checked it; null otherwise. */
+async function verifiedSenderDomain(raw: ArrayBuffer) {
+  const from = await rawFromAddress(raw);
+
+  if (!from) return null;
+
+  const authentication = parseInboundAuthentication({
+    raw: rawHeaderText(raw),
+    fromAddress: from,
+  });
+
+  const domain = emailDomain(normalizeEmail(from));
+
+  return authentication.dmarc?.result === "pass" &&
+    authentication.dmarc.headerFrom === domain
+    ? domain
+    : null;
+}
+
+type Row = typeof deliveryReports.$inferInsert;
+
+/** What every row of one message shares. */
+type Received = Pick<Row, "reporterDomain" | "receivedAt">;
+
+function tlsRows(text: string, base: Received) {
+  const report = parseTlsReport(text);
+
+  if (!report) return [];
+  const domains = workspaceDomains();
+
+  return report.policies
+    .filter((policy) => domains.includes(policy.domain))
+    .map(
+      (policy) =>
+        ({
+          ...base,
+          id: createId("rpt"),
+          kind: "tls" as const,
+          domain: policy.domain,
+          reporter: report.reporter,
+          reportId: report.reportId,
+          beginsAt: new Date(report.beginsAt),
+          endsAt: new Date(report.endsAt),
+          passed: policy.passed,
+          failed: policy.failed,
+          details: JSON.stringify({
+            policyType: policy.type,
+            failures: policy.failures,
+          }),
+        }) satisfies Row
+    );
+}
+
+async function dmarcRows(text: string, base: Received) {
+  const report = await parseDmarcReport(text);
+
+  if (!report || !workspaceDomains().includes(report.domain)) return [];
+
+  const passed = report.sources
+    .filter((source) => source.passed)
+    .reduce((sum, source) => sum + source.messages, 0);
+
+  const failed = report.sources
+    .filter((source) => !source.passed)
+    .reduce((sum, source) => sum + source.messages, 0);
+
+  return [
+    {
+      ...base,
+      id: createId("rpt"),
+      kind: "dmarc" as const,
+      domain: report.domain,
+      reporter: report.reporter,
+      reportId: report.reportId,
+      beginsAt: new Date(report.beginsAt),
+      endsAt: new Date(report.endsAt),
+      passed,
+      failed,
+      details: JSON.stringify({
+        policy: report.policy,
+        sources: report.sources,
+      }),
+    } satisfies Row,
+  ];
+}
+
+/** Whether an attachment may hold a report of `kind`, by its type or name. */
+function mayHold(kind: ReportKind, mimeType: string, filename: string | null) {
+  const type = mimeType.toLowerCase();
+  const name = filename?.toLowerCase() ?? "";
+
+  if (kind === "tls") {
+    return (
+      type.startsWith("application/tlsrpt") || /\.json(?:\.gz)?$/u.test(name)
+    );
+  }
+
+  return /(?:zip|gzip|xml)/u.test(type) || /\.(?:zip|gz|xml)$/u.test(name);
+}
+
+/**
+ * Reads a report mailed to `kind`'s address: only one whose From passed
+ * DMARC (anyone can mail one; this says who did), and only what it says
+ * about the workspace's own domains. A report seen before (by its sender
+ * and id) is skipped. Nothing is bounced: a sender can't fix a report.
+ */
+export async function receiveReport(
+  env: Env,
+  kind: ReportKind,
+  raw: ArrayBuffer
+) {
+  if (raw.byteLength > MAX_REPORT_MESSAGE_BYTES) return;
+
+  const reporterDomain = await verifiedSenderDomain(raw);
+
+  if (!reporterDomain) {
+    console.warn(`A ${kind} report came from a sender DMARC didn't verify`);
+
+    return;
+  }
+
+  const PostalMime = (await import("postal-mime")).default;
+  const parsed = await PostalMime.parse(raw).catch(() => null);
+
+  if (!parsed) return;
+
+  const base = { reporterDomain, receivedAt: new Date() };
+  const rows: Row[] = [];
+
+  for (const attachment of parsed.attachments) {
+    if (!mayHold(kind, attachment.mimeType, attachment.filename)) continue;
+
+    // postal-mime gives attachments as ArrayBuffers unless asked otherwise.
+    const content = z.instanceof(ArrayBuffer).safeParse(attachment.content);
+
+    if (!content.success) continue;
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- a report has one attachment, rarely more
+    const bytes = await reportBytes(new Uint8Array(content.data));
+
+    if (!bytes) continue;
+    const text = new TextDecoder().decode(bytes);
+
+    rows.push(
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      ...(kind === "tls" ? tlsRows(text, base) : await dmarcRows(text, base))
+    );
+  }
+
+  if (!rows.length) {
+    console.warn(`A ${kind} report from ${reporterDomain} had nothing to read`);
+
+    return;
+  }
+
+  // One statement a row: D1 binds at most 100 values to one.
+  const db = createDb(env.DB);
+
+  const [first, ...rest] = rows.map((row) =>
+    db.insert(deliveryReports).values(row).onConflictDoNothing()
+  );
+
+  if (first) await db.batch([first, ...rest]);
+}
