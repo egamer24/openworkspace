@@ -59,7 +59,7 @@ async function signIn(email: string) {
     new Request(`${origin}/api/admin/invitations`, {
       method: "POST",
       headers: {
-        cookie: `${SESSION}=${adminSession}`,
+        cookie: adminCookie,
         origin,
         "content-type": "application/json",
       },
@@ -97,7 +97,7 @@ async function signIn(email: string) {
   };
 }
 
-let adminSession = "";
+let adminCookie = "";
 
 beforeAll(async () => {
   const bootstrap = await worker.fetch(
@@ -108,7 +108,25 @@ beforeAll(async () => {
     })
   );
 
-  adminSession = required(cookieFrom(bootstrap, SESSION), "an admin session");
+  const session = required(cookieFrom(bootstrap, SESSION), "an admin session");
+
+  const challenge = required(
+    /challenge="([^"]+)"/u.exec(
+      bootstrap.headers.get("secure-session-registration") ?? ""
+    )?.[1],
+    "a challenge"
+  );
+
+  // Bound, so the administrator stays signed in whatever signIn.sessions says.
+  const registered = await register(
+    session,
+    await (await device()).proof(challenge, true)
+  );
+
+  adminCookie = `${SESSION}=${session}; ${BOUND}=${required(
+    cookieFrom(registered, BOUND),
+    "the administrator's bound cookie"
+  )}`;
 });
 
 const sessions = (cookie: string) =>
@@ -300,7 +318,7 @@ describe("device-bound sessions", () => {
       z
         .object({
           authenticated: z.boolean(),
-          deviceBindingRequired: z.boolean(),
+          deviceBinding: z.enum(["pending", "required"]).nullable(),
         })
         .parse(
           await (
@@ -312,62 +330,63 @@ describe("device-bound sessions", () => {
           ).json()
         );
 
-    it("keep a new session only once the browser binds it, and say why not", async () => {
+    it("sign in no one until the browser binds the session, and say why when it doesn't", async () => {
       await hooks.call("signIn.sessions", "device-bound");
 
-      const { session } = await signIn("required@example.test");
+      const { session, challenge } = await signIn("required@example.test");
+      const cookie = `${SESSION}=${session}`;
 
-      // The moment after sign-in, while the browser registers its key.
-      const fresh = await sessions(`${SESSION}=${session}`);
+      // Not even in the moment after sign-in, while the browser registers its key.
+      const fresh = await sessions(cookie);
 
-      expect(fresh.status).toBe(200);
+      expect(fresh.status).toBe(401);
       await fresh.body?.cancel();
-
-      await age(session);
-
-      const unbound = await sessions(`${SESSION}=${session}`);
-
-      expect(unbound.status).toBe(401);
-      await unbound.body?.cancel();
-      expect(await bootstrapOf(`${SESSION}=${session}`)).toEqual({
+      expect(await bootstrapOf(cookie)).toEqual({
         authenticated: false,
-        deviceBindingRequired: true,
+        deviceBinding: "pending",
       });
 
-      // Bound in time, it stays.
-      const bound = await signIn("bound-in-time@example.test");
-
+      // Bound, it signs in.
       const registered = await register(
-        bound.session,
-        await (await device()).proof(bound.challenge, true)
+        session,
+        await (await device()).proof(challenge, true)
       );
 
-      const boundCookie = required(
+      const bound = `${cookie}; ${BOUND}=${required(
         cookieFrom(registered, BOUND),
         "a bound cookie"
-      );
+      )}`;
 
-      await registered.body?.cancel();
-      await age(bound.session);
+      expect(await bootstrapOf(bound)).toEqual({
+        authenticated: true,
+        deviceBinding: null,
+      });
 
-      const kept = await sessions(
-        `${SESSION}=${bound.session}; ${BOUND}=${boundCookie}`
-      );
+      // Never bound, the sign-in screen says why.
+      const unbound = await signIn("unbound@example.test");
 
-      expect(kept.status).toBe(200);
-      await kept.body?.cancel();
+      await age(unbound.session);
+      expect(await bootstrapOf(`${SESSION}=${unbound.session}`)).toEqual({
+        authenticated: false,
+        deviceBinding: "required",
+      });
     });
 
     it("sign out sessions from before it that no browser bound", async () => {
       const { session } = await signIn("before@example.test");
+      const before = `${SESSION}=${session}`;
 
-      await age(session);
+      const signedIn = await sessions(before);
+
+      expect(signedIn.status).toBe(200);
+      await signedIn.body?.cancel();
+
       await hooks.call("signIn.sessions", "device-bound");
 
-      const before = await sessions(`${SESSION}=${session}`);
+      const after = await sessions(before);
 
-      expect(before.status).toBe(401);
-      await before.body?.cancel();
+      expect(after.status).toBe(401);
+      await after.body?.cancel();
     });
   });
 });

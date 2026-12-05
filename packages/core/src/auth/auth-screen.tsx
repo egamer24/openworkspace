@@ -9,7 +9,7 @@ import {
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { useAuth } from "./auth-context";
+import { DEVICE_BINDING_REQUIRED, useAuth } from "./auth-context";
 import {
   AuthAlert,
   AuthDemoOption,
@@ -76,11 +76,7 @@ function SignIn({
       />
       <div className="mt-7 space-y-3.5">
         {auth.deviceBindingRequired ? (
-          <AuthAlert>
-            This workspace keeps you signed in only where the browser binds the
-            session to the device, such as Chrome on a computer with a security
-            chip (TPM). Sign in from one of those.
-          </AuthAlert>
+          <AuthAlert>{DEVICE_BINDING_REQUIRED}</AuthAlert>
         ) : null}
         <Button
           className={authAction}

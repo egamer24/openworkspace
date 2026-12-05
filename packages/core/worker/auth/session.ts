@@ -40,8 +40,12 @@ import { endSessions } from "./session-records";
 
 const MAX_SESSIONS = 10;
 
-/** How long a new session that must be bound to the device has for the browser to bind it. */
-const DEVICE_BINDING_GRACE_MS = 60_000;
+/**
+ * How long sign-in waits for the browser to bind a new session to the
+ * device, under signIn.sessions "device-bound": Chrome registers its key
+ * right after the sign-in response.
+ */
+const DEVICE_BINDING_WAIT_MS = 15_000;
 
 // D1 owns the shorter renewable lease. The long browser cookie avoids rotating
 // a bearer from ordinary requests, so a slow response cannot restore an older
@@ -385,18 +389,17 @@ export async function lookupSession(
 
   const { authTime, expiresAt, sessionId, deviceKey, ...user } = row;
 
-  // signIn.sessions "device-bound": a session the browser didn't bind in
-  // the moment after sign-in (it registers right after the response) is not
-  // kept, nor one from before the setting; the sign-in screen says why.
-  if (
-    workspaceConfig().signIn.sessions === "device-bound" &&
-    !deviceKey &&
-    now.getTime() - authTime.getTime() > DEVICE_BINDING_GRACE_MS
-  ) {
+  // signIn.sessions "device-bound": a session no browser bound signs in
+  // no one. Just after sign-in it is waiting for the browser's key; after
+  // that, it never will be, and the sign-in screen says why.
+  if (workspaceConfig().signIn.sessions === "device-bound" && !deviceKey) {
     return {
       session: null,
       companions: companionResults,
-      deviceBindingRequired: true,
+      deviceBinding:
+        now.getTime() - authTime.getTime() <= DEVICE_BINDING_WAIT_MS
+          ? ("pending" as const)
+          : ("required" as const),
     };
   }
 

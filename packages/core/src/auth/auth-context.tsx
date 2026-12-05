@@ -60,7 +60,34 @@ async function authenticateWithPasskey(options: ServerRequestOptions) {
   });
 }
 
-type AuthState = Omit<Bootstrap, "ok" | "modules">;
+type AuthState = Omit<Bootstrap, "ok" | "modules" | "deviceBinding"> & {
+  /** Signed in, but this browser didn't bind the session to the device as the workspace requires. */
+  deviceBindingRequired: boolean;
+};
+
+export const DEVICE_BINDING_REQUIRED =
+  "This workspace keeps you signed in only where the browser binds the session to the device, such as Chrome on a computer with a security chip (TPM). Sign in from one of those.";
+
+/**
+ * Waits while the browser binds the new session to the device, where the
+ * workspace requires it; false when it didn't. The server stops waiting
+ * after a few seconds.
+ */
+async function deviceBindingSettled() {
+  for (;;) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one check after the other
+    const response = await api.api.bootstrap.$get({ query: {} });
+    // oxlint-disable-next-line eslint/no-await-in-loop -- this check's answer
+    const { deviceBinding } = await responseJson(response);
+
+    if (deviceBinding !== "pending") return deviceBinding !== "required";
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- waiting before the next check
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+  }
+}
 
 type ReauthenticationRequest =
   | { kind: "oidc"; requestId: string }
@@ -184,6 +211,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       return next;
     },
+    // Just signed in where sessions must be bound to the device: asks again
+    // until the browser has bound it (or the server says it won't be).
+    refetchInterval: (query) =>
+      query.state.data?.deviceBinding === "pending" ? 1000 : false,
   });
 
   const resolvedAccountId = state.data
@@ -326,6 +357,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
     }
 
+    // The app's sign-in continues with this session: once the browser has bound it.
+    if (!(await deviceBindingSettled())) {
+      throw new Error(DEVICE_BINDING_REQUIRED);
+    }
+
     return result.redirectTo;
   }
 
@@ -366,7 +402,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     needsBootstrap: state.data?.needsBootstrap ?? false,
     setupDomains: state.data?.setupDomains ?? [],
     authenticated: state.data?.authenticated ?? false,
-    deviceBindingRequired: state.data?.deviceBindingRequired ?? false,
+    deviceBindingRequired: state.data?.deviceBinding === "required",
     sessionVersion: state.data?.sessionVersion ?? null,
     user: state.data?.user ?? null,
     mockAuthEnabled: state.data?.mockAuthEnabled ?? false,
@@ -374,7 +410,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     workspaceName: state.data?.workspaceName ?? null,
     // A failed initial check is unknown authentication, not a signed-out session.
     // Keep cached identity on background errors; only a successful response can revoke it.
-    loading: state.isPending,
+    loading: state.isPending || state.data?.deviceBinding === "pending",
     error: state.data ? null : state.error,
     retry: async () => {
       await state.refetch();
