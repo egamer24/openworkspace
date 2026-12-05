@@ -36,6 +36,7 @@ import {
   SigningCertificate,
   VapidKeys,
   DeployKey,
+  SessionKey,
 } from "./keys.ts";
 import {
   migrationHistories,
@@ -428,6 +429,7 @@ const workspaceBindings = (
     const oidcKey = yield* OidcSigningKey("OidcSigningKey", {});
     const vapid = yield* VapidKeys("VapidKeys", {});
     const deploy = yield* DeployKey("DeployKey", {});
+    const sessionKey = yield* SessionKey("SessionKey", {});
 
     const saml = yield* SigningCertificate("SamlSigningCertificate", {
       commonName: new URL(origin).hostname,
@@ -588,6 +590,8 @@ const workspaceBindings = (
       VAPID_PRIVATE_KEY: vapid.privateKey,
       /** What the deploy proves itself with to apply the declarations below. */
       DEPLOY_KEY: deploy.key,
+      /** Signs device-bound sessions' challenges and short cookies. */
+      SESSION_KEY: sessionKey.key,
       /** Single sign-on apps declared in alchemy.run.ts, as JSON (shared/sso-declarations.ts). */
       SSO_APPS: ssoApps,
       /** Webhook endpoints declared in alchemy.run.ts, with their secrets, as JSON. */

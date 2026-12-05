@@ -29,7 +29,12 @@ import {
   SESSION_COOKIE,
   SESSION_TTL_MS,
 } from "./constants";
-import { boundCookie, dbscRegistrationHeader } from "./dbsc";
+import {
+  boundCookie,
+  dbscRegistrationHeader,
+  deviceChallenge,
+  hasBoundCookie,
+} from "./dbsc";
 import { AuthRequestError } from "./errors";
 import { endSessions } from "./session-records";
 
@@ -133,9 +138,6 @@ function insertSession(
     ipAddress: string | null;
     expiresAt: Date;
     createdAt: Date;
-    deviceRequired: boolean;
-    deviceChallenge: string;
-    deviceChallengeAt: Date;
   },
   condition?: SQL
 ) {
@@ -157,11 +159,6 @@ function insertSession(
       ${values.ipAddress},
       ${values.expiresAt.getTime()},
       ${values.createdAt.getTime()},
-      null,
-      ${values.deviceRequired ? 1 : 0},
-      ${values.deviceChallenge},
-      ${values.deviceChallengeAt.getTime()},
-      null,
       null
     where ${condition}
   `)
@@ -213,8 +210,6 @@ export async function establishSession(
   const token = randomToken();
   const tokenHash = await hashToken(token);
   const sessionId = createId("ses");
-  // What a browser with a device key signs to bind the session to it (dbsc.ts).
-  const deviceChallenge = randomToken();
 
   const atomicAction = atomicActionFactory?.({
     authenticatedAt,
@@ -236,9 +231,6 @@ export async function establishSession(
         ipAddress: cloudflareClientIp(c.req.raw),
         expiresAt: sessionExpiresAt(authenticatedAt),
         createdAt: authenticatedAt,
-        deviceRequired: workspaceConfig().signIn.sessions === "device-bound",
-        deviceChallenge,
-        deviceChallengeAt: authenticatedAt,
       },
       atomicAction?.precondition
     ),
@@ -291,9 +283,10 @@ export async function establishSession(
   );
 
   setCookie(c, cookie.name, token, cookie.options);
+  // What a browser with a device key signs to bind the session to it.
   c.header(
     "Secure-Session-Registration",
-    dbscRegistrationHeader(deviceChallenge)
+    dbscRegistrationHeader(await deviceChallenge(c.env, sessionId))
   );
 
   return { authenticatedAt };
@@ -358,9 +351,6 @@ export async function lookupSession(
       authTime: sessions.createdAt,
       expiresAt: sessions.expiresAt,
       deviceKey: sessions.deviceKey,
-      deviceRequired: sessions.deviceRequired,
-      boundTokenHash: sessions.boundTokenHash,
-      boundUntil: sessions.boundUntil,
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
@@ -393,22 +383,13 @@ export async function lookupSession(
 
   if (!row) return { session: null, companions: companionResults };
 
-  const {
-    authTime,
-    expiresAt,
-    sessionId,
-    deviceKey,
-    deviceRequired,
-    boundTokenHash,
-    boundUntil,
-    ...user
-  } = row;
+  const { authTime, expiresAt, sessionId, deviceKey, ...user } = row;
 
   // signIn.sessions "device-bound": a session the browser didn't bind in
   // the moment after sign-in (it registers right after the response) is not
-  // kept; the sign-in screen says why.
+  // kept, nor one from before the setting; the sign-in screen says why.
   if (
-    deviceRequired &&
+    workspaceConfig().signIn.sessions === "device-bound" &&
     !deviceKey &&
     now.getTime() - authTime.getTime() > DEVICE_BINDING_GRACE_MS
   ) {
@@ -420,17 +401,8 @@ export async function lookupSession(
   }
 
   // Bound to a device: its short cookie too, which only that device renews.
-  if (deviceKey) {
-    const bound = getCookie(c, boundCookie(c.req.raw, c.env).name);
-
-    if (
-      !bound ||
-      !boundUntil ||
-      boundUntil.getTime() <= now.getTime() ||
-      (await hashToken(bound)) !== boundTokenHash
-    ) {
-      return { session: null, companions: companionResults };
-    }
+  if (deviceKey && !(await hasBoundCookie(c, sessionId))) {
+    return { session: null, companions: companionResults };
   }
 
   if (expiresAt.getTime() <= now.getTime() + SESSION_TTL_MS / 2) {

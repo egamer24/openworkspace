@@ -213,11 +213,26 @@ describe("device-bound sessions", () => {
     expect(after.status).toBe(200);
     await after.body?.cancel();
 
-    // The old short cookie is gone with the renewal.
-    const old = await sessions(`${SESSION}=${session}; ${BOUND}=${bound}`);
+    // A short cookie of another session doesn't do for this one.
+    const other = await signIn("other@example.test");
 
-    expect(old.status).toBe(401);
-    await old.body?.cancel();
+    const otherBound = required(
+      cookieFrom(
+        await register(
+          other.session,
+          await (await device()).proof(other.challenge, true)
+        ),
+        BOUND
+      ),
+      "the other session's bound cookie"
+    );
+
+    const swapped = await sessions(
+      `${SESSION}=${session}; ${BOUND}=${otherBound}`
+    );
+
+    expect(swapped.status).toBe(401);
+    await swapped.body?.cancel();
 
     // Another key can't renew it, and that ends the browser's attempt (not a 403).
     const thief = await device();
@@ -244,15 +259,17 @@ describe("device-bound sessions", () => {
 
   it("refuse a registration signed for another challenge, or a second one", async () => {
     const { session, challenge } = await signIn("twice@example.test");
+    const other = await signIn("someone-else@example.test");
     const laptop = await device();
 
-    const wrong = await register(
-      session,
-      await laptop.proof("not-the-challenge", true)
-    );
+    for (const signed of ["not-the-challenge", other.challenge]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one refusal after the other
+      const wrong = await register(session, await laptop.proof(signed, true));
 
-    expect(wrong.status).toBe(400);
-    await wrong.body?.cancel();
+      expect(wrong.status).toBe(400);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- see above
+      await wrong.body?.cancel();
+    }
 
     const right = await register(session, await laptop.proof(challenge, true));
 
@@ -341,18 +358,16 @@ describe("device-bound sessions", () => {
       await kept.body?.cancel();
     });
 
-    it("leave sessions from before it as they were", async () => {
+    it("sign out sessions from before it that no browser bound", async () => {
       const { session } = await signIn("before@example.test");
 
+      await age(session);
       await hooks.call("signIn.sessions", "device-bound");
-      await env.DB.prepare(
-        "UPDATE sessions SET created_at = created_at - 120000"
-      ).run();
 
-      const still = await sessions(`${SESSION}=${session}`);
+      const before = await sessions(`${SESSION}=${session}`);
 
-      expect(still.status).toBe(200);
-      await still.body?.cancel();
+      expect(before.status).toBe(401);
+      await before.body?.cancel();
     });
   });
 });

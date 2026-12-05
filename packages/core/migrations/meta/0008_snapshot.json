@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "57509320-97d8-40af-b8c2-690d96d0f6a6",
+  "id": "a120683f-1677-4b7d-b1dc-a711b6b3536e",
   "prevId": "33f52b67-dbd0-450e-81c3-de51fd00fbd8",
   "tables": {
     "access_link_claims": {
@@ -3033,42 +3033,6 @@
         "device_key": {
           "name": "device_key",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "device_required": {
-          "name": "device_required",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
-        "device_challenge": {
-          "name": "device_challenge",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "device_challenge_at": {
-          "name": "device_challenge_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "bound_token_hash": {
-          "name": "bound_token_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "bound_until": {
-          "name": "bound_until",
-          "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

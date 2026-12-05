@@ -101,6 +101,19 @@ export type DeployKey = Resource<
  */
 export const DeployKey = Resource<DeployKey>("OpenWorkspace.DeployKey");
 
+/** A random secret, base64url. */
+export type SessionKey = Resource<
+  "OpenWorkspace.SessionKey",
+  Record<string, never>,
+  { key: Redacted.Redacted<string> }
+>;
+
+/**
+ * What signs a device-bound session's challenges and short cookie
+ * (worker/auth/dbsc.ts). Replacing it ends every device-bound session.
+ */
+export const SessionKey = Resource<SessionKey>("OpenWorkspace.SessionKey");
+
 async function signingCertificate(props: SigningCertificateProps) {
   const keys = await crypto.subtle.generateKey(RSA_SIGNING, true, [
     "sign",
@@ -194,7 +207,7 @@ async function vapidKeys() {
   return { publicKey: base64Url(point), privateKey: Redacted.make(jwk.d) };
 }
 
-function deployKey() {
+function randomSecret() {
   return Promise.resolve({
     key: Redacted.make(base64Url(crypto.getRandomValues(new Uint8Array(32)))),
   });
@@ -205,7 +218,12 @@ function deployKey() {
  * and there is nothing remote to read, delete, or list.
  */
 function mintedOnce<
-  R extends SigningCertificate | OidcSigningKey | VapidKeys | DeployKey,
+  R extends
+    | SigningCertificate
+    | OidcSigningKey
+    | VapidKeys
+    | DeployKey
+    | SessionKey,
 >(
   resource: ResourceClass<R>,
   mint: (props: R["Props"]) => Promise<R["Attributes"]>
@@ -231,5 +249,6 @@ export const keyProviders = () =>
     mintedOnce<SigningCertificate>(SigningCertificate, signingCertificate),
     mintedOnce<OidcSigningKey>(OidcSigningKey, oidcSigningKey),
     mintedOnce<VapidKeys>(VapidKeys, vapidKeys),
-    mintedOnce<DeployKey>(DeployKey, deployKey)
+    mintedOnce<DeployKey>(DeployKey, randomSecret),
+    mintedOnce<SessionKey>(SessionKey, randomSecret)
   );

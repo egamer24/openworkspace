@@ -216,7 +216,7 @@ export const workspaceConfigSchema = z
           .enum(["any", "device-bound"])
           .default("any")
           .describe(
-            'Which new sessions are kept: "device-bound" only those the browser binds to the device (Device Bound Session Credentials)'
+            'Which sessions are kept: "device-bound" only those the browser binds to the device (Device Bound Session Credentials)'
           ),
       })
       .strict()
