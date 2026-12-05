@@ -81,8 +81,7 @@ async function queueBackchannelLogouts(
 /** Sends one logout token to where the app listened. */
 export async function deliverBackchannelLogout(
   env: Env,
-  job: BackchannelLogout,
-  fetcher: typeof fetch = fetch
+  job: BackchannelLogout
 ) {
   const logoutToken = await signLogoutToken(env, {
     clientId: job.clientId,
@@ -92,7 +91,7 @@ export async function deliverBackchannelLogout(
   let response: Response;
 
   try {
-    response = await fetcher(job.uri, {
+    response = await fetch(job.uri, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ logout_token: logoutToken }),

@@ -52,7 +52,7 @@ export const hooks = {
   /**
    * The BIMI logo lookup against the Worker's mail bucket, with DNS from a
    * table; logos are fetched over the Worker's outgoing fetch (the test
-   * process answers), or never when `fetch` is false.
+   * process answers).
    */
   "mailbox.resolveBimi": async (
     { env },
@@ -61,19 +61,12 @@ export const hooks = {
       fromDomain: string;
       orgDomain: string;
       now?: number;
-      fetch?: boolean;
     }
   ) => {
     const { resolve, queries } = tableResolver(input.table);
 
     const result = await resolveBimi({
       resolve,
-      fetch:
-        input.fetch === false
-          ? Object.assign(() => Promise.reject(new Error("must not fetch")), {
-              preconnect: fetch.preconnect,
-            })
-          : fetch,
       bucket: env.MAIL_STORAGE,
       fromDomain: input.fromDomain,
       orgDomain: input.orgDomain,
@@ -88,7 +81,7 @@ export const hooks = {
     { env },
     input: Omit<
       Parameters<typeof collectSenderIntel>[0],
-      "bucket" | "resolver" | "fetch"
+      "bucket" | "resolver"
     > & { table: Record<string, string[]> }
   ) => {
     const { table, ...rest } = input;

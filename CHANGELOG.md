@@ -5,6 +5,16 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Fixed
+
+- SCIM provisioning works: every sync failed on its first request with
+  "Illegal invocation".
+- Senders' BIMI logos download again; each failed with "The logo could not be
+  downloaded".
+- The consent screen asks to "See your teams that can use this app".
+
 ## 0.7.0 — 2026-12-04
 
 ### Changed

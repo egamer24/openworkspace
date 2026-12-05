@@ -61,12 +61,10 @@ export function isAbortError(cause: unknown) {
 
 export function createDohResolver(
   options: {
-    fetch?: typeof fetch;
     signal?: AbortSignal;
     endpoint?: string;
   } = {}
 ) {
-  const fetcher = options.fetch ?? fetch;
   const endpoint = options.endpoint ?? DOH_ENDPOINT;
 
   return (async (name, type) => {
@@ -76,7 +74,7 @@ export function createDohResolver(
     url.searchParams.set("type", type);
 
     try {
-      const response = await fetcher(url, {
+      const response = await fetch(url, {
         headers: { accept: "application/dns-json" },
         signal: options.signal,
       });

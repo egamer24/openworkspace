@@ -129,7 +129,6 @@ type Lookup = { status: BimiStatus; reason: string | null; svg?: string };
 
 async function lookup(input: {
   resolve: DnsResolver;
-  fetch: typeof fetch;
   domain: string;
   signal?: AbortSignal;
 }) {
@@ -177,7 +176,7 @@ async function lookup(input: {
   }
 
   try {
-    const response = await input.fetch(url, {
+    const response = await fetch(url, {
       redirect: "manual",
       headers: { accept: "image/svg+xml" },
       signal: input.signal,
@@ -236,7 +235,6 @@ const CachedBimiMetadata = z.object({
 
 type BimiInput = {
   resolve: DnsResolver;
-  fetch?: typeof fetch;
   bucket: R2Bucket;
   fromDomain: string;
   orgDomain: string | null;
@@ -261,7 +259,6 @@ async function domainBimi(input: BimiInput, domain: string, now: number) {
 
   const result = await lookup({
     resolve: input.resolve,
-    fetch: input.fetch ?? fetch,
     domain,
     signal: input.signal,
   });

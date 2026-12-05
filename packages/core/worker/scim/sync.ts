@@ -84,7 +84,6 @@ export class ScimClient {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
-    private readonly fetcher: typeof fetch = fetch,
     private readonly budget = Number.POSITIVE_INFINITY,
     /** No request starts that could outlast this (the run's lease). */
     private readonly deadline = Number.POSITIVE_INFINITY
@@ -123,7 +122,7 @@ export class ScimClient {
     let response: Response;
 
     try {
-      response = await this.fetcher(`${scimBaseUrl(this.baseUrl)}${path}`, {
+      response = await fetch(`${scimBaseUrl(this.baseUrl)}${path}`, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -1011,11 +1010,7 @@ export async function requestScimSync(env: Env, connectionIds?: string[]) {
  * Runs one sync of a connection unless another is under way; that one runs
  * again when it finishes, because the request is newer than its start.
  */
-export async function syncScimConnection(
-  env: Env,
-  connectionId: string,
-  fetcher: typeof fetch = fetch
-) {
+export async function syncScimConnection(env: Env, connectionId: string) {
   const db = createDb(env.DB);
   const startedAt = new Date();
 
@@ -1048,7 +1043,6 @@ export async function syncScimConnection(
       new ScimClient(
         connection.baseUrl,
         connection.token,
-        fetcher,
         REQUESTS_PER_RUN,
         // Within the lease, so a slow server can't let a second run overlap.
         startedAt.getTime() + LEASE_MS - REQUEST_TIMEOUT_MS
@@ -1109,13 +1103,9 @@ export async function syncScimConnection(
 }
 
 /** Checks the URL and token by listing one user. */
-export async function testScimConnection(
-  baseUrl: string,
-  token: string,
-  fetcher: typeof fetch = fetch
-) {
+export async function testScimConnection(baseUrl: string, token: string) {
   try {
-    await new ScimClient(baseUrl, token, fetcher).list("/Users?count=1");
+    await new ScimClient(baseUrl, token).list("/Users?count=1");
 
     return { reachable: true as const, error: null };
   } catch (error) {

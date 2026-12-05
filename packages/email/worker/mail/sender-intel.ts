@@ -205,7 +205,6 @@ export async function collectSenderIntel(input: {
   workspaceDomains: readonly string[];
   dqsKey: string | null;
   bucket: R2Bucket;
-  fetch?: typeof fetch;
   resolver?: DnsResolver;
   cache?: IntelCache;
   budgetMs?: number;
@@ -214,8 +213,7 @@ export async function collectSenderIntel(input: {
   const now = input.now ?? Date.now();
   const signal = AbortSignal.timeout(input.budgetMs ?? SENDER_INTEL_BUDGET_MS);
 
-  const resolve =
-    input.resolver ?? createDohResolver({ fetch: input.fetch, signal });
+  const resolve = input.resolver ?? createDohResolver({ signal });
 
   const cache = input.cache ?? defaultIntelCache();
   const auth = input.authentication;
@@ -277,7 +275,6 @@ export async function collectSenderIntel(input: {
       ? withDeadline(
           resolveBimi({
             resolve,
-            fetch: input.fetch,
             bucket: input.bucket,
             fromDomain,
             orgDomain: organizationalDomain(fromDomain),

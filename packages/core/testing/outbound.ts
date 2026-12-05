@@ -17,7 +17,19 @@ export function routeOutboundFetch(
 ) {
   const fetchInternet = globalThis.fetch;
 
-  const routed = (...[input, init]: Parameters<typeof fetch>) => {
+  // A function, not an arrow, so it sees what it was called on: workerd's
+  // fetch throws when called as another object's method (`this.fetcher()`),
+  // and so does this one, or that would pass here and fail in production.
+  function routed(
+    this: typeof globalThis | undefined,
+    ...[input, init]: Parameters<typeof fetch>
+  ) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError(
+        "Illegal invocation: function called with incorrect `this` reference."
+      );
+    }
+
     const request = new Request(input, init);
     const answered = answer?.(request);
 
@@ -29,7 +41,7 @@ export function routeOutboundFetch(
     forwarded.headers.set(ORIGINAL_URL_HEADER, request.url);
 
     return fetchInternet(forwarded);
-  };
+  }
 
   // Whatever else the runtime's fetch has (Bun's `preconnect`) stays as it was.
   // oxlint-disable-next-line landmines/no-test-doubles -- this is the fake-network harness itself: workerd has no MSW, and Alchemy's local runtime offers no outbound service, so the test Worker's fetch is rerouted to the test process (internet.ts), which answers or passes it through

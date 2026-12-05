@@ -98,12 +98,15 @@ describe("BIMI", () => {
               `v=BIMI1; l=http://${domain}/logo.svg`,
             ],
           },
-          fetch: false,
           fromDomain: domain,
           orgDomain: domain,
         })
       ).result
     ).toMatchObject({ status: "invalid" });
+    // Refused before any download.
+    expect(
+      internet.requests.filter((request) => request.url.includes(domain))
+    ).toEqual([]);
 
     const { intel, queries } = await hooks.call<{
       intel: SenderIntel;
