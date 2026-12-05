@@ -243,6 +243,9 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
     }
 
     const [existing] = found;
+    // What it added before is in this record only if it is the same one.
+    const same = existing !== undefined && existing.id === output?.recordId;
+    const before = same ? output?.appended : undefined;
 
     const content = mergeTags({
       existing: existing?.text ?? null,
@@ -250,7 +253,7 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       set: news.set,
       defaults: news.defaults,
       append: news.append,
-      retract: output?.appended,
+      retract: before,
     });
 
     const body = {
@@ -278,9 +281,7 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
       recordId: String(record.id),
       content,
       // A record it made, now or before, and not one put in its place since.
-      created: existing
-        ? output?.created === true && existing.id === output.recordId
-        : true,
+      created: existing ? same && output?.created === true : true,
       appended: Object.fromEntries(
         Object.entries(news.append ?? {}).map(([tag, values]) => {
           const had = new Set(
@@ -289,12 +290,12 @@ const tagRecordProvider = Provider.succeed(TagRecord, {
             )
           );
 
-          const before = new Set(output?.appended[tag]);
+          const added = new Set(before?.[tag]);
 
           return [
             tag,
             values.filter(
-              (value) => before.has(value) || !had.has(value.toLowerCase())
+              (value) => added.has(value) || !had.has(value.toLowerCase())
             ),
           ];
         })

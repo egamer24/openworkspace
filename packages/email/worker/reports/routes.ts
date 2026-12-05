@@ -7,7 +7,7 @@ import {
 } from "@open-workspace/core/module";
 import type { AppEnv } from "@open-workspace/core/module";
 import { WORKSPACE_SCOPE } from "@open-workspace/core/shared";
-import { and, desc, eq, gte, lt } from "drizzle-orm";
+import { and, count, desc, eq, gte, lt, sum } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -51,16 +51,29 @@ const dmarcDetails = z.object({
 
 type Report = typeof deliveryReports.$inferSelect;
 
+/** A domain's reports of a kind over the window, all of them, counted in D1. */
+type Totals = Map<string, { reports: number; passed: number; failed: number }>;
+
+/** The senders shown for a domain: the most a page lists. */
+const MAX_SHOWN_SOURCES = 100;
+
+/** What every summary of a domain says: its totals, and how many reports its details come from. */
+function domainTotals(totals: Totals, domain: string, own: Report[]) {
+  return {
+    ...(totals.get(domain) ?? { reports: 0, passed: 0, failed: 0 }),
+    /** Fewer than `reports` when only the newest were read for details. */
+    detailed: own.length,
+  };
+}
+
 /** Per domain: TLS sessions to it, and each failure with who saw it when. */
-function tlsSummary(reports: Report[]) {
+function tlsSummary(reports: Report[], totals: Totals) {
   return workspaceDomains().map((domain) => {
     const own = reports.filter((report) => report.domain === domain);
 
     return {
       domain,
-      reports: own.length,
-      passed: own.reduce((sum, report) => sum + report.passed, 0),
-      failed: own.reduce((sum, report) => sum + report.failed, 0),
+      ...domainTotals(totals, domain, own),
       failures: tlsFailures(own),
     };
   });
@@ -121,7 +134,7 @@ function tlsFailures(reports: Report[]) {
 }
 
 /** Per domain: mail sent as it, by sending IP, failing ones first. */
-function dmarcSummary(reports: Report[]) {
+function dmarcSummary(reports: Report[], totals: Totals) {
   return workspaceDomains().map((domain) => {
     const own = reports.filter((report) => report.domain === domain);
 
@@ -164,15 +177,19 @@ function dmarcSummary(reports: Report[]) {
 
     return {
       domain,
-      reports: own.length,
+      ...domainTotals(totals, domain, own),
+      // As the newest report gives it, and who sent that: anyone who passes
+      // DMARC can send one.
       policy: latest
-        ? dmarcDetails.parse(JSON.parse(latest.details)).policy
+        ? {
+            value: dmarcDetails.parse(JSON.parse(latest.details)).policy,
+            reporter: latest.reporterDomain,
+          }
         : null,
-      passed: own.reduce((sum, report) => sum + report.passed, 0),
-      failed: own.reduce((sum, report) => sum + report.failed, 0),
       sources: [...sources.values()]
         .map((source) => ({ ...source, reporters: [...source.reporters] }))
-        .toSorted((a, b) => b.failed - a.failed || b.messages - a.messages),
+        .toSorted((a, b) => b.failed - a.failed || b.messages - a.messages)
+        .slice(0, MAX_SHOWN_SOURCES),
     };
   });
 }
@@ -200,13 +217,35 @@ export const deliveryReportRoutes = new Hono<AppEnv>()
         .orderBy(desc(deliveryReports.endsAt))
         .limit(MAX_REPORTS);
 
+    const totals = await db
+      .select({
+        kind: deliveryReports.kind,
+        domain: deliveryReports.domain,
+        reports: count(),
+        passed: sum(deliveryReports.passed).mapWith(Number),
+        failed: sum(deliveryReports.failed).mapWith(Number),
+      })
+      .from(deliveryReports)
+      .where(gte(deliveryReports.endsAt, since))
+      .groupBy(deliveryReports.kind, deliveryReports.domain);
+
+    const totalsOf = (kind: Report["kind"]) =>
+      new Map(
+        totals
+          .filter((row) => row.kind === kind)
+          .map(({ domain, reports, passed, failed }) => [
+            domain,
+            { reports, passed, failed },
+          ])
+      ) satisfies Totals;
+
     const [tls, dmarc] = await Promise.all([ofKind("tls"), ofKind("dmarc")]);
 
     return c.json({
       ok: true as const,
       days: SHOWN_DAYS,
-      tls: tlsSummary(tls),
-      dmarc: dmarcSummary(dmarc),
+      tls: tlsSummary(tls, totalsOf("tls")),
+      dmarc: dmarcSummary(dmarc, totalsOf("dmarc")),
     });
   });
 

@@ -5,7 +5,7 @@ import {
   normalizeEmail,
   workspaceDomains,
 } from "@open-workspace/core/module";
-import { and, count, countDistinct, eq, gte, sql } from "drizzle-orm";
+import { and, countDistinct, eq, gte, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { deliveryReports, mailboxes } from "../db/schema";
@@ -100,10 +100,11 @@ const MAX_TLS_FAILURES = 100;
 const MAX_DMARC_SOURCES = 50;
 
 /**
- * Reports of a kind read in a day from one sender, and from all together:
- * a workspace's domains get one a day from each receiver that reports.
- * Anyone who passes DMARC for some domain can mail reports, so one sender
- * can't use up the day's, and past both they are dropped.
+ * Reports of a kind read in a day from one sender, and from new senders
+ * together: a workspace's domains get one a day from each receiver that
+ * reports. Anyone who passes DMARC for some domain can mail reports, so
+ * one sender can't use up the day's, and senders seen on an earlier day
+ * (Google, Microsoft) aren't held back by new ones.
  */
 const MAX_SENDER_REPORTS_A_DAY_PER_DOMAIN = 20;
 const MAX_REPORTS_A_DAY = 1000;
@@ -270,21 +271,37 @@ export async function receiveReport(
     gte(deliveryReports.receivedAt, new Date(Date.now() - DAY_MS))
   );
 
+  // A sender, by organizational domain: its subdomains share its allowance.
+  const fromSender = sql`(${deliveryReports.reporterDomain} = ${sender} or ${deliveryReports.reporterDomain} like ${`%.${sender}`})`;
+  const reportKey = sql`${deliveryReports.reporterDomain} || ' ' || ${deliveryReports.reportId}`;
+
   const [read] = await db
     .select({
-      all: count(),
-      // By organizational domain: a sender's subdomains share its allowance.
-      sender: countDistinct(
-        sql`case when ${deliveryReports.reporterDomain} = ${sender} or ${deliveryReports.reporterDomain} like ${`%.${sender}`} then ${deliveryReports.reportId} end`
-      ),
+      all: countDistinct(reportKey),
+      sender: countDistinct(sql`case when ${fromSender} then ${reportKey} end`),
     })
     .from(deliveryReports)
     .where(today);
 
+  const overShared =
+    (read?.all ?? 0) >= MAX_REPORTS_A_DAY &&
+    !(await db
+      .select({ id: deliveryReports.id })
+      .from(deliveryReports)
+      .where(
+        and(
+          eq(deliveryReports.kind, kind),
+          lt(deliveryReports.receivedAt, new Date(Date.now() - DAY_MS)),
+          fromSender
+        )
+      )
+      .limit(1)
+      .get());
+
   if (
     (read?.sender ?? 0) >=
       MAX_SENDER_REPORTS_A_DAY_PER_DOMAIN * workspaceDomains().length ||
-    (read?.all ?? 0) >= MAX_REPORTS_A_DAY
+    overShared
   ) {
     console.warn(
       `Too many ${kind} reports today; dropped one from ${reporterDomain}`
@@ -301,7 +318,12 @@ export async function receiveReport(
   const base = { reporterDomain, receivedAt: new Date() };
   const rows: Row[] = [];
 
+  // Expanded bytes read so far: many small attachments can't add up to more.
+  let expanded = 0;
+
   for (const attachment of parsed.attachments) {
+    if (expanded > MAX_REPORT_MESSAGE_BYTES) break;
+
     if (!mayHold(kind, attachment.mimeType, attachment.filename)) continue;
 
     // postal-mime gives attachments as ArrayBuffers unless asked otherwise.
@@ -313,6 +335,8 @@ export async function receiveReport(
     const bytes = await reportBytes(new Uint8Array(content.data));
 
     if (!bytes) continue;
+    expanded += bytes.byteLength;
+
     rows.push(
       ...(kind === "tls"
         ? tlsRows(new TextDecoder().decode(bytes), base)

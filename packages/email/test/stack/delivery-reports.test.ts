@@ -81,7 +81,7 @@ const summary = z.object({
     z.object({
       domain: z.string(),
       reports: z.number(),
-      policy: z.string().nullable(),
+      policy: z.object({ value: z.string(), reporter: z.string() }).nullable(),
       passed: z.number(),
       failed: z.number(),
       sources: z.array(
@@ -215,7 +215,7 @@ describe("delivery reports", () => {
     expect(dmarc.find((domain) => domain.domain === "secondary.test")).toEqual({
       domain: "secondary.test",
       reports: 2,
-      policy: "reject",
+      policy: expect.objectContaining({ value: "reject" }),
       passed: 80,
       failed: 6,
       sources: [

@@ -11,14 +11,17 @@ export type DmarcPolicy = "none" | "quarantine" | "reject";
 /**
  * A report destination as `rua` takes it: an address (`mailto:` or not),
  * or for TLS reports an `https:` URL; DMARC has only `mailto:`. Anything
- * else, or what would split the record (`,` `;` spaces), stops the deploy.
+ * else, or what would split the record (`,` `;` `"` `\\` spaces), stops the
+ * deploy.
  */
 function reportUri(destination: string, https: boolean) {
   const address = destination.replace(/^mailto:/iu, "");
 
-  if (/^[^\s@,;:/]+@[^\s@,;:/]+$/u.test(address)) return `mailto:${address}`;
+  if (/^[^\s@,;:/"\\]+@[^\s@,;:/"\\]+$/u.test(address)) {
+    return `mailto:${address}`;
+  }
 
-  if (https && /^https:\/\/[^\s,;]+$/iu.test(destination)) {
+  if (https && /^https:\/\/[^\s,;"\\]+$/iu.test(destination)) {
     return `https://${destination.slice("https://".length)}`;
   }
 

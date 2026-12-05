@@ -38,6 +38,7 @@ function TlsReports({
   domains: {
     domain: string;
     reports: number;
+    detailed: number;
     passed: number;
     failed: number;
     failures: {
@@ -71,6 +72,7 @@ function TlsReports({
               <p className="text-muted-foreground mb-2 text-sm">
                 {share(domain.passed, domain.passed + domain.failed)}{" "}
                 connections used TLS.
+                <Partial domain={domain} />
               </p>
               {domain.failures.length ? (
                 <ul aria-label="TLS failures" className={listClass}>
@@ -104,13 +106,33 @@ function TlsReports({
   );
 }
 
+/** Says the list below comes from only the newest of a domain's reports, when it does. */
+function Partial({
+  domain,
+}: {
+  domain: { reports: number; detailed: number };
+}) {
+  if (domain.detailed >= domain.reports) return null;
+
+  return (
+    <>
+      {" "}
+      The list comes from the newest {numberFormat.format(
+        domain.detailed
+      )} of{" "}
+      {numberFormat.format(domain.reports)} reports.
+    </>
+  );
+}
+
 function DmarcReports({
   domains,
 }: {
   domains: {
     domain: string;
     reports: number;
-    policy: string | null;
+    detailed: number;
+    policy: { value: string; reporter: string } | null;
     passed: number;
     failed: number;
     sources: {
@@ -145,9 +167,12 @@ function DmarcReports({
               <p className="text-muted-foreground mb-2 text-sm">
                 {share(domain.passed, domain.passed + domain.failed)} messages
                 sent as {domain.domain} passed DMARC
-                {domain.policy ? ` (policy: ${domain.policy})` : ""}. Senders
-                that fail are either services you haven't set up for your
-                domain, or someone else sending as you.
+                {domain.policy
+                  ? ` (policy: ${domain.policy.value}, as ${domain.policy.reporter} last saw it)`
+                  : ""}
+                . Senders that fail are either services you haven't set up for
+                your domain, or someone else sending as you.
+                <Partial domain={domain} />
               </p>
               <ul aria-label="Senders" className={listClass}>
                 {domain.sources.map((source) => (
