@@ -129,7 +129,7 @@ const revocation = {
  */
 function redeploy(
   { env }: HookContext,
-  name: "SSO_APPS" | "DECLARED_WEBHOOKS",
+  name: "SSO_APPS" | "DECLARED_WEBHOOKS" | "DECLARED_TEAMS",
   json: string
 ) {
   for (const target of [env, workerEnv]) target[name] = json;
@@ -142,6 +142,9 @@ const sso = {
   /** Declares these SSO apps (JSON) as alchemy.run.ts would; the deploy applies them. */
   "sso.declareApps": (context, json: string) =>
     redeploy(context, "SSO_APPS", json),
+  /** Declares these teams (JSON); the deploy applies them. */
+  "sso.declareTeams": (context, json: string) =>
+    redeploy(context, "DECLARED_TEAMS", json),
   /** Declares these webhook endpoints (JSON); the deploy applies them. */
   "sso.declareWebhooks": (context, json: string) =>
     redeploy(context, "DECLARED_WEBHOOKS", json),

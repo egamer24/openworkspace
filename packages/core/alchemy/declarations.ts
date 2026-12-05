@@ -8,6 +8,7 @@ export type WorkspaceDeclarationsInput = {
   url: string | undefined;
   key: Redacted.Redacted<string>;
   /** What the Worker applies; here so a change of them runs this again. */
+  teams: Redacted.Redacted<string>;
   apps: Redacted.Redacted<string>;
   webhooks: Redacted.Redacted<string>;
 };
@@ -17,7 +18,11 @@ const outcome = z.object({
   problems: z.array(z.string()),
 });
 
-const answer = z.object({ apps: outcome, webhooks: outcome });
+const answer = z.object({
+  teams: outcome,
+  apps: outcome,
+  webhooks: outcome,
+});
 
 /** A Worker just deployed (or its domain just attached) may not answer at once. */
 const ATTEMPTS = 12;
@@ -77,7 +82,7 @@ async function applyDeclarations(input: WorkspaceDeclarationsInput) {
 }
 
 /**
- * Applies the SSO apps and webhooks alchemy.run.ts declares, once the
+ * Applies the teams, SSO apps and webhooks alchemy.run.ts declares, once the
  * Worker that holds them is live, as migrations run once the database
  * exists. The Worker does the work (it signs back-channel logouts and
  * queues SCIM syncs); this asks it to, with the deploy's key, and fails the
@@ -96,6 +101,7 @@ export const WorkspaceDeclarations = Action(
       });
 
       const problems = [
+        ...result.teams.problems.map((problem) => `Team ${problem}`),
         ...result.apps.problems.map((problem) => `SSO app ${problem}`),
         ...result.webhooks.problems.map((problem) => `Webhook ${problem}`),
       ];
@@ -115,7 +121,7 @@ export const WorkspaceDeclarations = Action(
         result.webhooks.status === "waiting"
       ) {
         yield* Effect.logInfo(
-          "SSO apps and webhooks apply once the first administrator signs up"
+          "Teams, SSO apps and webhooks apply once the first administrator signs up"
         );
       }
 

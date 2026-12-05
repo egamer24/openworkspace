@@ -20,6 +20,9 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 - The deploy applies SSO apps and webhooks declared in alchemy.run.ts once
   the Worker is live, instead of the Worker on a later request. A team an
   app names that doesn't exist fails the deploy and names it.
+- Teams can be declared in alchemy.run.ts with `Team`: their name, handle
+  and description, read-only in the admin UI. People are put on them in the
+  workspace. A team with the handle that exists is taken over.
 
 ## 0.7.0 — 2026-12-04
 

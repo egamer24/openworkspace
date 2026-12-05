@@ -44,6 +44,7 @@ import {
 } from "./migrations.ts";
 import { workspaceOrigin } from "./origin.ts";
 import { ssoProviders, workspaceEndpoints } from "./sso.ts";
+import { teamProviders } from "./teams.ts";
 import { webhookProviders } from "./webhooks.ts";
 
 export type { WorkspaceModuleClient } from "./client.ts";
@@ -55,6 +56,8 @@ export type { WorkspaceConfig } from "../worker/config/schema.ts";
 export * from "./keys.ts";
 
 export * from "./sso.ts";
+
+export * from "./teams.ts";
 
 export * from "./webhooks.ts";
 
@@ -187,6 +190,12 @@ export type OpenWorkspaceProps = {
   /** Webhook endpoints (`Webhook` resources); read-only in the admin UI. */
   webhooks?: DeclaredResource[];
   /**
+   * Teams (`Team` resources): their name, handle and description, which
+   * are read-only in the admin UI; people are put on them there. Applied
+   * before `apps`, so an app's `access` may name them.
+   */
+  teams?: DeclaredResource[];
+  /**
    * The contact push services see for the workspace's push notifications,
    * `mailto:` or `https:`; the app's URL when left out.
    */
@@ -298,7 +307,8 @@ export const providers = () =>
     Cloudflare.providers(),
     keyProviders(),
     ssoProviders(),
-    webhookProviders()
+    webhookProviders(),
+    teamProviders()
   );
 
 /** The Rate Limiting bindings, from their one declaration (worker/lib/rate-limit-bindings.ts). */
@@ -369,6 +379,7 @@ const workspaceBindings = (
     | "backups"
     | "pushContact"
     | "ai"
+    | "teams"
   >,
   origin: string,
   modules: WorkspaceModuleInfra[]
@@ -418,6 +429,7 @@ const workspaceBindings = (
     // Secret bindings: the declarations carry SCIM tokens and signing secrets.
     const ssoApps = secretList(props.apps ?? []);
     const declaredWebhooks = secretList(props.webhooks ?? []);
+    const declaredTeams = secretList(props.teams ?? []);
 
     const moduleEnv: Cloudflare.WorkerBindingProps = {};
     // Which module declared each binding, so a second one fails the deploy.
@@ -573,6 +585,8 @@ const workspaceBindings = (
       SSO_APPS: ssoApps,
       /** Webhook endpoints declared in alchemy.run.ts, with their secrets, as JSON. */
       DECLARED_WEBHOOKS: declaredWebhooks,
+      /** Teams declared in alchemy.run.ts, as JSON (shared/team-declarations.ts). */
+      DECLARED_TEAMS: declaredTeams,
       /**
        * The deployed name of each queue the Worker consumes, by role (core's
        * and the modules'), as JSON. A batch is dispatched by the name it came from.
@@ -856,6 +870,7 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
     yield* WorkspaceDeclarations({
       url: worker.url,
       key: env.DEPLOY_KEY,
+      teams: env.DECLARED_TEAMS,
       apps: env.SSO_APPS,
       webhooks: env.DECLARED_WEBHOOKS,
     });

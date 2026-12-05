@@ -14,6 +14,7 @@ import { Controller, useController, useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { PlaceholderFrame } from "../components/ui/delayed-fallback";
 import { FieldError } from "../components/ui/field";
@@ -112,8 +113,13 @@ export function TeamsManager({
                 <UsersRound className="size-4" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-semibold">
-                  {team.name}
+                <span className="flex items-center gap-2">
+                  <span className="truncate text-sm font-semibold">
+                    {team.name}
+                  </span>
+                  {team.managedBy === "deployment" ? (
+                    <Badge variant="info">Managed by deployment</Badge>
+                  ) : null}
                 </span>
                 <span className="text-muted-foreground block truncate text-xs">
                   {team.description || `@${team.slug}`}
@@ -208,6 +214,8 @@ function TeamEditor({
   onCreated: (id: string) => void;
   onDeleted: () => Promise<void>;
 }) {
+  const declared = team?.managedBy === "deployment";
+
   // Starts from the team as loaded; a save sends only what this admin
   // changed, so another admin's change meanwhile is kept.
   const {
@@ -343,12 +351,20 @@ function TeamEditor({
           </h2>
         </div>
         <AdminPanelBody className="space-y-5">
+          {declared ? (
+            <p className="bg-info/10 ring-info/25 rounded-lg px-4 py-3 text-xs leading-5 ring-1">
+              This team is declared in the deployment (alchemy.run.ts): change
+              its name, handle and description there and deploy again. Its
+              members are managed here.
+            </p>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="team-name">Name</Label>
               <Input
                 id="team-name"
                 placeholder="Design"
+                readOnly={declared}
                 required
                 {...register("name", {
                   onChange: (event: ChangeEvent<HTMLInputElement>) => {
@@ -370,6 +386,7 @@ function TeamEditor({
                     {...field}
                     id="team-slug"
                     className="font-mono"
+                    readOnly={declared}
                     onChange={(event) => {
                       setSlugEdited(true);
                       field.onChange(event.target.value.toLowerCase());
@@ -390,6 +407,7 @@ function TeamEditor({
             <Textarea
               id="team-description"
               placeholder="What this team does"
+              readOnly={declared}
               {...register("description")}
             />
             <FieldError errors={[errors.description]} />
@@ -411,6 +429,7 @@ function TeamEditor({
               </span>
               <Switch
                 checked={everyone.value}
+                disabled={declared}
                 onCheckedChange={(checked) => everyone.onChange(checked)}
               />
             </label>
@@ -431,8 +450,10 @@ function TeamEditor({
           </fieldset>
         </AdminPanelBody>
       </form>
-      <AdminPanelFooter className={team ? "justify-between" : undefined}>
-        {team && (
+      <AdminPanelFooter
+        className={team && !declared ? "justify-between" : undefined}
+      >
+        {team && !declared && (
           <div className="flex min-w-0 items-center gap-3">
             <Button
               type="button"

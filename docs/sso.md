@@ -94,19 +94,27 @@ them read-only.
 `{ teams: ["engineering"] }`. To send values to the app, map teams to values:
 `{ teams: { devs: "developer", everyone: "view_only" } }`.
 
-Create the teams in the workspace first: a team that doesn't exist fails the
-deploy and names it. On a new workspace, the apps apply when the first
-administrator signs up.
+Declare the teams with `Team`, or create them in the workspace first: a team
+that doesn't exist fails the deploy and names it. A declared team's name,
+handle and description are read-only in the admin UI; you put people on it
+there. If a team with the handle already exists, the deploy takes it over.
+Taken out of the code, a team stays as an ordinary one. On a new workspace,
+teams and apps apply when the first administrator signs up.
 
 ```ts
 import * as Config from "effect/Config";
 
 Effect.gen(function* () {
+  const engineering = yield* Team("Engineering", {
+    name: "Engineering",
+    slug: "engineering",
+  });
+  const sre = yield* Team("Sre", { name: "SRE", slug: "sre" });
   const grafana = yield* OidcClient("Grafana", {
     name: "Grafana",
     redirectUris: ["https://grafana.acme.com/login/generic_oauth"],
     scopes: ["openid", "profile", "email", "groups"],
-    access: { teams: { engineering: "Editor", sre: "Admin" } },
+    access: { teams: { [engineering.slug]: "Editor", [sre.slug]: "Admin" } },
     // Optional SCIM. The token is read from .env when you deploy.
     provisioning: {
       baseUrl: "https://grafana.acme.com/api/scim/v2",
@@ -117,6 +125,7 @@ Effect.gen(function* () {
     hostname: "mail.acme.com",
     domains: ["acme.com"],
     modules: [Email()],
+    teams: [engineering, sre],
     apps: [grafana],
   });
   return { issuer: workspace.oidc.issuer };

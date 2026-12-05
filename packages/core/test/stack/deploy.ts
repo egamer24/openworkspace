@@ -9,7 +9,11 @@ const outcome = z.object({
   problems: z.array(z.string()),
 });
 
-const answer = z.object({ apps: outcome, webhooks: outcome });
+const answer = z.object({
+  teams: outcome,
+  apps: outcome,
+  webhooks: outcome,
+});
 
 /**
  * What a deploy does once the Worker is live (alchemy/declarations.ts):

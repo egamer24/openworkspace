@@ -277,6 +277,9 @@ export function createTeam(
   );
 }
 
+const DECLARED_TEAM_MESSAGE =
+  "This team is declared in alchemy.run.ts; change or remove it there and deploy";
+
 export const teamAdminRoutes = new Hono<AppEnv>()
   .post(
     "/teams",
@@ -326,12 +329,32 @@ export const teamAdminRoutes = new Hono<AppEnv>()
     }
 
     const [team] = await db
-      .select({ slug: teams.slug, everyone: teams.everyone, name: teams.name })
+      .select({
+        slug: teams.slug,
+        everyone: teams.everyone,
+        name: teams.name,
+        description: teams.description,
+        managedBy: teams.managedBy,
+      })
       .from(teams)
       .where(eq(teams.id, teamId))
       .limit(1);
 
     if (!team) return apiError(c, 404, "NOT_FOUND", "Team not found");
+
+    // A declared team's name, handle and description are alchemy.run.ts's;
+    // its people are this workspace's. A field sent unchanged is no change.
+    if (
+      team.managedBy &&
+      ((input.name !== undefined && input.name !== team.name) ||
+        (input.slug !== undefined && input.slug !== team.slug) ||
+        (input.description !== undefined &&
+          input.description !== team.description) ||
+        (input.everyone !== undefined && input.everyone !== team.everyone))
+    ) {
+      return apiError(c, 409, "CONFLICT", DECLARED_TEAM_MESSAGE);
+    }
+
     const everyone = input.everyone ?? team.everyone;
 
     // A team for everyone keeps no member rows: becoming one takes
@@ -483,12 +506,20 @@ export const teamAdminRoutes = new Hono<AppEnv>()
     const teamId = c.req.param("id");
 
     const [team] = await db
-      .select({ id: teams.id, everyone: teams.everyone })
+      .select({
+        id: teams.id,
+        everyone: teams.everyone,
+        managedBy: teams.managedBy,
+      })
       .from(teams)
       .where(eq(teams.id, teamId))
       .limit(1);
 
     if (!team) return apiError(c, 404, "NOT_FOUND", "Team not found");
+
+    if (team.managedBy) {
+      return apiError(c, 409, "CONFLICT", DECLARED_TEAM_MESSAGE);
+    }
 
     const refusal = await membershipRefusal(
       c,

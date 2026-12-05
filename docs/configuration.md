@@ -53,6 +53,7 @@ export default Alchemy.Stack(
 | `modules`     | The apps in the workspace, such as `Email()`.                                                                                                                    |
 | `apps`        | Single sign-on apps declared in code. See [Single sign-on](sso.md#declare-apps-in-code).                                                                         |
 | `webhooks`    | Webhook endpoints declared in code. See [Webhooks](webhooks.md#declare-endpoints-in-code).                                                                       |
+| `teams`       | Teams declared in code; you put people on them in the workspace. See [SSO](sso.md#declare-apps-in-code).                                                         |
 | `pushContact` | A `mailto:` or `https:` contact shown to push notification services instead of the app's URL.                                                                    |
 | `env`         | Extra Worker bindings or variables.                                                                                                                              |
 | `mockAuth`    | Local development and tests only: a demo sign-in that works only on `localhost`.                                                                                 |

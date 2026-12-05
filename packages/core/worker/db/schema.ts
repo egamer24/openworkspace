@@ -464,6 +464,8 @@ export const teams = sqliteTable(
     description: text("description"),
     /** Everyone active in the workspace belongs; team_members is ignored. */
     everyone: integer("everyone", { mode: "boolean" }).notNull().default(false),
+    /** Declared in alchemy.run.ts: its name, handle and description change there; its members here. */
+    managedBy: text("managed_by", { enum: ["deployment"] }),
     createdByUserId: text("created_by_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
