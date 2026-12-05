@@ -29,6 +29,7 @@ import { forwardDestinationRoutes } from "./mail/forward-destinations";
 import { mailImportRoutes } from "./mail/import-routes";
 import { mailboxResource } from "./mail/mailbox-resource";
 import { emailMcpEvents } from "./mail/mcp-events";
+import { mtaStsRoutes } from "./mail/mta-sts";
 import { consumeOfficePreviews } from "./mail/office-preview-queue";
 import {
   consumePushNotifications,
@@ -56,6 +57,7 @@ export const mailAccountApi = new Hono<AppEnv>()
 
 const mailPublicRoutes = new Hono<AppEnv>()
   .route("/", jmapRoutes)
+  .route("/", mtaStsRoutes)
   .route("/api/downloads", mailDownloadRoutes)
   .route("/api/demo", demoRoutes)
   .route("/api/notifications", notificationPreferenceRoutes);

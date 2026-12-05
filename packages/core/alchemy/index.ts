@@ -133,6 +133,17 @@ export type WorkspaceModuleInfra = {
    * allows few (`MAX_CRON_TRIGGERS`).
    */
   crons?: string[];
+  /**
+   * What of the workspace's domains (`config.domains`) the module serves:
+   * `hostnames` attach to the Worker as custom domains, e.g.
+   * `mta-sts.<domain>`; `paths` route one path of each domain to it, e.g.
+   * `/.well-known/jmap`, the site there untouched (the domain must be
+   * proxied by Cloudflare). Only on a deploy: `alchemy dev` has no domains.
+   */
+  onDomains?: (config: WorkspaceConfig) => {
+    hostnames?: string[];
+    paths?: string[];
+  };
   /** Runs once the Worker exists: mail routing and so on. */
   afterWorker?: (input: {
     /** The deployed script's name, as Alchemy's resource output. */
@@ -872,14 +883,32 @@ const deployWorkspace = (props: OpenWorkspaceProps) =>
       env: { ...env, ...moduleEnv, ...secrets, ...props.env },
     };
 
-    // The custom domain; the local runtime has none and serves `dev` instead.
-    if (!dev) workerProps.domain = new URL(origin).hostname;
+    // The custom domain, and what of the workspace's domains it serves;
+    // the local runtime has none and serves `dev` instead.
+    if (!dev) {
+      const { hostname } = new URL(origin);
 
-    // WebFinger on each domain: only its path, the site there untouched.
-    if (!dev && props.webfinger) {
-      workerProps.routes = config.domains
-        .filter((domain) => domain !== new URL(origin).hostname)
-        .map((domain) => ({ pattern: `${domain}/.well-known/webfinger*` }));
+      const served = [
+        { paths: props.webfinger ? ["/.well-known/webfinger"] : [] },
+        ...modules.map((module) => module.onDomains?.(config) ?? {}),
+      ];
+
+      const aliases = served.flatMap((part) => part.hostnames ?? []);
+
+      workerProps.domain = aliases.length
+        ? { name: hostname, aliases }
+        : hostname;
+
+      // One path of each domain, the site there untouched.
+      const routes = config.domains
+        .filter((domain) => domain !== hostname)
+        .flatMap((domain) =>
+          served.flatMap((part) =>
+            (part.paths ?? []).map((path) => ({ pattern: `${domain}${path}*` }))
+          )
+        );
+
+      if (routes.length) workerProps.routes = routes;
     }
 
     if (props.dev) workerProps.dev = { ...props.dev, strictPort: true };

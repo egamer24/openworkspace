@@ -67,7 +67,24 @@ export type EmailInfraProps = {
    * (worker/mail/archive.ts, docs/configuration.md). Off by default.
    */
   archive?: { years: number };
+  /**
+   * MTA-STS (RFC 8461) on each domain: senders that honor it (Gmail,
+   * Microsoft) deliver to it only over TLS, to Email Routing's servers, so
+   * no one between can read or redirect the mail. The policy is Cloudflare's
+   * for Email Routing, served at `mta-sts.<domain>`. With `reports`, an
+   * address or `https:` URL, senders also send daily TLS reports there
+   * (TLS-RPT, RFC 8460). Off by default (docs/mail.md).
+   */
+  mtaSts?: { reports?: string };
 };
+
+/** Cloudflare's MTA-STS policy record for Email Routing, which a domain's `_mta-sts` names. */
+const EMAIL_ROUTING_MTA_STS = "_mta-sts.mx.cloudflare.net";
+
+/** Where TLS reports go, as TLS-RPT's `rua` takes it. */
+function tlsReportUri(reports: string) {
+  return reports.startsWith("https://") ? reports : `mailto:${reports}`;
+}
 
 /** Optional secrets the module reads, bound when set in the environment or `.env`. */
 const emailSecrets = [
@@ -315,6 +332,14 @@ export function Email(props: EmailInfraProps = {}) {
       classes: Object.values(emailClasses),
     },
     routes: [JMAP_PATH],
+    // Mail apps find JMAP from an address (RFC 8620 §2.2), and senders the
+    // MTA-STS policy at mta-sts.<domain>.
+    onDomains: (config) => ({
+      paths: ["/.well-known/jmap"],
+      hostnames: props.mtaSts
+        ? config.domains.map((domain) => `mta-sts.${domain}`)
+        : [],
+    }),
     migrations: join(packageDir, "migrations"),
     client: {
       entry: join(packageDir, "src", "client.tsx"),
@@ -383,6 +408,26 @@ export function Email(props: EmailInfraProps = {}) {
             events: deliveryEvents,
             queueId: deliveryQueueId,
           });
+
+          if (props.mtaSts) {
+            // Cloudflare's policy id, which it changes with the policy.
+            yield* Cloudflare.DNS.Record(`MtaSts-${id}`, {
+              zoneId: routing.zoneId,
+              name: `_mta-sts.${domain}`,
+              type: "CNAME",
+              content: EMAIL_ROUTING_MTA_STS,
+              proxied: false,
+            });
+
+            if (props.mtaSts.reports) {
+              yield* Cloudflare.DNS.Record(`TlsReports-${id}`, {
+                zoneId: routing.zoneId,
+                name: `_smtp._tls.${domain}`,
+                type: "TXT",
+                content: `"v=TLSRPTv1; rua=${tlsReportUri(props.mtaSts.reports)}"`,
+              });
+            }
+          }
         }
       }),
   } satisfies WorkspaceModuleInfra;

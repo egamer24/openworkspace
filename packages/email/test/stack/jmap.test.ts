@@ -105,11 +105,15 @@ describe("JMAP", () => {
 
     expect(scope).toBe("mail.read mail.send mail.organize");
 
-    const wellKnown = await worker.fetch(
-      new Request(`${origin}/.well-known/jmap`, { redirect: "manual" })
-    );
+    // Asked here or on a mail domain, where a mail app looks first: the workspace's own address.
+    for (const asked of [origin, "http://secondary.test"]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+      const wellKnown = await worker.fetch(
+        new Request(`${asked}/.well-known/jmap`, { redirect: "manual" })
+      );
 
-    expect(wellKnown.headers.get("location")).toBe("/jmap/session");
+      expect(wellKnown.headers.get("location")).toBe(`${origin}/jmap/session`);
+    }
 
     const sessionResponse = await worker.fetch(
       new Request(`${origin}/jmap/session`, {

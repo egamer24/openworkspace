@@ -61,7 +61,7 @@ export default Alchemy.Stack(
 | `mockAuth`    | Local development and tests only: a demo sign-in that works only on `localhost`.                                                                                                                                                                                                                                                                                                                                                        |
 | `seed`, `dev` | Local development only: SQL files to load into the database, and the host and port for `alchemy dev`.                                                                                                                                                                                                                                                                                                                                   |
 
-`Email()` takes two options:
+`Email()` takes these options:
 
 - `retention`: days a conversation stays in Trash or Spam before it's deleted
   for good, as `{ trash, spam }`. Spam defaults to 30 days. Trash, or a folder
@@ -69,6 +69,8 @@ export default Alchemy.Stack(
   `Email({ retention: { trash: 30, spam: 14 } })`.
 - `archive`: a locked copy of all mail, kept for `{ years }`. Off by default.
   See [Mail archive](#mail-archive).
+- `mtaSts`: mail to your domains only over TLS. Off by default. See
+  [MTA-STS](#mta-sts).
 
 ### Removing a mail domain
 
@@ -226,6 +228,26 @@ aren't in it. Describe it that way in your GoBD procedure documentation
   lock counts from the day each message is saved. So add a year (`years: 11`
   for 10 years).
 - When the lock ends, a message stays until someone deletes it.
+
+## MTA-STS
+
+Other mail servers deliver to your domains over TLS when they can, but someone
+between them can strip it and read the mail. With MTA-STS, servers that honor
+it, such as Gmail and Microsoft 365, deliver only over TLS and only to
+Cloudflare's mail servers:
+
+```ts
+modules: [Email({ mtaSts: { reports: "postmaster@example.com" } })],
+```
+
+- The deploy adds `_mta-sts.<domain>`, which names Cloudflare's policy for
+  Email Routing, and serves that policy at `mta-sts.<domain>`.
+- `reports`, optional, is an address or `https:` URL. Senders send daily
+  reports there on how mail reached you over TLS and what failed
+  (`_smtp._tls.<domain>`).
+- The policy is enforced, so every MX of the domain must be Email Routing's.
+  `Email()` sets those up. Don't turn it on for a domain that also gets mail
+  elsewhere.
 
 ## AI
 

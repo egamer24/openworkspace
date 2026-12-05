@@ -2,6 +2,7 @@ import {
   bearerToken,
   createDb,
   describeIssues,
+  oidcIssuer,
   overRateLimit,
   resourceAccessToken,
   resourceChallenge,
@@ -253,7 +254,14 @@ function missingScope(c: Context<JmapEnv>, scope: string) {
  * person can open is a JMAP account.
  */
 export const jmapRoutes = new Hono<JmapEnv>()
-  .get("/.well-known/jmap", (c) => c.redirect(`${JMAP_PATH}/session`, 302))
+  // Also on the workspace's domains, where a mail app looks first: to the
+  // workspace's own address.
+  .get("/.well-known/jmap", (c) =>
+    c.redirect(
+      new URL(`${JMAP_PATH}/session`, oidcIssuer(c.env)).toString(),
+      302
+    )
+  )
   .use(`${JMAP_PATH}/*`, requireJmapAuth)
   .get(`${JMAP_PATH}/session`, async (c) => {
     const user = c.get("jmapUser");
