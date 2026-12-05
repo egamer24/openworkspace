@@ -68,6 +68,28 @@ describe("parseTlsReport", () => {
     });
   });
 
+  it("keeps the failures it can read when one isn't", () => {
+    const report = JSON.parse(tlsReportJson({ domain: "example.com" }));
+
+    report.policies[0]["failure-details"].push(
+      { "result-type": "x".repeat(81), "failed-session-count": 1 },
+      {
+        "result-type": "validation-failure",
+        "failed-session-count": 3,
+        "additional-information": "y".repeat(600),
+      }
+    );
+
+    expect(
+      parseTlsReport(JSON.stringify(report))?.policies[0]?.failures.map(
+        (failure) => [failure.result, failure.count, failure.detail?.length]
+      )
+    ).toEqual([
+      ["certificate-expired", 2, undefined],
+      ["validation-failure", 3, 500],
+    ]);
+  });
+
   it.each([
     ["not JSON", "<html>"],
     [

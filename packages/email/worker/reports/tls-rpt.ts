@@ -30,15 +30,22 @@ const reportSchema = z.object({
           "total-successful-session-count": count,
           "total-failure-session-count": count,
         }),
+        // Each failure on its own: one that isn't read leaves the rest.
         "failure-details": z
           .array(
-            z.object({
-              "result-type": z.string().max(80),
-              "sending-mta-ip": z.string().max(64).optional(),
-              "receiving-mx-hostname": z.string().max(253).optional(),
-              "failed-session-count": count,
-              "additional-information": z.string().max(500).optional(),
-            })
+            z
+              .object({
+                "result-type": z.string().max(80),
+                "sending-mta-ip": z.string().max(64).optional(),
+                "receiving-mx-hostname": z.string().max(253).optional(),
+                "failed-session-count": count,
+                "additional-information": z
+                  .string()
+                  .transform((detail) => detail.slice(0, 500))
+                  .optional(),
+              })
+              .nullable()
+              .catch(null)
           )
           .catch([])
           .default([]),
@@ -76,6 +83,7 @@ export function parseTlsReport(text: string) {
       passed: entry.summary["total-successful-session-count"],
       failed: entry.summary["total-failure-session-count"],
       failures: entry["failure-details"]
+        .filter((failure) => failure !== null)
         .slice(0, MAX_FAILURES)
         .map((failure) => ({
           result: failure["result-type"],

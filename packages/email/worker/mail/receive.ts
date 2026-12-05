@@ -111,7 +111,13 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
 
   if (report && !(await addressExists(env.DB, recipient))) {
     // Not read at all past what a report could be.
-    if (message.rawSize > MAX_REPORT_MESSAGE_BYTES) return;
+    if (message.rawSize > MAX_REPORT_MESSAGE_BYTES) {
+      console.warn(
+        `A ${message.rawSize}-byte message to ${recipient} from ${message.from} is too big to be a report`
+      );
+
+      return;
+    }
 
     await receiveReport(
       env,

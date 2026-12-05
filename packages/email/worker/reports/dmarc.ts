@@ -6,9 +6,6 @@
  * that fails from an IP that isn't yours is someone sending as you.
  */
 
-/** The most sources a report keeps; a domain's real senders are a handful. */
-const MAX_SOURCES = 1000;
-
 type XmlElement = import("@xmldom/xmldom").Element;
 
 /** Child elements named `name`, whatever their namespace. */
@@ -82,32 +79,31 @@ export async function parseDmarcReport(xml: string) {
     return null;
   }
 
-  const sources = children(root, "record")
-    .slice(0, MAX_SOURCES)
-    .flatMap((record) => {
-      const row = child(record, "row");
-      const ip = text(row, "source_ip");
-      const messages = wholeNumber(text(row, "count"));
+  // Every record, for the totals; intake keeps the sources that matter.
+  const sources = children(root, "record").flatMap((record) => {
+    const row = child(record, "row");
+    const ip = text(row, "source_ip");
+    const messages = wholeNumber(text(row, "count"));
 
-      if (!ip || ip.length > 64 || messages === null) return [];
+    if (!ip || ip.length > 64 || messages === null) return [];
 
-      const dkim = pass(text(row, "policy_evaluated", "dkim"));
-      const spf = pass(text(row, "policy_evaluated", "spf"));
+    const dkim = pass(text(row, "policy_evaluated", "dkim"));
+    const spf = pass(text(row, "policy_evaluated", "spf"));
 
-      return [
-        {
-          ip,
-          messages,
-          // Aligned DKIM or SPF passed: what DMARC passes on.
-          passed: dkim || spf,
-          dkim,
-          spf,
-          disposition: text(row, "policy_evaluated", "disposition") ?? "none",
-          headerFrom:
-            text(record, "identifiers", "header_from")?.toLowerCase() ?? domain,
-        },
-      ];
-    });
+    return [
+      {
+        ip,
+        messages,
+        // Aligned DKIM or SPF passed: what DMARC passes on.
+        passed: dkim || spf,
+        dkim,
+        spf,
+        disposition: text(row, "policy_evaluated", "disposition") ?? "none",
+        headerFrom:
+          text(record, "identifiers", "header_from")?.toLowerCase() ?? domain,
+      },
+    ];
+  });
 
   return {
     reporter,
