@@ -44,22 +44,22 @@ export default Alchemy.Stack(
 
 ## Props
 
-| Prop          | What it sets                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hostname`    | Required. Where the app is served, such as `mail.example.com`. It must be in a zone of your Cloudflare account. Passkeys and single sign-on apps are tied to it.                                                                                                                                                                                                                                                                        |
-| `domains`     | Required. Your mail domains, primary first. Every sign-in and mail address is on one of them. See [Mail domains](deploy.md#mail-domains).                                                                                                                                                                                                                                                                                               |
-| `ai`          | AI providers and features. See [AI](#ai).                                                                                                                                                                                                                                                                                                                                                                                               |
-| `backups`     | Daily backups. See [Backups](#backups).                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `signIn`      | `passkeys: "device-bound"` takes only new passkeys that stay on one device, such as a security key. `sessions: "device-bound"` keeps sessions only in browsers that bind them to the device (Chrome on Windows and macOS); unbound ones from before sign out, so administrators who open the workspace only elsewhere (Safari, Firefox, phones) are locked out too until the setting is turned off. Passkeys added before keep working. |
-| `webfinger`   | `true` answers WebFinger on each of `domains`, for apps that find who signs someone in from their address, such as Tailscale. See [SSO](sso.md#apps-that-find-the-issuer-from-an-address).                                                                                                                                                                                                                                              |
-| `modules`     | The apps in the workspace, such as `Email()`.                                                                                                                                                                                                                                                                                                                                                                                           |
-| `apps`        | Single sign-on apps declared in code. See [Single sign-on](sso.md#declare-apps-in-code).                                                                                                                                                                                                                                                                                                                                                |
-| `webhooks`    | Webhook endpoints declared in code. See [Webhooks](webhooks.md#declare-endpoints-in-code).                                                                                                                                                                                                                                                                                                                                              |
-| `teams`       | Teams declared in code; you put people on them in the workspace. See [SSO](sso.md#declare-apps-in-code).                                                                                                                                                                                                                                                                                                                                |
-| `pushContact` | A `mailto:` or `https:` contact shown to push notification services instead of the app's URL.                                                                                                                                                                                                                                                                                                                                           |
-| `env`         | Extra Worker bindings or variables.                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `mockAuth`    | Local development and tests only: a demo sign-in that works only on `localhost`.                                                                                                                                                                                                                                                                                                                                                        |
-| `seed`, `dev` | Local development only: SQL files to load into the database, and the host and port for `alchemy dev`.                                                                                                                                                                                                                                                                                                                                   |
+| Prop          | What it sets                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hostname`    | Required. Where the app is served, such as `mail.example.com`. It must be in a zone of your Cloudflare account. Passkeys and single sign-on apps are tied to it.                                                                                                                                                                                                                                     |
+| `domains`     | Required. Your mail domains, primary first. Every sign-in and mail address is on one of them. See [Mail domains](deploy.md#mail-domains).                                                                                                                                                                                                                                                            |
+| `ai`          | AI providers and features. See [AI](#ai).                                                                                                                                                                                                                                                                                                                                                            |
+| `backups`     | Daily backups. See [Backups](#backups).                                                                                                                                                                                                                                                                                                                                                              |
+| `signIn`      | `passkeys: "device-bound"` accepts only new passkeys that stay on one device, such as a security key. Passkeys added before keep working. `sessions: "device-bound"` keeps sessions only in browsers that bind them to the device (Chrome on Windows and macOS). Other sessions sign out, and administrators who use only Safari, Firefox or a phone are locked out until the setting is turned off. |
+| `webfinger`   | `true` answers WebFinger on each of `domains`, for apps such as Tailscale that find the sign-in provider from an address. See [SSO](sso.md#apps-that-find-the-issuer-from-an-address).                                                                                                                                                                                                               |
+| `modules`     | The apps in the workspace, such as `Email()`.                                                                                                                                                                                                                                                                                                                                                        |
+| `apps`        | Single sign-on apps declared in code. See [Single sign-on](sso.md#declare-apps-in-code).                                                                                                                                                                                                                                                                                                             |
+| `webhooks`    | Webhook endpoints declared in code. See [Webhooks](webhooks.md#declare-endpoints-in-code).                                                                                                                                                                                                                                                                                                           |
+| `teams`       | Teams declared in code; you put people on them in the workspace. See [SSO](sso.md#declare-apps-in-code).                                                                                                                                                                                                                                                                                             |
+| `pushContact` | A `mailto:` or `https:` contact shown to push notification services instead of the app's URL.                                                                                                                                                                                                                                                                                                        |
+| `env`         | Extra Worker bindings or variables.                                                                                                                                                                                                                                                                                                                                                                  |
+| `mockAuth`    | Local development and tests only: a demo sign-in that works only on `localhost`.                                                                                                                                                                                                                                                                                                                     |
+| `seed`, `dev` | Local development only: SQL files to load into the database, and the host and port for `alchemy dev`.                                                                                                                                                                                                                                                                                                |
 
 `Email()` takes these options:
 
@@ -69,10 +69,10 @@ export default Alchemy.Stack(
   `Email({ retention: { trash: 30, spam: 14 } })`.
 - `archive`: a locked copy of all mail, kept for `{ years }`. Off by default.
   See [Mail archive](#mail-archive).
-- `mtaSts`: mail to your domains only over TLS. On by default. See
+- `mtaSts`: delivery to your domains only over TLS. On by default. See
   [MTA-STS](#mta-sts).
-- `dmarc`: reports on who sends mail as your domains, and their DMARC
-  policy. On by default. See [DMARC](#dmarc).
+- `dmarc`: the domains' DMARC policy and reports on who sends mail as them.
+  On by default. See [DMARC](#dmarc).
 
 ### Removing a mail domain
 
@@ -197,8 +197,7 @@ workspace or an API token.
   mailing lists, forwards and auto-replies. Files are stored as
   `<year>/<month>/incoming/<id>.eml` and `<year>/<month>/outgoing/<id>.eml`.
 - Refused mail and drafts aren't archived. A draft is archived once it's sent.
-  Neither are the reports read at `tls-reports@` and `dmarc-reports@`
-  ([MTA-STS](#mta-sts), [DMARC](#dmarc)): they are data, not anyone's mail.
+  Reports read at `tls-reports@` and `dmarc-reports@` aren't archived either.
 - Archiving never delays or bounces mail. A failed copy is retried for a week.
   **Administration → Mail archive**
   shows what's archived and what isn't yet, and has **Archive now**.
@@ -235,66 +234,57 @@ aren't in it. Describe it that way in your GoBD procedure documentation
 
 ## MTA-STS
 
-Other mail servers deliver to your domains over TLS when they can, but someone
-between them can strip it and read the mail. With MTA-STS, servers that honor
-it, such as Gmail and Microsoft 365, deliver only over TLS and only to
-Cloudflare's mail servers. It's on unless you turn it off:
+Other mail servers deliver to your domains over TLS when they can, but an
+attacker between them can strip TLS and read the mail. With MTA-STS, servers
+that support it, such as Gmail and Microsoft 365, deliver only over TLS and
+only to Cloudflare's mail servers. It's on by default. To turn it off:
 
 ```ts
 modules: [Email({ mtaSts: false })],
 ```
 
-- The deploy adds `_mta-sts.<domain>`, which names Cloudflare's policy for
-  Email Routing, and serves that policy at `mta-sts.<domain>`.
-- Senders send a daily report on how mail reached you over TLS and what
-  failed to `tls-reports@<domain>` (`_smtp._tls.<domain>`).
-  **Administration → Delivery reports** shows them. To get them elsewhere
-  too, add `reports`: an address or `https:` URL, as in
-  `Email({ mtaSts: { reports: "postmaster@example.com" } })`. A reporting
-  record the domain already has keeps its addresses and gets the
-  workspace's added.
-- The policy is enforced, so every MX of the domain must be Email Routing's.
-  `Email()` sets those up. Turn it off for a domain that also gets mail
-  elsewhere, or that serves an MTA-STS policy of its own (an `_mta-sts` TXT
-  record, or something already at `mta-sts.<domain>`): the deploy stops at
-  those rather than replace them. Turning it off keeps `_mta-sts`, which may
-  have been yours before; delete it if it wasn't.
+- The deploy adds the `_mta-sts.<domain>` record and serves Cloudflare's
+  Email Routing policy at `mta-sts.<domain>`.
+- Senders mail a daily report on TLS delivery to `tls-reports@<domain>`.
+  **Administration → Delivery reports** shows them. To also get them at an
+  address or `https:` URL of yours, add `reports`, as in
+  `Email({ mtaSts: { reports: "postmaster@example.com" } })`.
+- The policy requires every MX of the domain to be Email Routing's. Turn
+  MTA-STS off for a domain that also receives mail elsewhere or has its own
+  MTA-STS policy. The deploy doesn't replace an existing policy and stops
+  instead.
+- Turning MTA-STS off leaves the `_mta-sts` record in place. Delete it if you
+  don't need it.
 
 ## DMARC
 
 DMARC tells receivers what to do with mail that claims to be from your domain
-but isn't signed by it, and to report what they saw. The deploy adds
-`dmarc-reports@<domain>` to each domain's `_dmarc` record, and creates one
-if there is none:
+but isn't signed by it, and asks them to report what they saw. The deploy adds
+`dmarc-reports@<domain>` to each domain's `_dmarc` record and keeps the rest of
+the record, including its policy. A domain without a record gets one with
+`p=none`, which only asks for reports.
 
-- Receivers such as Gmail and Microsoft 365 send a daily report there.
-  **Administration → Delivery reports** lists who sent mail as each domain
-  and how much of it failed. A failing sender is a service you haven't set
-  up for your domain, or someone sending as you.
-- A record the domain has keeps its policy and its other report addresses. A
-  new one says `p=none`: report only. A subdomain without a record of its own
-  gets none unless you set `policy`, since it has its parent's.
-- To set the policy, add it: `none` (only report), `quarantine` (to spam) or
-  `reject`. Start with `none` if other services send mail as your domain,
-  and check the reports first:
+- Receivers such as Gmail and Microsoft 365 send a daily report.
+  **Administration → Delivery reports** lists who sent mail as each domain and
+  how much of it failed. A failing sender is a service you haven't set up for
+  the domain, or someone sending as you.
+- To set the policy, add `policy`: `none` (only report), `quarantine` (to
+  spam) or `reject`. If other services send mail as your domain, start with
+  `none` and check the reports first.
 
   ```ts
   modules: [Email({ dmarc: { policy: "reject" } })],
   ```
 
-- To get the reports elsewhere too, add `reports`: an address. One on
-  another domain gets them only once that domain allows it with a TXT
-  record `<your domain>._report._dmarc.<its domain>` of `v=DMARC1`, as
-  DMARC services set up for you. To leave the
-  record alone, `dmarc: false`. Taking the workspace out of it later removes
-  only its address; the policy stays.
-- A `_dmarc` that is a CNAME to a DMARC service is left alone: add
-  `dmarc-reports@<domain>` there if you want the reports in the workspace.
-- Reports come from anyone who can pass DMARC for their own domain, so the
-  screen names each sender's verified domain, not the name a report gives
-  itself. Reports about domains that aren't yours are dropped, and so are a
-  sender's past 20 a day for each of your domains, and reports of a
-  period that hasn't ended yet.
+- To also get the reports at an address of yours, add `reports`. An address
+  on another domain receives them only if that domain publishes the TXT
+  record `<your domain>._report._dmarc.<its domain>` with `v=DMARC1`. DMARC
+  services set this up for you.
+- To leave the record alone, set `dmarc: false`. Removing the workspace later
+  takes out only its address.
+- Reports can come from anyone who passes DMARC for their own domain, so the
+  screen shows each sender's verified domain. Reports about other domains are
+  dropped.
 
 ## AI
 

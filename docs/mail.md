@@ -2,8 +2,8 @@
 
 ## People and sign-in
 
-Everyone signs in with a passkey. There are no passwords. A workspace can take
-only passkeys that stay on one device, such as a security key
+Everyone signs in with a passkey. There are no passwords. A workspace can
+require passkeys that stay on one device, such as a security key
 ([Configuration](configuration.md#props)).
 
 To invite someone, create them under **People** with a personal address and
@@ -12,11 +12,10 @@ send them the one-time invitation link.
 If someone loses their passkey, an administrator can create a recovery link.
 It works for one hour, replaces their passkeys and signs them out everywhere.
 
-Sessions end after 15 to 30 days without use. In browsers that support
-Device Bound Session Credentials (Chrome on Windows and macOS), the
-session is bound to the device: a session cookie copied off it signs in no
-one elsewhere. A workspace can keep only such sessions
-([Configuration](configuration.md#props)).
+Sessions end after 15 to 30 days without use. Chrome on Windows and macOS
+binds each session to the device with Device Bound Session Credentials, so a
+session cookie copied to another computer doesn't sign anyone in. A workspace
+can allow only such sessions ([Configuration](configuration.md#props)).
 
 ## Mailboxes and shared inboxes
 

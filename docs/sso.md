@@ -51,18 +51,13 @@ https://mail.example.com/.well-known/openid-configuration
 
 ### Apps that find the issuer from an address
 
-Some apps, such as Tailscale, take a person's address and look up who signs
-them in with WebFinger at `https://<domain>/.well-known/webfinger`. Turn it
-on with `webfinger: true` in alchemy.run.ts. The deploy routes only that
-path of each of your `domains` to the workspace, so a site on the domain
-stays as it is, but the domain must be proxied by Cloudflare (orange cloud),
-and not be another Worker's custom domain, which takes the path first.
-Every address on your domains gets the workspace as its issuer, whether or
-not the person exists.
-
-For Tailscale, add an OIDC app with the redirect URI
-`https://login.tailscale.com/a/oauth_response`, then sign up with OIDC
-there and give it the app's client ID and secret.
+Some apps, such as Tailscale, find who signs a person in from their address
+with WebFinger at `https://<domain>/.well-known/webfinger`. To answer it, set
+`webfinger: true` in alchemy.run.ts. The deploy routes only this path of each
+of your `domains` to the workspace and leaves any site there as it is. The
+domain must be proxied by Cloudflare and must not be another Worker's custom
+domain. Every address on your domains gets the workspace as its issuer,
+whether or not the person exists.
 
 ## SAML
 
