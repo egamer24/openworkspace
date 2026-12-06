@@ -210,28 +210,26 @@ Effect.gen(function* () {
 To use SAML instead, declare a `SamlApp` with the callback as both its entity
 ID and ACS URL, and pass the certificate's bare body:
 
+<!-- prettier-ignore -->
 ```ts
-const access =
-  yield *
-  SamlApp("CloudflareAccess", {
-    name: "Cloudflare Access",
-    entityId: callback,
-    acsUrl: callback,
-    access: { teams: { engineering: "engineering" } },
-    attributes: { groups: "groups" },
-    allowIdpInitiated: false,
-  });
+const access = yield* SamlApp("CloudflareAccess", {
+  name: "Cloudflare Access",
+  entityId: callback,
+  acsUrl: callback,
+  access: { teams: { engineering: "engineering" } },
+  attributes: { groups: "groups" },
+  allowIdpInitiated: false,
+});
 // … OpenWorkspace({ …, apps: [access] }) as above, then:
-yield *
-  Cloudflare.Access.IdentityProvider("WorkspaceLogin", {
-    name: "Acme Workspace",
-    type: "saml",
-    config: {
-      issuerUrl: workspace.saml.entityId,
-      ssoTargetUrl: workspace.saml.ssoUrl,
-      idpPublicCerts: [workspace.saml.certificateBody],
-      emailAttributeName: "email",
-      attributes: ["name", "groups"],
-    },
-  });
+yield* Cloudflare.Access.IdentityProvider("WorkspaceLogin", {
+  name: "Acme Workspace",
+  type: "saml",
+  config: {
+    issuerUrl: workspace.saml.entityId,
+    ssoTargetUrl: workspace.saml.ssoUrl,
+    idpPublicCerts: [workspace.saml.certificateBody],
+    emailAttributeName: "email",
+    attributes: ["name", "groups"],
+  },
+});
 ```
