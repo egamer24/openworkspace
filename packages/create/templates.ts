@@ -92,8 +92,8 @@ function aiOption(ai: ProjectAnswers["ai"]) {
     ai: {
       providers: { openai: { type: "openai", apiKeyEnv: "OPENAI_API_KEY" } },
       features: {
-        classification: { enabled: true, provider: "openai", model: "gpt-5-mini", reasoning: "low" },
-        translation: { enabled: true, provider: "openai", model: "gpt-5-mini", reasoning: "none" },
+        classification: { enabled: true, provider: "openai", model: "gpt-6-luna", reasoning: "medium" },
+        translation: { enabled: true, provider: "openai", model: "gpt-6-luna", reasoning: "none" },
       },
     },`;
     }

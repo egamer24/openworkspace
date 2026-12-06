@@ -7,6 +7,11 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 
 ## Unreleased
 
+### Changed
+
+- New projects using OpenAI directly get `gpt-6-luna` for AI sorting and
+  translation, as with Cloudflare.
+
 ### Fixed
 
 - AI sorting tells business proposals from promotion better.
