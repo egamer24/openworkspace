@@ -46,11 +46,11 @@ and SMTP with a password, such as Apple Mail, Outlook or Gmail, can't.
 
 ### Apps that work
 
-| App                                                                    | Platforms                                    | How to add the account                                                                              |
-| ---------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| [Allodia Mail & Calendar](https://github.com/allodia-eu/mail-calendar) | macOS, Windows, Linux, iPhone, iPad, Android | Add a JMAP account with the server `https://mail.example.com`, then sign in.                        |
-| [Sterna Mail](https://codeberg.org/emon/sterna-mail)                   | Android                                      | Add your address, open the advanced settings and enter the server `mail.example.com`, then sign in. |
-| [Bulwark Webmail](https://github.com/bulwarkmail/webmail)              | Web, hosted by you                           | See below.                                                                                          |
+| App                                                                    | Platforms                                    | How to add the account                                                                                                                     |
+| ---------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Allodia Mail & Calendar](https://github.com/allodia-eu/mail-calendar) | macOS, Windows, Linux, iPhone, iPad, Android | Add a JMAP account with the server `https://mail.example.com`, then sign in. Shared mailboxes can be switched on as accounts of their own. |
+| [Sterna Mail](https://codeberg.org/emon/sterna-mail)                   | Android                                      | Add your address, open the advanced settings and enter the server `mail.example.com`, then sign in.                                        |
+| [Bulwark Webmail](https://github.com/bulwarkmail/webmail)              | Web, hosted by you                           | See below.                                                                                                                                 |
 
 These apps sign in and register themselves; there's nothing to set up in the
 workspace. Apps that only take a password or a pasted token, such as aerc,
