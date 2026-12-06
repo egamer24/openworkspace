@@ -5,6 +5,12 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Fixed
+
+- AI sorting tells business proposals from promotion better.
+
 ## 0.7.4 — 2026-12-06
 
 ### Added
