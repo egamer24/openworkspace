@@ -442,6 +442,55 @@ describe("OAuth scopes", () => {
     );
   });
 
+  it("take the IETF's mail scope as every mail scope, and list it", async () => {
+    const metadata = await worker.fetch(
+      new Request(`${origin}/.well-known/oauth-protected-resource/jmap`)
+    );
+
+    expect(
+      z
+        .object({ scopes_supported: z.array(z.string()) })
+        .parse(await metadata.json()).scopes_supported
+    ).toContain("urn:ietf:params:oauth:scope:mail");
+
+    const token = await mcpAccessToken(adminCookie, {
+      scope: "urn:ietf:params:oauth:scope:mail offline_access",
+    });
+
+    expect(token.scope.split(" ").toSorted()).toEqual([
+      "mail.organize",
+      "mail.read",
+      "mail.send",
+      "offline_access",
+    ]);
+
+    const session = await api(token.accessToken, "/jmap/session");
+    expect(session.status).toBe(200);
+    await session.body?.cancel();
+  });
+
+  it("let browser apps on other sites call JMAP with a token", async () => {
+    const preflight = await worker.fetch(
+      new Request(`${origin}/jmap/api`, {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://webmail.example.net",
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "authorization, content-type",
+        },
+      })
+    );
+
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+    expect(
+      preflight.headers.get("access-control-allow-headers")?.toLowerCase()
+    ).toContain("authorization");
+    expect(
+      preflight.headers.get("access-control-allow-credentials")
+    ).toBeNull();
+  });
+
   it("bind each token to its resource", async () => {
     const mcp = await mcpAccessToken(adminCookie, {
       scope: "mail.read offline_access",
@@ -457,8 +506,10 @@ describe("OAuth scopes", () => {
     const jmapAtApi = await api(jmap.accessToken, "/api/mail/mailboxes");
     expect(jmapAtApi.status).toBe(401);
     await jmapAtApi.body?.cancel();
+    // A token for the MCP endpoint, as a mail app that names no resource
+    // gets, reaches JMAP with its mail scopes; the other way round it doesn't.
     const mcpAtJmap = await api(mcp.accessToken, "/jmap/session");
-    expect(mcpAtJmap.status).toBe(401);
+    expect(mcpAtJmap.status).toBe(200);
     await mcpAtJmap.body?.cancel();
     const jmapAtJmap = await api(jmap.accessToken, "/jmap/session");
     expect(jmapAtJmap.status).toBe(200);

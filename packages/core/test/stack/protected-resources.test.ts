@@ -96,23 +96,23 @@ describe("a module's protected resource", () => {
     );
   });
 
-  it("takes a token issued for it, and only for it", async () => {
+  it("takes a token issued for it or the MCP endpoint, and no other", async () => {
     const probe = await mcpAccessToken(cookie, {
       scope: "probe.read offline_access",
       resource,
     });
 
-    const mcp = await mcpAccessToken(cookie, { scope: "probe.read" });
+    const mcp = await mcpAccessToken(cookie, {
+      scope: "probe.read admin.people",
+    });
 
     const own = await get("/probe/whoami", probe.accessToken);
     expect(whoami.parse(await own.json()).scopes).toEqual(["probe.read"]);
 
-    // The MCP endpoint's token, though it holds the probe's scope.
-    const elsewhere = await get("/probe/whoami", mcp.accessToken);
-    expect(await status(elsewhere)).toBe(401);
-    expect(elsewhere.headers.get("www-authenticate")).toContain(
-      'error="invalid_token"'
-    );
+    // The MCP endpoint's token, as an app that names no resource gets:
+    // with the probe's scopes alone.
+    const fromMcp = await get("/probe/whoami", mcp.accessToken);
+    expect(whoami.parse(await fromMcp.json()).scopes).toEqual(["probe.read"]);
 
     // And the probe's token reaches neither the account API nor MCP.
     expect(await status(await get("/api/probe/read", probe.accessToken))).toBe(

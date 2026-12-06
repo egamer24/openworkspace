@@ -21,6 +21,7 @@ import { mcpResourceUri, selfRegisteredScopes } from "./client-rules";
 import { OidcError } from "./errors";
 import { oidcIssuer } from "./keys";
 import {
+  aliasesWithin,
   coveredScopes,
   defaultSelfRegisteredScopes,
   workspaceScopeIds,
@@ -119,7 +120,11 @@ export function moduleResourceMetadata(
   return {
     resource: `${origin}${resource.path}`,
     authorization_servers: [oidcIssuer(env)],
-    scopes_supported: [...resource.scopes, "offline_access"],
+    scopes_supported: [
+      ...resource.scopes,
+      ...aliasesWithin(resource.scopes),
+      "offline_access",
+    ],
     bearer_methods_supported: ["header"],
     resource_name: resource.name,
   };
@@ -141,7 +146,11 @@ export function protectedResourceMetadata(
   return {
     resource: mcpResourceUri(origin),
     authorization_servers: [oidcIssuer(env)],
-    scopes_supported: [...workspaceScopeIds(), "offline_access"],
+    scopes_supported: [
+      ...workspaceScopeIds(),
+      ...aliasesWithin(workspaceScopeIds()),
+      "offline_access",
+    ],
     bearer_methods_supported: ["header"],
     resource_name: "OpenWorkspace",
   };

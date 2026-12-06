@@ -116,6 +116,29 @@ export function scopeDefinition(id: string) {
   return scopeDefinitions().find((scope) => scope.id === id);
 }
 
+/** The installed modules' scope aliases (`ModuleOauthScopes.aliases`): a name and the scopes it stands for. */
+export function scopeAliases() {
+  return new Map(
+    workspaceModules().flatMap((module) =>
+      Object.entries(module.oauthScopes?.aliases ?? {})
+    )
+  );
+}
+
+/** `scopes` with each alias replaced by the scopes it stands for. */
+export function expandScopeAliases(scopes: readonly string[]) {
+  const aliases = scopeAliases();
+
+  return [...new Set(scopes.flatMap((scope) => aliases.get(scope) ?? [scope]))];
+}
+
+/** The aliases of scopes that are all among `scopes`, to list beside them in metadata. */
+export function aliasesWithin(scopes: readonly string[]) {
+  return [...scopeAliases()].flatMap(([alias, stands]) =>
+    stands.every((scope) => scopes.includes(scope)) ? [alias] : []
+  );
+}
+
 /** Whether the workspace knows this scope at all. */
 export function isKnownScope(id: string) {
   return Boolean(scopeDefinition(id));

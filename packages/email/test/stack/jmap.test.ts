@@ -94,6 +94,7 @@ describe("JMAP", () => {
         "mail.read",
         "mail.send",
         "mail.organize",
+        "urn:ietf:params:oauth:scope:mail",
         "offline_access",
       ],
     });

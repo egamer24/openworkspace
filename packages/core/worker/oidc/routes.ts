@@ -40,7 +40,7 @@ import {
   registerDynamicClient,
   resolveClient,
 } from "./mcp-clients";
-import { workspaceScopeIds } from "./scopes";
+import { aliasesWithin, workspaceScopeIds } from "./scopes";
 import {
   assertUserCanUseClient,
   authenticatedAuthorizationRequest,
@@ -525,7 +525,11 @@ function authorizationServerMetadata(issuer: string) {
     response_modes_supported: ["query"],
     subject_types_supported: ["public"],
     id_token_signing_alg_values_supported: ["RS256"],
-    scopes_supported: [...identityScopes, ...workspaceScopeIds()],
+    scopes_supported: [
+      ...identityScopes,
+      ...workspaceScopeIds(),
+      ...aliasesWithin(workspaceScopeIds()),
+    ],
     claims_supported: [
       "sub",
       "iss",

@@ -13,6 +13,7 @@ import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { cors } from "hono/cors";
 
 import { MAX_COMPOSER_ATTACHMENT_BYTES } from "../../shared/mail";
 import { JMAP_PATH } from "../../shared/module";
@@ -199,7 +200,8 @@ const requireJmapAuth = async (
   c: Context<JmapEnv>,
   next: () => Promise<void>
 ) => {
-  // Only a token issued for JMAP, with its mail scopes (RFC 8707).
+  // Only a token issued for JMAP or the MCP endpoint, with its mail
+  // scopes (RFC 8707; resourceAccessToken).
   const token = bearerToken(c.req.raw);
   const identity = await resourceAccessToken(c, JMAP_PATH);
 
@@ -253,7 +255,22 @@ function missingScope(c: Context<JmapEnv>, scope: string) {
  * it, each method allowed by its mail scope (methods.ts). Each mailbox the
  * person can open is a JMAP account.
  */
+/**
+ * Browser mail apps on other sites call JMAP directly. It takes only a
+ * bearer token, never a cookie, so any origin may: a page can't use the
+ * person's session here, only a token it was given.
+ */
+const jmapCors = cors({
+  origin: "*",
+  allowMethods: ["GET", "POST", "OPTIONS"],
+  allowHeaders: ["Authorization", "Content-Type", "Accept"],
+  exposeHeaders: ["WWW-Authenticate"],
+  maxAge: 86_400,
+});
+
 export const jmapRoutes = new Hono<JmapEnv>()
+  .use("/.well-known/jmap", jmapCors)
+  .use(`${JMAP_PATH}/*`, jmapCors)
   // Also on the workspace's domains, where a mail app looks first: to the
   // workspace's own address.
   .get("/.well-known/jmap", (c) =>

@@ -168,6 +168,7 @@ describe("account MCP", () => {
         "admin.import_mail",
         "admin.workspace",
         "admin.access",
+        "urn:ietf:params:oauth:scope:mail",
         "offline_access",
       ],
       bearer_methods_supported: ["header"],

@@ -85,4 +85,13 @@ export const mailOauthScopes = {
         "Organize your mail: mark it read, move it, report spam, and manage folders and senders",
     },
   ],
+  // The scope mail apps ask for by the IETF's draft (draft-ietf-mailmaint-
+  // oauth-public), as Stalwart names it: everything a mail app does.
+  aliases: {
+    "urn:ietf:params:oauth:scope:mail": [
+      MAIL_READ_SCOPE,
+      MAIL_SEND_SCOPE,
+      MAIL_ORGANIZE_SCOPE,
+    ],
+  },
 };

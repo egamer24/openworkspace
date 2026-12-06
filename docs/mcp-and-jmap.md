@@ -44,6 +44,35 @@ Each mailbox you can open shows up as a separate account in the app.
 Only JMAP apps that sign in through the browser can connect. Apps that use IMAP
 and SMTP with a password, such as Apple Mail, Outlook or Gmail, can't.
 
+### Apps that work
+
+| App                                                                    | Platforms                                    | How to add the account                                                                              |
+| ---------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| [Allodia Mail & Calendar](https://github.com/allodia-eu/mail-calendar) | macOS, Windows, Linux, iPhone, iPad, Android | Add a JMAP account with the server `https://mail.example.com`, then sign in.                        |
+| [Sterna Mail](https://codeberg.org/emon/sterna-mail)                   | Android                                      | Add your address, open the advanced settings and enter the server `mail.example.com`, then sign in. |
+| [Bulwark Webmail](https://github.com/bulwarkmail/webmail)              | Web, hosted by you                           | See below.                                                                                          |
+
+These apps sign in and register themselves; there's nothing to set up in the
+workspace. Apps that only take a password or a pasted token, such as aerc,
+meli, Ltt.rs, Cypht and Thunderbird, can't connect.
+
+To host Bulwark Webmail for your team:
+
+1. In **Administration → Single sign-on apps**, add an OpenID Connect app with the
+   redirect URI `https://<webmail address>/en/auth/callback`, one for each
+   language people use, and the scopes `openid`, `email`, `profile`,
+   `offline_access`, `mail.read`, `mail.send` and `mail.organize`.
+2. Set these in Bulwark's environment:
+
+   ```text
+   JMAP_SERVER_URL=https://mail.example.com
+   OAUTH_ENABLED=true
+   OAUTH_ISSUER_URL=https://mail.example.com
+   OAUTH_CLIENT_ID=<the app's client ID>
+   OAUTH_CLIENT_SECRET=<the app's client secret>
+   OAUTH_SCOPES=openid email profile offline_access mail.read mail.send mail.organize
+   ```
+
 JMAP apps can search, read, move, delete and mark mail as read, send mail with
 attachments, import messages (`Email/import`), and get push updates. Some
 things work differently from other servers:

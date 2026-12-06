@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 
 import { required } from "../../shared/invariant";
+import { CORE_PATHS } from "../../shared/paths";
 import { createDb } from "../db/client";
 import type { AppEnv } from "../env";
 import { protectedResourceAt } from "../modules";
@@ -21,9 +22,13 @@ function declaredResource(path: string) {
 /**
  * Who the request's bearer token signs in, for the module's protected
  * resource at `path` (`WorkspaceModule.protectedResources`): null without
- * one, or unless it was issued for this resource (RFC 8707), so a token
- * for the MCP endpoint or another module's resource is refused. Its scopes
- * come back narrowed to the module's that the person may still use.
+ * one, or unless it was issued for this resource or the MCP endpoint (RFC
+ * 8707). A token for the MCP endpoint is what an app that registered itself
+ * gets when it names no resource, as most mail apps don't; it reaches the
+ * module's routes with the module's scopes alone, nothing the MCP tools
+ * don't already reach. A token for another module's resource is refused,
+ * and a module's token never reaches the MCP endpoint. Its scopes come back
+ * narrowed to the module's that the person may still use.
  */
 export async function resourceAccessToken<E extends AppEnv>(
   c: Context<E>,
@@ -34,11 +39,10 @@ export async function resourceAccessToken<E extends AppEnv>(
 
   if (!token) return null;
 
-  const identity = await authenticateAccessToken(
-    createDb(c.env.DB),
-    token,
-    resourceUris(c, resource.path)
-  );
+  const identity = await authenticateAccessToken(createDb(c.env.DB), token, [
+    ...resourceUris(c, resource.path),
+    ...resourceUris(c, CORE_PATHS.mcp),
+  ]);
 
   if (!identity) return null;
 

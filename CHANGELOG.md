@@ -5,6 +5,18 @@ workspace. Every package (`@open-workspace/core`, `@open-workspace/email`,
 `@open-workspace/create`) shares one version. To update, see
 [Deploy → Update](https://openworkspace.dev/docs/deploy#update).
 
+## Unreleased
+
+### Added
+
+- Mail apps that ask for the IETF's mail scope
+  (`urn:ietf:params:oauth:scope:mail`) get mail access, and a mail app that
+  names no resource can use JMAP. Allodia Mail & Calendar and Sterna Mail now
+  sign in. [MCP and JMAP](https://openworkspace.dev/docs/mcp-and-jmap#apps-that-work)
+  lists the apps that work.
+- Web mail apps on other sites can call JMAP: it answers CORS for any origin,
+  since it takes only bearer tokens.
+
 ## 0.7.2 — 2026-12-06
 
 ### Added

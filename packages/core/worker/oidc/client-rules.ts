@@ -5,7 +5,11 @@ import { CORE_PATHS } from "../../shared/paths";
 import { pkceRequired } from "../../shared/sso-defaults";
 import { protectedResourceAt, workspaceProtectedResources } from "../modules";
 import { OidcError } from "./errors";
-import { defaultSelfRegisteredScopes, workspaceScopeIds } from "./scopes";
+import {
+  defaultSelfRegisteredScopes,
+  expandScopeAliases,
+  workspaceScopeIds,
+} from "./scopes";
 
 /** The MCP server's canonical resource URI (RFC 8707). */
 export function mcpResourceUri(origin: string) {
@@ -51,7 +55,7 @@ const selfRegisteredIdentityScopes = ["openid", "profile", "email"];
  * nothing gets `defaultSelfRegisteredScopes()`.
  */
 export function selfRegisteredScopes(requested: readonly string[]) {
-  const unique = [...new Set(requested)];
+  const unique = expandScopeAliases(requested);
 
   if (!unique.length) return defaultSelfRegisteredScopes();
 
@@ -126,7 +130,7 @@ export function clientRules(client: {
      */
     requestedScopes(requested: readonly string[]) {
       if (selfRegistered) return selfRegisteredScopes(requested);
-      const unique = [...new Set(requested)];
+      const unique = expandScopeAliases(requested);
 
       if (!unique.includes("openid")) {
         throw new OidcError("invalid_scope", "The openid scope is required");

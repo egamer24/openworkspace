@@ -243,6 +243,11 @@ export type ModuleOauthScopes = {
   group: string;
   title: string;
   scopes: { id: string; label: string; byDefault?: boolean }[];
+  /**
+   * Other names apps may ask for some of `scopes` by, e.g. a standard one:
+   * a request for one gets those scopes, and the server's metadata lists it.
+   */
+  aliases?: Record<string, string[]>;
 };
 
 /**
